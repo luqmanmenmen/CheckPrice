@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { verifyToken } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 30;
 
 function normalizeOrigin(raw: string): string {
   const clean = raw.trim().replace(/\/+$/, "");
@@ -111,12 +112,21 @@ export async function POST(req: NextRequest) {
       "request-logout",
       "auto-share-trigger-now",
       "auto-share-preview",
+      "auto-share-generate-plan",
+      "auto-share-sync-plan",
+      "auto-share-update-item",
     ]);
     const action = String(body?.action || "").trim().toLowerCase();
     if (!allowedActions.has(action)) {
       return NextResponse.json({ success: false, error: "Action tidak dikenali" }, { status: 400 });
     }
-    const { status, data } = await callPythonWaCs(req, body, action === "simulate" ? 22000 : 12000);
+    const timeoutMs =
+      action === "auto-share-generate-plan" || action === "auto-share-sync-plan"
+        ? 28000
+        : action === "simulate"
+        ? 22000
+        : 12000;
+    const { status, data } = await callPythonWaCs(req, body, timeoutMs);
     return NextResponse.json(data, { status: status >= 200 && status < 600 ? status : 200 });
   } catch (err: any) {
     return NextResponse.json(

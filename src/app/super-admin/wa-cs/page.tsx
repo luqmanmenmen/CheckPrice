@@ -83,6 +83,7 @@ type WaCsConfig = {
   allowedGroups: AllowedGroup[];
   detectedGroups: DetectedGroup[];
   autoShareEnabled?: boolean;
+  autoShareDailyTarget?: number;
   autoShareTargetGroupId?: string;
   autoShareTargetGroupName?: string;
   autoShareIntervalMinutes?: number;
@@ -138,8 +139,53 @@ type AutoShareHistoryItem = {
   targetGroupName?: string;
 };
 
+type DailyPlanItem = {
+  slotNo: number;
+  plannedTimeWib?: string;
+  article: string;
+  sku: string;
+  title: string;
+  categoryId: string;
+  categoryLabel: string;
+  subType?: string;
+  gender?: string;
+  shareType: string;
+  leadColor?: string;
+  readyColors: string[];
+  readySizes: string[];
+  totalReadyStok: number;
+  hargaNormal: number;
+  hargaPromo?: number | null;
+  promoLabel?: string;
+  priceText: string;
+  imageUrl: string;
+  caption: string;
+  captionEdited?: boolean;
+  liveVerified?: boolean;
+  liveVerifiedAtWib?: string;
+  status: "PENDING" | "SENT" | "SKIPPED_OUT_OF_STOCK" | "SKIPPED_MANUAL" | string;
+  sentAtWib?: string;
+};
+
+type DailySharePlan = {
+  planDateWib: string;
+  generatedAtWib: string;
+  targetCount: number;
+  totalPlanned: number;
+  sentCount: number;
+  pendingCount: number;
+  skippedCount: number;
+  liveVerifiedCount: number;
+  promoCount: number;
+  storeOnlineAtBuild: boolean;
+  liveSyncNote: string;
+  categoryBreakdown?: Record<string, number>;
+  items: DailyPlanItem[];
+};
+
 type AutoShareSummary = {
   enabled: boolean;
+  dailyTargetCount?: number;
   targetGroupId: string;
   targetGroupName: string;
   intervalMinutes: number;
@@ -150,6 +196,8 @@ type AutoShareSummary = {
   recentCount: number;
   nextCategory?: { id: string; label: string; short: string };
   nextMode?: string;
+  nextSlot?: { slotNo: number; title: string; article: string; priceText: string } | null;
+  dailyPlan?: DailySharePlan | null;
   categories?: Array<{ id: string; label: string; short: string }>;
   history: AutoShareHistoryItem[];
 };
@@ -236,6 +284,12 @@ export default function WaCsSuperAdminPage() {
   const [bridge, setBridge] = useState<BridgeState | null>(null);
   const [autoShare, setAutoShare] = useState<AutoShareSummary | null>(null);
   const [triggeringShare, setTriggeringShare] = useState(false);
+  const [buildingPlan, setBuildingPlan] = useState(false);
+  const [syncingPlan, setSyncingPlan] = useState(false);
+  const [planFilter, setPlanFilter] = useState<"ALL" | "PENDING" | "SENT" | "SKIPPED">("ALL");
+  const [editingSlotNo, setEditingSlotNo] = useState<number | null>(null);
+  const [editCaptionDraft, setEditCaptionDraft] = useState("");
+  const [savingSlotNo, setSavingSlotNo] = useState<number | null>(null);
   const [logs, setLogs] = useState<WaCsLog[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -414,11 +468,12 @@ export default function WaCsSuperAdminPage() {
           replyWithImage: config.replyWithImage,
           allowedGroups: config.allowedGroups,
           autoShareEnabled: config.autoShareEnabled ?? true,
+          autoShareDailyTarget: config.autoShareDailyTarget ?? 50,
           autoShareTargetGroupId: config.autoShareTargetGroupId || "120363430044579859@g.us",
           autoShareTargetGroupName: config.autoShareTargetGroupName || "Grup wa test cs suko",
-          autoShareIntervalMinutes: config.autoShareIntervalMinutes ?? 10,
-          autoShareStartHourWib: config.autoShareStartHourWib ?? 10,
-          autoShareEndHourWib: config.autoShareEndHourWib ?? 20,
+          autoShareIntervalMinutes: config.autoShareIntervalMinutes ?? 15,
+          autoShareStartHourWib: config.autoShareStartHourWib ?? 9,
+          autoShareEndHourWib: config.autoShareEndHourWib ?? 21,
           ...(fonnteTokenInput.trim() ? { fonnteToken: fonnteTokenInput.trim() } : {}),
           ...(geminiKeyInput.trim() ? { customGeminiApiKey: geminiKeyInput.trim() } : {}),
           ...(extraPatch || {}),
@@ -989,21 +1044,24 @@ export default function WaCsSuperAdminPage() {
           </div>
         </section>
 
-        {/* CARD 2.5: AUTO-SHARE KATALOG PRODUK SUKO (10 KATEGORI ROTASI OTOMATIS) */}
+        {/* CARD 2.5: RENCANA SHARE 1 HARI (50 PRODUK TERVERIFIKASI HARGA, STOK, FOTO & COPYWRITING) */}
         <section className="bg-white rounded-2xl border border-indigo-200 shadow-xs p-5 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-3">
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <Sparkles className="w-5 h-5 text-indigo-600" />
                 <h2 className="text-base font-extrabold text-slate-900">
-                  Auto-Share Katalog Produk SUKO (10 Kategori Paling Menjual)
+                  Rencana Share 1 Hari ({config.autoShareDailyTarget ?? 50} Produk SUKO Terkurasi &amp; Sinkron Live)
                 </h2>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800 border border-emerald-200">
+                  ANTI HARGA BASI • ANTI STOK KOSONG • ANTI SALAH KATEGORI
+                </span>
               </div>
-              <p className="text-xs text-slate-500 mt-1">
-                Otomatis membagikan 1 produk terbaik bergilir lintas <strong>Men, Ladies, Boys, Girls, SUKO GO (Sport), Dress/Rok, Outer, Workwear, Sleepwear &amp; Essential</strong> + rotasi <strong>Promo → New Arrival → Harga Normal</strong> (anti-dobel 140 artikel!).
+              <p className="text-xs text-slate-600 mt-1">
+                Menyusun daftar tetap <strong>{config.autoShareDailyTarget ?? 50} produk untuk 1 hari penuh</strong> yang dianalisis harga promo live, matriks stok live, foto HD khusus warna yang ready, serta copywriting tepat sesuai jenis garmen (Kaos, Polo, Kemeja, Blouse, Celana, Dress, Outer, Workwear, SUKO GO, Kids, Sleepwear, Innerwear).
               </p>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
                 type="button"
                 disabled={saving}
@@ -1014,11 +1072,11 @@ export default function WaCsSuperAdminPage() {
                   if (nextVal) {
                     showToast(
                       "ok",
-                      "● AUTO-SHARE AKTIF (HIJAU)! Langsung gas kirim 6 produk (Men, Ladies, Essential, Workwear, Sleepwear, SUKO GO) ke grup dalam ±15 detik!"
+                      "● AUTO-SHARE AKTIF! Mengirim sesuai urutan Plan Harian (dengan cek ulang harga & stok live sebelum kirim)."
                     );
-                    setTimeout(() => fetchData(true), 22000);
+                    setTimeout(() => fetchData(true), 20000);
                   } else {
-                    showToast("ok", "○ AUTO-SHARE NON-AKTIF (MERAH) — penjadwalan dijeda.");
+                    showToast("ok", "○ AUTO-SHARE NON-AKTIF — pengiriman otomatis dijeda.");
                   }
                 }}
                 className={`px-3.5 py-2 rounded-xl text-xs font-extrabold border transition shadow-xs cursor-pointer ${
@@ -1029,6 +1087,76 @@ export default function WaCsSuperAdminPage() {
               >
                 {(config.autoShareEnabled ?? true) ? "● AUTO-SHARE AKTIF" : "○ AUTO-SHARE NON-AKTIF"}
               </button>
+
+              <button
+                type="button"
+                disabled={buildingPlan}
+                onClick={async () => {
+                  setBuildingPlan(true);
+                  try {
+                    const targetCnt = config.autoShareDailyTarget ?? 50;
+                    const res = await fetch("/api/admin/wa-cs", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ action: "auto-share-generate-plan", targetCount: targetCnt }),
+                    });
+                    const d = await res.json();
+                    if (d?.success && d?.autoShare) {
+                      setAutoShare(d.autoShare);
+                      showToast(
+                        "ok",
+                        `✅ Plan Harian ${d.plan?.totalPlanned || targetCnt} produk selesai dianalisis & disinkronkan!`
+                      );
+                    } else {
+                      showToast("err", d?.error || "Gagal menyusun Plan Harian");
+                    }
+                  } catch {
+                    showToast("err", "Waktu koneksi habis atau gagal menghubungi server");
+                  } finally {
+                    setBuildingPlan(false);
+                  }
+                }}
+                className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-xs cursor-pointer"
+              >
+                {buildingPlan ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                <span>{autoShare?.dailyPlan ? `Susun Ulang Plan (${config.autoShareDailyTarget ?? 50})` : `Buat Plan Hari Ini (${config.autoShareDailyTarget ?? 50} Produk)`}</span>
+              </button>
+
+              {autoShare?.dailyPlan && (
+                <button
+                  type="button"
+                  disabled={syncingPlan}
+                  onClick={async () => {
+                    setSyncingPlan(true);
+                    try {
+                      const res = await fetch("/api/admin/wa-cs", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ action: "auto-share-sync-plan" }),
+                      });
+                      const d = await res.json();
+                      if (d?.autoShare) setAutoShare(d.autoShare);
+                      if (d?.success) {
+                        showToast(
+                          "ok",
+                          `🔄 Sinkron Live selesai: ${d.updatedCount ?? 0} produk terverifikasi kasir (${d.droppedCount ?? 0} stok kosong di-skip).`
+                        );
+                      } else {
+                        showToast("err", d?.error || "Server toko sedang tutup malam hari");
+                      }
+                    } catch {
+                      showToast("err", "Gagal menyinkronkan Plan Harian");
+                    } finally {
+                      setSyncingPlan(false);
+                    }
+                  }}
+                  className="px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-60 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-xs cursor-pointer"
+                >
+                  {syncingPlan ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+                  <span>Sinkron Harga &amp; Stok Live</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 disabled={triggeringShare}
@@ -1038,15 +1166,15 @@ export default function WaCsSuperAdminPage() {
                     const res = await fetch("/api/admin/wa-cs", {
                       method: "POST",
                       headers: { "Content-Type": "application/json" },
-                      body: JSON.stringify({ action: "auto-share-trigger-now", count: 6 }),
+                      body: JSON.stringify({ action: "auto-share-trigger-now", count: 5 }),
                     });
                     const d = await res.json();
                     if (d?.success) {
                       if (d.autoShare) setAutoShare(d.autoShare);
-                      showToast("ok", d.message || "🚀 Gas share 6 produk dikirim ke grup tujuan (±15 detik)!");
+                      showToast("ok", d.message || "🚀 5 produk berikutnya dari Plan Harian dikirim ke grup!");
                       setTimeout(() => fetchData(true), 22000);
                     } else {
-                      showToast("err", d?.error || "Gagal memicu gas share 6 produk");
+                      showToast("err", d?.error || "Gagal memicu pengiriman");
                     }
                   } catch {
                     showToast("err", "Gagal menghubungi server");
@@ -1057,13 +1185,13 @@ export default function WaCsSuperAdminPage() {
                 className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-xs cursor-pointer"
               >
                 {triggeringShare ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
-                <span>Gas Share 6 Produk Sekarang</span>
+                <span>Kirim 5 Slot Berikutnya</span>
               </button>
             </div>
           </div>
 
-          {/* Konfigurasi Grup Target & Interval Menit (Pure ON/OFF tanpa jam aktif agar anti-bug & anti-numpuk) */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 bg-indigo-50/50 border border-indigo-100 rounded-xl p-3.5 items-end">
+          {/* Konfigurasi Grup Target, Target Harian (50), & Interval Menit */}
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-3 bg-indigo-50/50 border border-indigo-100 rounded-xl p-3.5 items-end">
             <div className="md:col-span-2 space-y-1">
               <label className="text-[11px] font-extrabold text-indigo-900 uppercase tracking-wider">
                 Grup Tujuan Auto-Share
@@ -1087,7 +1215,7 @@ export default function WaCsSuperAdminPage() {
                     [
                       { id: "120363430044579859@g.us", name: "Grup wa test cs suko (Grup Test Aman)" },
                       ...(config.allowedGroups || []).map((g) => ({ id: g.id, name: g.name || g.id })),
-                      ...(config.detectedGroups || []).map((g) => ({ id: g.id, name: g.name || g.id })),
+                      ...(config.detectedGroups || []).map((g) => ({ id: g.id, name: g.id ? g.name || g.id : "" })),
                     ].map((g) => [g.id, g])
                   ).values()
                 ).map((g) => (
@@ -1100,6 +1228,25 @@ export default function WaCsSuperAdminPage() {
 
             <div className="space-y-1">
               <label className="text-[11px] font-extrabold text-indigo-900 uppercase tracking-wider">
+                Target Produk / 1 Hari
+              </label>
+              <input
+                type="number"
+                min={10}
+                max={80}
+                value={config.autoShareDailyTarget ?? 50}
+                onChange={(e) =>
+                  setConfig({
+                    ...config,
+                    autoShareDailyTarget: Math.max(10, Math.min(80, Number(e.target.value) || 50)),
+                  })
+                }
+                className="w-full px-3 py-2 rounded-xl border border-indigo-200 bg-white text-xs font-bold text-slate-800"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-[11px] font-extrabold text-indigo-900 uppercase tracking-wider">
                 Jeda Interval (Menit)
               </label>
               <div className="flex items-center gap-2">
@@ -1107,11 +1254,11 @@ export default function WaCsSuperAdminPage() {
                   type="number"
                   min={5}
                   max={180}
-                  value={config.autoShareIntervalMinutes ?? 20}
+                  value={config.autoShareIntervalMinutes ?? 15}
                   onChange={(e) =>
                     setConfig({
                       ...config,
-                      autoShareIntervalMinutes: Math.max(5, Math.min(180, Number(e.target.value) || 20)),
+                      autoShareIntervalMinutes: Math.max(5, Math.min(180, Number(e.target.value) || 15)),
                     })
                   }
                   className="w-full px-3 py-2 rounded-xl border border-indigo-200 bg-white text-xs font-bold text-slate-800"
@@ -1125,56 +1272,335 @@ export default function WaCsSuperAdminPage() {
                   Simpan
                 </button>
               </div>
-              <p className="text-[10px] font-semibold text-emerald-700">
-                🛡️ Aman anti-ban WA: <strong>15–30 menit</strong> (+ jeda acak manusia otomatis). Hindari &lt; 10 menit nonstop!
-              </p>
             </div>
           </div>
 
-          {/* Status Giliran & Riwayat Terakhir */}
+          {/* Ringkasan & Tabel Rencana 50 Produk Hari Ini */}
           {autoShare && (
-            <div className="space-y-2.5">
+            <div className="space-y-3">
               <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
                 <span className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200">
                   Terkirim Hari Ini: {autoShare.todayCount} produk
                 </span>
-                <span className="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200">
-                  Giliran Berikutnya: {autoShare.nextCategory?.label || "-"} ({autoShare.nextMode || "PROMO"})
-                </span>
+                {autoShare.nextSlot ? (
+                  <span className="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200">
+                    Slot Berikutnya #{autoShare.nextSlot.slotNo}: {autoShare.nextSlot.title} ({autoShare.nextSlot.priceText})
+                  </span>
+                ) : (
+                  <span className="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200">
+                    Giliran Berikutnya: {autoShare.nextCategory?.label || "-"} ({autoShare.nextMode || "PROMO"})
+                  </span>
+                )}
                 <span className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 border border-slate-200">
-                  Anti-Dobel Aktif: {autoShare.recentCount} artikel tersimpan
+                  Anti-Dobel Lintas Hari: {autoShare.recentCount} artikel tersimpan
                 </span>
               </div>
 
-              {autoShare.history && autoShare.history.length > 0 && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-                  {autoShare.history.slice(0, 6).map((h) => (
-                    <div
-                      key={h.id}
-                      className="flex items-center gap-2.5 p-2 rounded-xl border border-slate-200 bg-slate-50/70"
-                    >
-                      {h.imageUrl ? (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img
-                          src={h.imageUrl}
-                          alt={h.title}
-                          className="w-11 h-14 rounded-lg object-cover object-top border border-slate-200 bg-white shrink-0"
-                        />
-                      ) : null}
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1 flex-wrap">
-                          <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800">
-                            {h.shareType}
-                          </span>
-                          <span className="text-[10px] font-semibold text-slate-500">{h.wibTime}</span>
-                        </div>
-                        <p className="text-xs font-extrabold text-slate-900 truncate mt-0.5">{h.title}</p>
-                        <p className="text-[10px] text-slate-600 truncate">
-                          {h.categoryLabel} • <strong>{h.priceText}</strong>
-                        </p>
-                      </div>
+              {autoShare.dailyPlan ? (
+                <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-extrabold text-slate-900">
+                        📋 Daftar Rencana Share Hari Ini ({autoShare.dailyPlan.planDateWib}) — Dibuat {autoShare.dailyPlan.generatedAtWib}
+                      </p>
+                      <p className="text-[11px] text-slate-600 mt-0.5">
+                        {autoShare.dailyPlan.liveSyncNote}
+                      </p>
                     </div>
-                  ))}
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-extrabold">
+                      {(
+                        [
+                          { id: "ALL", label: `Semua (${autoShare.dailyPlan.totalPlanned})` },
+                          { id: "PENDING", label: `Menunggu (${autoShare.dailyPlan.pendingCount})` },
+                          { id: "SENT", label: `Terkirim (${autoShare.dailyPlan.sentCount})` },
+                          { id: "SKIPPED", label: `Dilewati/Habis (${autoShare.dailyPlan.skippedCount})` },
+                        ] as const
+                      ).map((tab) => (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() => setPlanFilter(tab.id)}
+                          className={`px-2.5 py-1 rounded-lg border cursor-pointer transition ${
+                            planFilter === tab.id
+                              ? "bg-indigo-600 text-white border-indigo-700"
+                              : "bg-white text-slate-700 border-slate-200 hover:bg-slate-100"
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Breakdown Kategori */}
+                  {autoShare.dailyPlan.categoryBreakdown && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {Object.entries(autoShare.dailyPlan.categoryBreakdown).map(([catLbl, cnt]) => (
+                        <span
+                          key={catLbl}
+                          className="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[10px] font-bold text-slate-700"
+                        >
+                          {catLbl}: <strong>{cnt}</strong>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Daftar Slot #1 s/d #50 */}
+                  <div className="max-h-[560px] overflow-y-auto space-y-2 pr-1">
+                    {autoShare.dailyPlan.items
+                      .filter((it) => {
+                        if (planFilter === "PENDING") return it.status === "PENDING";
+                        if (planFilter === "SENT") return it.status === "SENT";
+                        if (planFilter === "SKIPPED") return String(it.status || "").startsWith("SKIPPED");
+                        return true;
+                      })
+                      .map((it) => {
+                        const isSkipped = String(it.status || "").startsWith("SKIPPED");
+                        const isSent = it.status === "SENT";
+                        const isEditing = editingSlotNo === it.slotNo;
+                        return (
+                          <div
+                            key={`${it.slotNo}_${it.article}`}
+                            className={`rounded-xl border p-3 bg-white transition ${
+                              isSent
+                                ? "border-emerald-200 bg-emerald-50/30"
+                                : isSkipped
+                                ? "border-rose-200 bg-rose-50/30 opacity-75"
+                                : "border-slate-200"
+                            }`}
+                          >
+                            <div className="flex flex-col sm:flex-row gap-3">
+                              <div className="flex items-start gap-3 flex-1 min-w-0">
+                                <div className="flex flex-col items-center shrink-0">
+                                  <span className="px-2 py-0.5 rounded-md bg-slate-900 text-white text-[10px] font-black">
+                                    #{it.slotNo}
+                                  </span>
+                                  {it.plannedTimeWib && (
+                                    <span className="text-[10px] font-bold text-slate-500 mt-1">
+                                      ~{it.plannedTimeWib}
+                                    </span>
+                                  )}
+                                </div>
+                                {it.imageUrl ? (
+                                  // eslint-disable-next-line @next/next/no-img-element
+                                  <img
+                                    src={it.imageUrl}
+                                    alt={it.title}
+                                    className="w-14 h-18 rounded-lg object-cover object-top border border-slate-200 bg-slate-50 shrink-0"
+                                  />
+                                ) : null}
+                                <div className="min-w-0 flex-1 space-y-1">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span className="text-[10px] font-black uppercase px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800">
+                                      {it.shareType}
+                                    </span>
+                                    <span className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-slate-100 text-slate-800 border border-slate-200">
+                                      {it.categoryLabel}
+                                    </span>
+                                    {it.liveVerified ? (
+                                      <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800">
+                                        ✓ Live Kasir {it.liveVerifiedAtWib || ""}
+                                      </span>
+                                    ) : (
+                                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
+                                        🛡️ Cek Live Saat Kirim
+                                      </span>
+                                    )}
+                                    {isSent && (
+                                      <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-emerald-600 text-white">
+                                        TERKIRIM {it.sentAtWib || ""}
+                                      </span>
+                                    )}
+                                    {isSkipped && (
+                                      <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-rose-600 text-white">
+                                        {it.status === "SKIPPED_OUT_OF_STOCK" ? "STOK HABIS (DI-SKIP)" : "DILEWATI"}
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  <p className="text-xs sm:text-sm font-extrabold text-slate-900">
+                                    {it.title}{" "}
+                                    <span className="text-[11px] font-semibold text-slate-500">
+                                      ({it.article} • SKU {it.sku})
+                                    </span>
+                                  </p>
+
+                                  <p className="text-xs font-extrabold text-emerald-700">
+                                    💰 {it.priceText}
+                                    {it.leadColor ? (
+                                      <span className="text-slate-600 font-semibold">
+                                        {" "}• Foto Warna: <strong>{it.leadColor}</strong>
+                                      </span>
+                                    ) : null}
+                                  </p>
+
+                                  <p className="text-[11px] text-slate-600">
+                                    Warna Ready: <strong>{it.readyColors?.join(", ") || "-"}</strong> • Size Ready:{" "}
+                                    <strong>{it.readySizes?.join(", ") || "-"}</strong>
+                                  </p>
+
+                                  {isEditing ? (
+                                    <div className="pt-2 space-y-2">
+                                      <textarea
+                                        rows={6}
+                                        value={editCaptionDraft}
+                                        onChange={(e) => setEditCaptionDraft(e.target.value)}
+                                        className="w-full p-2.5 rounded-xl border border-indigo-300 text-xs font-medium text-slate-800 bg-white"
+                                      />
+                                      <div className="flex items-center gap-2">
+                                        <button
+                                          type="button"
+                                          disabled={savingSlotNo === it.slotNo}
+                                          onClick={async () => {
+                                            setSavingSlotNo(it.slotNo);
+                                            try {
+                                              const res = await fetch("/api/admin/wa-cs", {
+                                                method: "POST",
+                                                headers: { "Content-Type": "application/json" },
+                                                body: JSON.stringify({
+                                                  action: "auto-share-update-item",
+                                                  slotNo: it.slotNo,
+                                                  caption: editCaptionDraft,
+                                                }),
+                                              });
+                                              const d = await res.json();
+                                              if (d?.success && d?.autoShare) {
+                                                setAutoShare(d.autoShare);
+                                                setEditingSlotNo(null);
+                                                showToast("ok", `Kata-kata produk #${it.slotNo} disimpan!`);
+                                              }
+                                            } catch {
+                                              showToast("err", "Gagal menyimpan caption");
+                                            } finally {
+                                              setSavingSlotNo(null);
+                                            }
+                                          }}
+                                          className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-[11px] font-extrabold cursor-pointer"
+                                        >
+                                          Simpan Kata-Kata
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => setEditingSlotNo(null)}
+                                          className="px-3 py-1.5 rounded-lg bg-slate-100 text-slate-700 text-[11px] font-bold cursor-pointer"
+                                        >
+                                          Batal
+                                        </button>
+                                      </div>
+                                    </div>
+                                  ) : (
+                                    <details className="pt-1">
+                                      <summary className="text-[11px] font-bold text-indigo-700 cursor-pointer select-none">
+                                        Lihat Kata-Kata Promosi Siap Kirim
+                                      </summary>
+                                      <pre className="mt-1.5 p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-[11px] text-slate-800 whitespace-pre-wrap font-sans">
+                                        {it.caption}
+                                      </pre>
+                                    </details>
+                                  )}
+                                </div>
+                              </div>
+
+                              {!isSent && (
+                                <div className="flex sm:flex-col items-center sm:items-end justify-end gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingSlotNo(it.slotNo);
+                                      setEditCaptionDraft(it.caption);
+                                    }}
+                                    className="px-2.5 py-1 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-[11px] font-bold cursor-pointer"
+                                  >
+                                    Edit Kata
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={savingSlotNo === it.slotNo}
+                                    onClick={async () => {
+                                      setSavingSlotNo(it.slotNo);
+                                      const nextStatus = isSkipped ? "PENDING" : "SKIPPED_MANUAL";
+                                      try {
+                                        const res = await fetch("/api/admin/wa-cs", {
+                                          method: "POST",
+                                          headers: { "Content-Type": "application/json" },
+                                          body: JSON.stringify({
+                                            action: "auto-share-update-item",
+                                            slotNo: it.slotNo,
+                                            status: nextStatus,
+                                          }),
+                                        });
+                                        const d = await res.json();
+                                        if (d?.success && d?.autoShare) {
+                                          setAutoShare(d.autoShare);
+                                        }
+                                      } catch {
+                                        showToast("err", "Gagal mengubah status slot");
+                                      } finally {
+                                        setSavingSlotNo(null);
+                                      }
+                                    }}
+                                    className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer ${
+                                      isSkipped
+                                        ? "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+                                        : "border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100"
+                                    }`}
+                                  >
+                                    {isSkipped ? "Aktifkan Lagi" : "Lewati"}
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                  </div>
+                </div>
+              ) : (
+                <div className="rounded-xl border border-dashed border-indigo-300 bg-indigo-50/40 p-4 text-center space-y-2">
+                  <p className="text-xs font-extrabold text-indigo-950">
+                    Plan Share Hari Ini Belum Dibuat
+                  </p>
+                  <p className="text-[11px] text-slate-600">
+                    Klik tombol <strong>&ldquo;Buat Plan Hari Ini ({config.autoShareDailyTarget ?? 50} Produk)&rdquo;</strong> di kanan atas untuk langsung menyusun, menganalisis harga &amp; stok, menyinkronkan foto warna ready, serta merapikan kata-kata ke-50 produk hari ini!
+                  </p>
+                </div>
+              )}
+
+              {autoShare.history && autoShare.history.length > 0 && (
+                <div className="space-y-1.5 pt-1">
+                  <p className="text-[11px] font-extrabold text-slate-600 uppercase tracking-wider">
+                    Riwayat Terakhir Terkirim ke Grup WA
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                    {autoShare.history.slice(0, 6).map((h) => (
+                      <div
+                        key={h.id}
+                        className="flex items-center gap-2.5 p-2 rounded-xl border border-slate-200 bg-slate-50/70"
+                      >
+                        {h.imageUrl ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            src={h.imageUrl}
+                            alt={h.title}
+                            className="w-11 h-14 rounded-lg object-cover object-top border border-slate-200 bg-white shrink-0"
+                          />
+                        ) : null}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1 flex-wrap">
+                            <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800">
+                              {h.shareType}
+                            </span>
+                            <span className="text-[10px] font-semibold text-slate-500">{h.wibTime}</span>
+                          </div>
+                          <p className="text-xs font-extrabold text-slate-900 truncate mt-0.5">{h.title}</p>
+                          <p className="text-[10px] text-slate-600 truncate">
+                            {h.categoryLabel} • <strong>{h.priceText}</strong>
+                          </p>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>

@@ -123,11 +123,12 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "allowedGroups": [],
     "detectedGroups": [],
     "autoShareEnabled": True,
+    "autoShareDailyTarget": 50,
     "autoShareTargetGroupId": "120363430044579859@g.us",
     "autoShareTargetGroupName": "Grup wa test cs suko",
-    "autoShareIntervalMinutes": 10,
-    "autoShareStartHourWib": 10,
-    "autoShareEndHourWib": 20,
+    "autoShareIntervalMinutes": 15,
+    "autoShareStartHourWib": 9,
+    "autoShareEndHourWib": 21,
     "fonnteToken": "",
     "customGeminiApiKey": "",
     "updatedAt": "",
@@ -2088,7 +2089,7 @@ def _verify_live_stock_for_article(
     article: str,
     brand_group: str,
     v_list: List[Dict[str, Any]],
-) -> Dict[str, int]:
+) -> Dict[str, Any]:
     cache_key = (article or primary_sku).strip().upper()
     now_mono = time.monotonic()
     cached = _LIVE_STOCK_MEM_CACHE.get(cache_key)
@@ -2100,15 +2101,26 @@ def _verify_live_stock_for_article(
             for v in v_list if v.get("sku")
         ]
         res = run_fast_stock(sku=primary_sku, family_variants=fam, article=article or None, brand_group=brand_group or None)
-        if res.get("success") and isinstance(res.get("updatedVariants"), list):
+        if res.get("success") and not res.get("storeOffline"):
             live_map: Dict[str, int] = {str(v.get("sku") or ""): int(v.get("stok") or 0) for v in v_list if v.get("sku")}
-            for uv in res["updatedVariants"]:
+            for uv in (res.get("updatedVariants") or []):
                 if uv.get("sku") is not None and uv.get("stok") is not None:
                     live_map[str(uv["sku"])] = int(uv["stok"])
             if res.get("stok") is not None and primary_sku:
                 live_map[primary_sku] = int(res["stok"])
-            _LIVE_STOCK_MEM_CACHE[cache_key] = (now_mono, live_map)
-            return live_map
+            live_promo_obj = res.get("livePromo") if isinstance(res.get("livePromo"), dict) else None
+            promo_lbl = ""
+            if live_promo_obj:
+                promo_lbl = str(live_promo_obj.get("diskon") or live_promo_obj.get("discountType") or "").strip()
+            bundle: Dict[str, Any] = {
+                "stockMap": live_map,
+                "hargaNormal": parse_retail_price(res.get("hargaNormal")),
+                "hargaPromo": parse_retail_price(res.get("hargaPromo")),
+                "promoChecked": bool(res.get("promoChecked")),
+                "promoLabel": promo_lbl,
+            }
+            _LIVE_STOCK_MEM_CACHE[cache_key] = (now_mono, bundle)
+            return bundle
     except Exception:
         pass
     return {}
@@ -2615,8 +2627,8 @@ def execute_python_catalog_search(
             ak = str(vr.get("article") or "").strip().upper()
             variants_by_article.setdefault(ak, []).append(vr)
 
-    # Cek Stok LIVE paralel (cache 90 detik di RAM -> hemat kuota!)
-    live_stock_by_article: Dict[str, Dict[str, int]] = {}
+    # Cek Stok & Harga Promo LIVE paralel (cache 90 detik di RAM -> hemat kuota & 0% harga basi!)
+    live_bundle_by_article: Dict[str, Dict[str, Any]] = {}
     if verify_live and pool_rows:
         targets = pool_rows[: min(len(pool_rows), limit + 1)]
         with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(targets))) as ex:
@@ -2628,17 +2640,19 @@ def execute_python_catalog_search(
                 bg = str(r.get("brandGroup") or "").strip()
                 if sku_main:
                     fut_map[ex.submit(_verify_live_stock_for_article, sku_main, art, bg, variants_by_article.get(ak) or [])] = ak
-            done, _ = concurrent.futures.wait(fut_map.keys(), timeout=2.2)
+            done, _ = concurrent.futures.wait(fut_map.keys(), timeout=2.6)
             for fut in done:
                 ak = fut_map[fut]
                 try:
-                    lmap = fut.result()
-                    if lmap:
-                        live_stock_by_article[ak] = lmap
+                    lb = fut.result()
+                    if lb:
+                        live_bundle_by_article[ak] = lb
                 except Exception:
                     pass
 
-    # Hard Privacy Sanitizer: NOL ANGKA STOK, HANYA WARNA & SIZE READY, WAJIB FOTO HD!
+    today_wib_str = wib_now().strftime("%Y-%m-%d")
+
+    # Hard Privacy Sanitizer: NOL ANGKA STOK, HARGA LIVE KASIR, HANYA WARNA & SIZE READY, WAJIB FOTO HD WARNA READY!
     sanitized: List[Dict[str, Any]] = []
     for r in pool_rows:
         if len(sanitized) >= limit:
@@ -2646,7 +2660,8 @@ def execute_python_catalog_search(
         art = str(r.get("article") or "").strip()
         ak = art.upper()
         v_list = variants_by_article.get(ak) or []
-        live_map = live_stock_by_article.get(ak) or {}
+        live_bundle = live_bundle_by_article.get(ak) or {}
+        live_map: Dict[str, int] = live_bundle.get("stockMap") or {}
         color_hint = str(r.get("_colorHint") or "")
         size_hint = str(r.get("_sizeHint") or "")
 
@@ -2657,9 +2672,18 @@ def execute_python_catalog_search(
         all_clean_images: List[str] = []
         matching_color_image = ""
 
-        harga_normal = parse_retail_price(r.get("hargaNormal")) or 0
-        harga_promo = parse_retail_price(r.get("hargaPromo"))
-        promo_label = str(r.get("articlePromoLabel") or r.get("discountType") or r.get("diskon") or "").strip()
+        harga_normal = live_bundle.get("hargaNormal") or parse_retail_price(r.get("hargaNormal")) or 0
+        to_dt_raw = str(r.get("toDate") or "").strip()
+        is_promo_expired = bool(re.match(r"^\d{4}-\d{2}-\d{2}", to_dt_raw) and to_dt_raw[:10] < today_wib_str)
+        if live_bundle.get("promoChecked"):
+            harga_promo = live_bundle.get("hargaPromo")
+            promo_label = str(live_bundle.get("promoLabel") or "").strip()
+        elif is_promo_expired:
+            harga_promo = None
+            promo_label = ""
+        else:
+            harga_promo = parse_retail_price(r.get("hargaPromo"))
+            promo_label = str(r.get("articlePromoLabel") or r.get("discountType") or r.get("diskon") or "").strip()
 
         if is_clean_product_image(r.get("imageUrl")):
             all_clean_images.append(str(r.get("imageUrl")).strip())
@@ -2726,9 +2750,9 @@ def execute_python_catalog_search(
 
         if not sku_or_art and not any_ready:
             continue
-        # Jika ada exclude_colors, utamakan foto dari warna yang TIDAK dilarang (color_image_map)!
-        allowed_first_img = next(iter(color_image_map.values()), "") if exclude_colors else ""
-        final_image = matching_color_image or allowed_first_img or (all_clean_images[0] if all_clean_images else "")
+        # Utamakan selalu foto dari warna yang BENAR-BENAR READY (`color_image_map`) agar foto & stok 100% sinkron!
+        ready_first_img = next(iter(color_image_map.values()), "")
+        final_image = matching_color_image or ready_first_img or (all_clean_images[0] if all_clean_images else "")
         fallback_images = [u for u in all_clean_images if u != final_image][:4]
         if not sku_or_art and not final_image:
             continue
@@ -4031,14 +4055,56 @@ def handle_wa_cs_request(payload: Dict[str, Any], header_secret: str = "") -> Di
         from suko_auto_share import load_auto_share_state, save_auto_share_state, get_auto_share_ui_summary
         as_st = load_auto_share_state(storage_read_text)
         as_st["manualTriggerAt"] = int(time.time() * 1000)
-        as_st["manualTriggerCount"] = max(5, min(8, int(payload.get("count") or 6)))
+        as_st["manualTriggerCount"] = max(1, min(6, int(payload.get("count") or 5)))
         save_auto_share_state(as_st, storage_write_bytes)
         return {
             "success": True,
             "queued": True,
-            "message": f"🚀 Gas! {as_st['manualTriggerCount']} produk (Men, Ladies, Essential, Workwear, Sleepwear, SUKO GO) akan langsung dikirim berurutan ke grup tujuan dalam ±15 detik!",
+            "message": f"🚀 Gas! {as_st['manualTriggerCount']} produk berikutnya dari Plan Harian akan dicek live ke kasir & dikirim ke grup dalam ±15 detik!",
             "autoShare": get_auto_share_ui_summary(cfg, storage_read_text),
         }
+
+    if action == "auto-share-generate-plan":
+        cfg = load_config()
+        target_cnt = payload.get("targetCount")
+        if target_cnt is not None:
+            cfg["autoShareDailyTarget"] = max(10, min(80, int(target_cnt or 50)))
+            save_config(cfg)
+        from suko_auto_share import generate_daily_share_plan, get_auto_share_ui_summary
+        res = generate_daily_share_plan(
+            cfg=cfg,
+            turso_query=turso_query,
+            storage_read_text=storage_read_text,
+            storage_write_bytes=storage_write_bytes,
+            target_count=cfg.get("autoShareDailyTarget", 50),
+            max_seconds=22.0,
+        )
+        res["autoShare"] = get_auto_share_ui_summary(cfg, storage_read_text)
+        return res
+
+    if action == "auto-share-sync-plan":
+        cfg = load_config()
+        from suko_auto_share import sync_existing_daily_plan_live, get_auto_share_ui_summary
+        res = sync_existing_daily_plan_live(
+            cfg=cfg,
+            turso_query=turso_query,
+            storage_read_text=storage_read_text,
+            storage_write_bytes=storage_write_bytes,
+            max_seconds=22.0,
+        )
+        res["autoShare"] = get_auto_share_ui_summary(cfg, storage_read_text)
+        return res
+
+    if action == "auto-share-update-item":
+        cfg = load_config()
+        from suko_auto_share import update_daily_plan_item, get_auto_share_ui_summary
+        res = update_daily_plan_item(
+            payload=payload,
+            storage_read_text=storage_read_text,
+            storage_write_bytes=storage_write_bytes,
+        )
+        res["autoShare"] = get_auto_share_ui_summary(cfg, storage_read_text)
+        return res
 
     if action in ("auto-share-next", "auto-share-preview"):
         cfg = load_config()
@@ -4076,7 +4142,7 @@ def handle_wa_cs_request(payload: Dict[str, Any], header_secret: str = "") -> Di
             "ignorePrivateChats", "handoffToPrivateChat", "privateSessionMinutes", "replyGreetings",
             "storeScope", "csName", "adminPhone", "picAlertPhone", "storeName", "storeSop",
             "heavyDailyBudget", "maxProductsPerReply", "humanTakeoverMinutes", "replyWithImage", "allowedGroups",
-            "autoShareEnabled", "autoShareTargetGroupId", "autoShareTargetGroupName",
+            "autoShareEnabled", "autoShareDailyTarget", "autoShareTargetGroupId", "autoShareTargetGroupName",
             "autoShareIntervalMinutes", "autoShareStartHourWib", "autoShareEndHourWib",
         ):
             if field in patch and patch[field] is not None:
