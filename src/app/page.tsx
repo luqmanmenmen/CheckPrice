@@ -12,6 +12,7 @@ import Link from "next/link";
 import { ChipLoader } from "@/components/ChipLoader";
 import ProductImageSlider, { optimizeRetailImageUrl, preloadProductImages } from "@/components/ProductImageSlider";
 import CatalogImageController from "@/components/CatalogImageController";
+import { sanitizeRetailImageUrl } from "@/lib/imageController";
 import ShiftLoader, { SyncProgressModal } from "@/components/ShiftLoader";
 import type { SyncProgressDetails, CachedProduct, CachedArticleModel } from "@/lib/offlineDb";
 import ImageLightboxModal from "@/components/ImageLightboxModal";
@@ -636,7 +637,7 @@ export default function Home() {
       const data = attempt.data;
       if (liveStockEpochRef.current !== requestEpoch) return;
       // HARD SKU LOCK: Jangan pernah menimpa layar bila user sudah berpindah ke produk lain!
-      if (productRef.current && String(productRef.current.sku) !== String(targetSku)) return;
+      if (!productRef.current || String(productRef.current.sku) !== String(targetSku)) return;
       if (data.success && (data.data || data.stok !== undefined)) {
         const variantStockMap = new Map<string, number>();
         if (Array.isArray(data.variants)) {
@@ -669,7 +670,7 @@ export default function Home() {
             nextSiblings.unshift(updatedMain);
           }
           setProduct((cur) => {
-            if (!cur) return updatedMain;
+            if (!cur) return cur;
             if (String(cur.sku) !== String(targetSku)) {
               const curMatch = nextSiblings.find((s) => String(s.sku) === String(cur.sku));
               return curMatch || cur;
@@ -896,6 +897,10 @@ export default function Home() {
             ? [String(json.imageUrl)]
             : [];
         const sibMap = new Map(healedSibs.map((s) => [s.sku, s]));
+        {
+          const anyImg = healedMain?.imageUrl || fallbackImgs[0] || healedSibs.find((s) => s.imageUrl)?.imageUrl;
+          if (anyImg) propagateCardImage(healedMain?.article || target.article, target.sku, anyImg);
+        }
 
         if (healedSibs.length > 0 && healedMain) {
           if (target.sku) sessionCacheRef.current.set(target.sku.toLowerCase(), { product: healedMain, siblings: healedSibs });
@@ -1476,12 +1481,14 @@ export default function Home() {
   const productRef = useRef(product);
   const productsListRef = useRef(productsList);
   const showSummaryRef = useRef(showSummary);
+  const handleBackRef = useRef<() => void>(() => {});
 
   useEffect(() => {
     isScanningRef.current = isScanning;
     productRef.current = product;
     productsListRef.current = productsList;
     showSummaryRef.current = showSummary;
+    handleBackRef.current = handleBackToCatalog;
   });
 
   useEffect(() => {
@@ -1508,7 +1515,13 @@ export default function Home() {
       }
 
       // 3. Jika sedang melihat detail produk / list hasil pencarian -> tutup dan reset ke beranda
-      if (productRef.current || (productsListRef.current && productsListRef.current.length > 0)) {
+      if (productRef.current) {
+        handleBackRef.current();
+        try { window.history.pushState({ portalRoot: true }, "", window.location.href); } catch (e) {}
+        return;
+      }
+
+      if (productsListRef.current && productsListRef.current.length > 0) {
         setProduct(null);
         setProductsList([]);
         setSearchInputValue("");
@@ -1576,6 +1589,113 @@ export default function Home() {
   >(new Map());
 
   const preDetailSearchRef = useRef<{ query: string; page: number } | null>(null);
+
+  // Snapshot katalog PERSIS sebelum kartu dibuka -> tombol Kembali memulihkan grid 0ms tanpa query ulang
+  type CatalogDetailSnapshot = {
+    query: string;
+    page: number;
+    productsList: ProductData[];
+    brandShowcaseSections: BrandShowcaseSection<ProductData>[] | null;
+    categoryShowcaseSections: CategoryShowcaseSection<ProductData>[] | null;
+    totalModelsCount: number;
+    totalSkusCount: number;
+    totalPromoCount: number;
+    currentPage: number;
+    totalPages: number;
+    resultFilter: "ALL" | "STOCK" | "PROMO";
+    scrollY: number;
+  };
+  const preDetailCatalogRef = useRef<CatalogDetailSnapshot | null>(null);
+  const cardImageOverridesRef = useRef<Map<string, string>>(new Map());
+  const cardHealQueueRef = useRef<Array<() => Promise<unknown>>>([]);
+  const cardHealActiveRef = useRef(0);
+  const cardHealQueuedRef = useRef<Set<string>>(new Set());
+
+  const cardImageKeyOf = (article?: string | null, sku?: string | null) =>
+    isValidRetailArticle(article, sku)
+      ? `A::${String(article).trim().toUpperCase()}`
+      : `S::${String(sku || "").trim().toUpperCase()}`;
+
+  /** Isi foto kartu yang masih kosong memakai foto yang SUDAH ditemukan (detail produk / heal / live sinkron) */
+  const patchCardImages = <T extends { article?: string | null; sku: string; imageUrl?: string | null; images?: string[] }>(
+    items: T[]
+  ): T[] => {
+    if (!items || items.length === 0 || cardImageOverridesRef.current.size === 0) return items;
+    let changed = false;
+    const out = items.map((it) => {
+      if (it.imageUrl) return it;
+      const ov = cardImageOverridesRef.current.get(cardImageKeyOf(it.article, it.sku));
+      if (!ov) return it;
+      changed = true;
+      return { ...it, imageUrl: ov, images: it.images && it.images.length > 0 ? it.images : [ov] };
+    });
+    return changed ? out : items;
+  };
+
+  const patchShowcaseSections = <S extends { items: ProductData[] }>(secs: S[] | null): S[] | null => {
+    if (!secs) return secs;
+    let changed = false;
+    const out = secs.map((s) => {
+      const nextItems = patchCardImages(s.items);
+      if (nextItems === s.items) return s;
+      changed = true;
+      return { ...s, items: nextItems };
+    });
+    return changed ? out : secs;
+  };
+
+  /** Satu pintu: foto yang ditemukan di mana pun langsung menempel ke SEMUA kartu katalog + cache RAM + IndexedDB */
+  const propagateCardImage = (article: string | null | undefined, sku: string | null | undefined, rawUrl: string | null | undefined) => {
+    const url = sanitizeRetailImageUrl(rawUrl);
+    if (!url || !sku) return;
+    cardImageOverridesRef.current.set(cardImageKeyOf(article, sku), url);
+    setProductsList((prev) => patchCardImages(prev));
+    setBrandShowcaseSections((prev) => patchShowcaseSections(prev));
+    setCategoryShowcaseSections((prev) => patchShowcaseSections(prev));
+    const snap = preDetailCatalogRef.current;
+    if (snap) {
+      snap.productsList = patchCardImages(snap.productsList);
+      snap.brandShowcaseSections = patchShowcaseSections(snap.brandShowcaseSections);
+      snap.categoryShowcaseSections = patchShowcaseSections(snap.categoryShowcaseSections);
+    }
+    listCacheRef.current.forEach((entry) => {
+      entry.list = patchCardImages(entry.list);
+      entry.brandShowcaseSections = patchShowcaseSections(entry.brandShowcaseSections || null);
+      entry.categoryShowcaseSections = patchShowcaseSections(entry.categoryShowcaseSections || null);
+    });
+    import("@/lib/offlineDb")
+      .then(({ patchLocalModelImage }) => patchLocalModelImage(article, sku, url))
+      .catch(() => {});
+  };
+
+  /** Antrean heal foto kartu kosong yang sedang terlihat di layar (maks 2 paralel, tiap artikel 1x per sesi) */
+  const queueCardHeal = (target: { sku?: string | null; article?: string | null; barcode?: string | null }) => {
+    const key = cardImageKeyOf(target.article, target.sku);
+    if (!target.sku || cardHealQueuedRef.current.has(key)) return;
+    cardHealQueuedRef.current.add(key);
+    cardHealQueueRef.current.push(() => handleHealProductImages(target));
+    const pump = () => {
+      while (cardHealActiveRef.current < 2 && cardHealQueueRef.current.length > 0) {
+        const job = cardHealQueueRef.current.shift()!;
+        cardHealActiveRef.current += 1;
+        job()
+          .catch(() => {})
+          .finally(() => {
+            cardHealActiveRef.current -= 1;
+            setTimeout(pump, 220);
+          });
+      }
+    };
+    pump();
+  };
+
+  // Foto yang tampil di halaman detail otomatis menyebar ke kartu katalog (tidak abu-abu lagi saat Kembali)
+  useEffect(() => {
+    if (product?.imageUrl) {
+      propagateCardImage(product.article, product.sku, product.imageUrl);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [product?.imageUrl, product?.sku]);
   const productPhotoTopRef = useRef<HTMLDivElement>(null);
 
   const scrollToProductPhoto = () => {
@@ -1694,20 +1814,47 @@ export default function Home() {
   };
 
   const handleBackToCatalog = () => {
+    // 1. Matikan SEMUA proses detail yang masih berjalan agar tidak ada yang bisa membuka produk lagi
+    activeSearchAbortRef.current?.abort();
+    activeSearchAbortRef.current = null;
+    ++searchCounterRef.current;
+    setLoading(false);
+    setError("");
+    setNotFoundCode("");
     setProduct(null);
     setSiblings([]);
     setMultiVariantQty({});
-    const prev = preDetailSearchRef.current;
+    pendingPromoFocusRef.current = false;
+    setPromoFocusOnly(false);
+
+    // 2. Pulihkan katalog persis seperti sebelum kartu diklik (0ms, lengkap dengan foto terbaru)
+    const snap = preDetailCatalogRef.current;
+    preDetailCatalogRef.current = null;
     preDetailSearchRef.current = null;
-    if (prev) {
-      setSearchInputValue(prev.query);
-      if (prev.query.trim() || selectedBrandGroup !== "ALL" || selectedCategory !== "ALL" || selectedSubBrand) {
-        searchProduct(prev.query, prev.page, true);
-        return;
+    if (snap) {
+      setSearchInputValue(snap.query);
+      setProductsList(patchCardImages(snap.productsList));
+      setBrandShowcaseSections(patchShowcaseSections(snap.brandShowcaseSections));
+      setCategoryShowcaseSections(patchShowcaseSections(snap.categoryShowcaseSections));
+      setTotalModelsCount(snap.totalModelsCount);
+      setTotalSkusCount(snap.totalSkusCount);
+      setTotalPromoCount(snap.totalPromoCount);
+      setCurrentPage(snap.currentPage);
+      setTotalPages(snap.totalPages);
+      setResultFilter(snap.resultFilter);
+      if (typeof window !== "undefined") {
+        requestAnimationFrame(() => requestAnimationFrame(() => window.scrollTo({ top: snap.scrollY, behavior: "auto" })));
       }
+      return;
     }
-    if (selectedBrandGroup !== "ALL" || selectedCategory !== "ALL" || selectedSubBrand) {
-      searchProduct(manualInput, currentPage, true);
+
+    // 3. Tanpa snapshot (mis. hasil scan): muat ulang katalog sesuai filter, BUKAN mencari SKU produk tadi lagi
+    const hasFilter = selectedBrandGroup !== "ALL" || selectedCategory !== "ALL" || Boolean(selectedSubBrand) || selectedGender !== "ALL";
+    setSearchInputValue("");
+    if (hasFilter) {
+      searchProduct("", 1, true);
+    } else {
+      setProductsList([]);
     }
   };
 
@@ -2199,7 +2346,7 @@ export default function Home() {
             if (String(bgMain.sku) === String(localProduct.sku) || bgSibs.some((s) => String(s.sku) === String(localProduct.sku))) {
               setSiblings(bgSibs);
               setProduct((cur) => {
-                if (!cur) return bgMain;
+                if (!cur) return null;
                 const matched = bgSibs.find((s) => String(s.sku) === String(cur.sku));
                 return matched || cur;
               });
@@ -3963,6 +4110,20 @@ export default function Home() {
               type="button"
               onClick={() => {
                 preDetailSearchRef.current = { query: manualInput, page: currentPage };
+                preDetailCatalogRef.current = {
+                  query: manualInput,
+                  page: currentPage,
+                  productsList,
+                  brandShowcaseSections,
+                  categoryShowcaseSections,
+                  totalModelsCount,
+                  totalSkusCount,
+                  totalPromoCount,
+                  currentPage,
+                  totalPages,
+                  resultFilter,
+                  scrollY: typeof window !== "undefined" ? window.scrollY : 0,
+                };
                 pendingPromoFocusRef.current = resultFilter === "PROMO";
                 setPromoFocusOnly(resultFilter === "PROMO");
                 setProduct(p);
@@ -3981,8 +4142,9 @@ export default function Home() {
                   alt={info.name}
                   sku={p.sku}
                   article={p.article}
+                  healWhenMissing
                   onHealRequested={() => {
-                    handleHealProductImages({ sku: p.sku, article: p.article, barcode: p.barcode });
+                    queueCardHeal({ sku: p.sku, article: p.article, barcode: p.barcode });
                   }}
                   fallback={
                     <div className={`w-full h-full bg-gradient-to-br ${posterTintClass} flex flex-col items-center justify-between py-4 px-2.5 text-center`}>

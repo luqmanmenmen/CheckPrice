@@ -2028,3 +2028,40 @@ export async function updateOfflineFamilyImages(
     console.warn("[OfflineDB] Gagal update cache foto lokal:", err);
   }
 }
+
+/** Tempelkan foto yang baru ditemukan ke model artikel di RAM + IndexedDB (kartu katalog tidak abu-abu lagi, tanpa re-download snapshot) */
+export async function patchLocalModelImage(
+  article: string | null | undefined,
+  sku: string | null | undefined,
+  rawUrl: string | null | undefined
+): Promise<void> {
+  const url = sanitizeRetailImageUrl(rawUrl);
+  if (!url || !sku) return;
+  try {
+    const art = isValidRetailArticle(article, sku) ? String(article).trim().toUpperCase() : "";
+    const matches = (m: CachedArticleModel) =>
+      art ? String(m.article || "").trim().toUpperCase() === art : m.sku === sku;
+    const toPut: CachedArticleModel[] = [];
+    if (memoryModelsCache) {
+      for (let i = 0; i < memoryModelsCache.length; i++) {
+        const m = memoryModelsCache[i];
+        if (m.imageUrl || !matches(m)) continue;
+        m.imageUrl = url;
+        toPut.push(m);
+      }
+    }
+    if (toPut.length === 0 && !memoryModelsCache) {
+      await ensureDbOpenSafe();
+      const rows = await db.models.filter((m) => !m.imageUrl && matches(m)).toArray();
+      rows.forEach((m) => toPut.push({ ...m, imageUrl: url }));
+    }
+    if (toPut.length > 0) {
+      await ensureDbOpenSafe();
+      await db.models
+        .bulkPut(toPut.map(({ _searchHay, ...rest }) => rest as CachedArticleModel))
+        .catch(() => {});
+    }
+  } catch (err) {
+    console.warn("[OfflineDB] Gagal patch foto model lokal:", err);
+  }
+}

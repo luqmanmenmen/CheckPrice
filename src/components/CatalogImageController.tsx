@@ -17,6 +17,8 @@ interface CatalogImageControllerProps {
   priority?: boolean;
   className?: string;
   onHealRequested?: () => void;
+  /** Jika true: kartu tanpa foto otomatis minta heal 1x saat terlihat di layar */
+  healWhenMissing?: boolean;
   fallback: ReactNode;
 }
 
@@ -45,6 +47,7 @@ export default function CatalogImageController({
   priority = false,
   className = "w-full h-full object-cover object-top group-hover:scale-105 transition-transform duration-300",
   onHealRequested,
+  healWhenMissing = false,
   fallback,
 }: CatalogImageControllerProps) {
   const cleanBaseUrl = sanitizeRetailImageUrl(imageUrl);
@@ -100,8 +103,46 @@ export default function CatalogImageController({
     };
   }, []);
 
+  const missingRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (cleanBaseUrl || !healWhenMissing || !onHealRequested) return;
+    const node = missingRef.current;
+    if (!node) return;
+    const fire = () => {
+      if (healTriggeredRef.current === "__missing__") return;
+      healTriggeredRef.current = "__missing__";
+      onHealRequested();
+    };
+    if (typeof IntersectionObserver === "undefined") {
+      const t = setTimeout(fire, 800);
+      return () => clearTimeout(t);
+    }
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          if (!timer) timer = setTimeout(fire, 500);
+        } else if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+      },
+      { rootMargin: "120px" }
+    );
+    io.observe(node);
+    return () => {
+      io.disconnect();
+      if (timer) clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cleanBaseUrl, healWhenMissing]);
+
   if (!cleanBaseUrl || status === "failed") {
-    return <>{fallback}</>;
+    return (
+      <div ref={missingRef} className="w-full h-full">
+        {fallback}
+      </div>
+    );
   }
 
   const activeSrc = buildRetryImageUrl(cleanBaseUrl, attempt);
