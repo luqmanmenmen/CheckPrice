@@ -103,7 +103,9 @@ def _normalize_shopify_url(raw_url: Any) -> Optional[str]:
         return None
     if u.startswith("//"):
         u = "https:" + u
-    if "cdn.shopify.com/s/files/1/0666/9212/0727/" not in u:
+    elif u.startswith("/cdn/prod-product-images/"):
+        u = "https://suko.id" + u
+    if "cdn.shopify.com/s/files/1/0666/9212/0727/" not in u and "suko.id/cdn/prod-product-images/" not in u:
         return None
     if is_junk_image_url(u):
         return None
@@ -218,6 +220,69 @@ def _fetch_matahari_fresh(seed_sku: str, article: Optional[str], seed_barcode: O
                     for u in sku_imgs:
                         if u not in col_list and len(col_list) < 6:
                             col_list.append(u)
+
+    # Jalur Resmi Tambahan: Web Official https://suko.id/ (multi-angle strict per warna!)
+    if seed_sku and str(seed_sku).strip().isdigit():
+        try:
+            s_url = f"https://suko.id/api/products/search?q={urllib.parse.quote(str(seed_sku).strip())}&pageSize=4"
+            req_s = urllib.request.Request(s_url, headers={"Accept": "application/json", "User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req_s, timeout=8) as rs:
+                s_items = (json.loads(rs.read().decode("utf-8")).get("items")) or []
+            for s_it in s_items[:2]:
+                pid = str((s_it or {}).get("id") or "").strip()
+                if not pid:
+                    continue
+                req_d = urllib.request.Request(
+                    f"https://suko.id/api/products/{urllib.parse.quote(pid)}",
+                    headers={"Accept": "application/json", "User-Agent": "Mozilla/5.0"},
+                )
+                with urllib.request.urlopen(req_d, timeout=8) as rd:
+                    pd = json.loads(rd.read().decode("utf-8"))
+                photos_sk: List[str] = []
+                for p_raw in (pd.get("photos") or []):
+                    pu = _normalize_shopify_url(p_raw)
+                    if pu and pu not in photos_sk:
+                        photos_sk.append(pu)
+                color_anchor: Dict[str, str] = {}
+                color_skus: Dict[str, List[str]] = {}
+                for v in (pd.get("variants") or []):
+                    v_s = str(v.get("sku") or "").strip()
+                    c_u = str(v.get("colorName") or v.get("color") or "").strip().upper()
+                    v_im = _normalize_shopify_url(v.get("image"))
+                    if c_u:
+                        if v_s:
+                            color_skus.setdefault(c_u, []).append(v_s)
+                        if v_im and c_u not in color_anchor:
+                            color_anchor[c_u] = v_im
+                if len(color_anchor) <= 1:
+                    only_c = next(iter(color_anchor.keys()), "")
+                    anc = color_anchor.get(only_c, "")
+                    gal = ([anc] if anc else []) + [u for u in photos_sk if u != anc]
+                    if gal:
+                        if only_c:
+                            images_by_color.setdefault(only_c, gal[:6])
+                        for v_s in color_skus.get(only_c, []):
+                            images_by_sku.setdefault(v_s, gal[:6])
+                        for u in gal[:6]:
+                            if u not in default_images:
+                                default_images.append(u)
+                else:
+                    anc_pos = {cn: photos_sk.index(u) for cn, u in color_anchor.items() if u in photos_sk}
+                    sorted_p = sorted(set(anc_pos.values()))
+                    for cn, anc_u in color_anchor.items():
+                        if cn in anc_pos:
+                            pos = anc_pos[cn]
+                            nxt = next((ix for ix in sorted_p if ix > pos), len(photos_sk))
+                            sl = photos_sk[pos:nxt][:6] or ([anc_u] if anc_u else [])
+                        else:
+                            sl = [anc_u] if anc_u else []
+                        if sl:
+                            images_by_color.setdefault(cn, sl)
+                            for v_s in color_skus.get(cn, []):
+                                images_by_sku.setdefault(v_s, sl)
+                break
+        except Exception:
+            pass
 
     return {
         "by_sku": images_by_sku,

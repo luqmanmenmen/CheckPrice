@@ -95,6 +95,8 @@ def normalize_image_url(raw_url: Any) -> str:
         return ""
     if s.startswith("//"):
         s = "https:" + s
+    elif s.startswith("/cdn/prod-product-images/"):
+        s = "https://suko.id" + s
     if not s.lower().startswith(("http://", "https://")):
         return ""
     return s
@@ -123,12 +125,18 @@ def is_junk_content_length(content_length: Optional[int]) -> bool:
     return content_length in KNOWN_GREY_LOGO_SIZES or content_length <= MAX_JUNK_IMAGE_BYTES
 
 
+ALLOWED_STUDIO_IMAGE_HOSTS = (
+    "cdn.shopify.com/s/files/1/0666/9212/0727/",
+    "suko.id/cdn/prod-product-images/",
+)
+
+
 def clean_valid_image_url(raw_url: Any, require_shopify: bool = True) -> str:
     """Mengembalikan URL bersih yang lolos filter Image Quality Controller, atau '' bila ditolak."""
     u = normalize_image_url(raw_url)
     if not u:
         return ""
-    if require_shopify and "cdn.shopify.com/s/files/1/0666/9212/0727/" not in u:
+    if require_shopify and not any(host in u for host in ALLOWED_STUDIO_IMAGE_HOSTS):
         return ""
     if is_junk_image_url(u):
         return ""

@@ -1095,9 +1095,25 @@ def _verify_image_not_grey_logo(url: str, timeout: float = 1.6) -> bool:
         return False
 
 
+def _normalize_suko_cdn_url(raw_url: Any) -> str:
+    s = str(raw_url or "").strip()
+    if not s:
+        return ""
+    if s.startswith("/cdn/prod-product-images/"):
+        s = f"https://suko.id{s}"
+    elif s.startswith("//"):
+        s = f"https:{s}"
+    if "suko.id/cdn/prod-product-images/" not in s or _is_junk_image_url(s):
+        return ""
+    return s
+
+
 def _extract_skus_from_image_url(url: str) -> List[str]:
     """Ekstrak semua nomor SKU 7-9 digit yang tertanam pada nama file URL CDN (mis. 72410932-1.jpg, 9172-45411929-IMG1.jpg)."""
-    fn = str(url or "").split("?")[0].split("/")[-1]
+    u_str = str(url or "")
+    if "suko.id/cdn/prod-product-images/" in u_str or u_str.startswith("/cdn/prod-product-images/"):
+        return []
+    fn = u_str.split("?")[0].split("/")[-1]
     if not fn:
         return []
     return re.findall(r"(?<!\d)(\d{7,9})(?!\d)", fn)
@@ -1165,6 +1181,177 @@ def _filter_strict_color_images(
     return cleaned
 
 
+def _parse_suko_id_product_galleries(
+    prod_json: Dict[str, Any],
+) -> Tuple[List[str], Dict[str, List[str]], Dict[str, List[str]], List[str]]:
+    """
+    Memetakan produk JSON resmi https://suko.id/api/products/<id> menjadi:
+      (art_codes, sku_to_imgs, color_norm_to_imgs, all_variant_skus)
+    dengan pengirisan multi-angle `photos[anchor_idx : next_anchor_idx]` yang 100% terisolasi per warna!
+    """
+    if not isinstance(prod_json, dict):
+        return [], {}, {}, []
+    photos: List[str] = []
+    for p_raw in (prod_json.get("photos") or []):
+        pu = _normalize_suko_cdn_url(p_raw)
+        if pu and pu not in photos:
+            photos.append(pu)
+    main_u = _normalize_suko_cdn_url(prod_json.get("image"))
+    if main_u and main_u not in photos:
+        photos.insert(0, main_u)
+
+    desc_html = str(prod_json.get("descriptionHtml") or "")
+    art_codes: List[str] = []
+    m_art = re.search(r"Kode\s*Artikel\s*:\s*([A-Z0-9][A-Z0-9\-_/]{2,24})", desc_html, re.IGNORECASE)
+    if m_art:
+        art_exact = m_art.group(1).strip().upper()
+        if is_valid_article_code(art_exact):
+            art_codes.append(art_exact)
+            art_base = re.sub(r"-\d+$", "", art_exact)
+            if art_base != art_exact and is_valid_article_code(art_base):
+                art_codes.append(art_base)
+
+    variants = prod_json.get("variants") or []
+    color_anchor: Dict[str, str] = {}
+    color_skus: Dict[str, List[str]] = {}
+    all_v_skus: List[str] = []
+
+    for v in variants:
+        if not isinstance(v, dict):
+            continue
+        v_sku = str(v.get("sku") or "").strip()
+        if v_sku and v_sku not in all_v_skus:
+            all_v_skus.append(v_sku)
+        c_norm = _norm_color_key(v.get("colorName") or v.get("color") or "")
+        v_img = _normalize_suko_cdn_url(v.get("image"))
+        if c_norm:
+            if v_sku:
+                color_skus.setdefault(c_norm, [])
+                if v_sku not in color_skus[c_norm]:
+                    color_skus[c_norm].append(v_sku)
+            if v_img and c_norm not in color_anchor:
+                color_anchor[c_norm] = v_img
+
+    color_galleries: Dict[str, List[str]] = {}
+    if len(color_anchor) <= 1:
+        only_cn = next(iter(color_anchor.keys()), "")
+        anchor_u = color_anchor.get(only_cn, "")
+        gal = ([anchor_u] if anchor_u else []) + [u for u in photos if u != anchor_u]
+        if gal:
+            if only_cn:
+                color_galleries[only_cn] = gal[:6]
+            for cn_k in color_skus.keys():
+                color_galleries.setdefault(cn_k, gal[:6])
+    else:
+        anchor_pos = {cn: photos.index(u) for cn, u in color_anchor.items() if u in photos}
+        sorted_pos = sorted(set(anchor_pos.values()))
+        for cn, anchor_u in color_anchor.items():
+            if cn in anchor_pos:
+                pos = anchor_pos[cn]
+                next_pos = next((ix for ix in sorted_pos if ix > pos), len(photos))
+                sliced = photos[pos:next_pos][:6]
+                color_galleries[cn] = sliced if sliced else ([anchor_u] if anchor_u else [])
+            elif anchor_u:
+                color_galleries[cn] = [anchor_u]
+
+    sku_to_imgs: Dict[str, List[str]] = {}
+    for cn, sk_list in color_skus.items():
+        gal = color_galleries.get(cn) or []
+        if gal:
+            for sk in sk_list:
+                sku_to_imgs[sk] = list(gal)
+
+    return art_codes, sku_to_imgs, color_galleries, all_v_skus
+
+
+def lookup_suko_id_images(
+    sku: str = "",
+    article: str = "",
+    same_color_skus: Optional[set] = None,
+    other_color_skus: Optional[set] = None,
+    target_color: str = "",
+) -> List[str]:
+    """
+    Ambil galeri foto studio resmi dari web official https://suko.id/ secara ketat per warna (0% campur warna).
+    """
+    clean_sku = str(sku or "").strip()
+    clean_art = sanitize_article_code(article, own_sku=clean_sku).upper()
+    clean_art_base = re.sub(r"-\d+$", "", clean_art) if clean_art else ""
+    same_set = {str(s).strip() for s in (same_color_skus or set()) if str(s).strip()}
+    if clean_sku:
+        same_set.add(clean_sku)
+    other_set = {str(s).strip() for s in (other_color_skus or set()) if str(s).strip()} - same_set
+    target_col_norm = _norm_color_key(target_color)
+
+    probe_skus: List[str] = []
+    for s in ([clean_sku] + sorted(same_set) + sorted(other_set)):
+        if s and s.isdigit() and len(s) >= 7 and s not in probe_skus:
+            probe_skus.append(s)
+        if len(probe_skus) >= 3:
+            break
+    if not probe_skus:
+        return []
+
+    parent_ids: List[str] = []
+    direct_matched_img = ""
+    for p_sku in probe_skus:
+        qs = urllib.parse.urlencode({"q": p_sku, "pageSize": "6"})
+        st, txt = _http_get_text(f"https://suko.id/api/products/search?{qs}", timeout=1.6)
+        if st != 200 or not txt:
+            continue
+        try:
+            s_data = json.loads(txt)
+            items = s_data.get("items") or []
+        except Exception:
+            continue
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            pid = str(it.get("id") or "").strip()
+            mv = it.get("matchedVariant") if isinstance(it.get("matchedVariant"), dict) else {}
+            mv_sku = str(mv.get("sku") or "").strip()
+            mv_col = _norm_color_key(mv.get("color") or "")
+            if mv_sku and (mv_sku in same_set or (target_col_norm and mv_col == target_col_norm)):
+                u_mv = _normalize_suko_cdn_url(mv.get("image"))
+                if u_mv and not direct_matched_img:
+                    direct_matched_img = u_mv
+            if pid and pid not in parent_ids:
+                parent_ids.append(pid)
+        if parent_ids:
+            break
+
+    for pid in parent_ids[:2]:
+        st_d, txt_d = _http_get_text(f"https://suko.id/api/products/{urllib.parse.quote(pid)}", timeout=1.8)
+        if st_d != 200 or not txt_d:
+            continue
+        try:
+            p_det = json.loads(txt_d)
+        except Exception:
+            continue
+        art_codes, sku_to_imgs, color_galleries, all_v_skus = _parse_suko_id_product_galleries(p_det)
+        v_sku_set = set(all_v_skus)
+        art_ok = bool(
+            clean_art
+            and any(
+                a in (clean_art, clean_art_base) or re.sub(r"-\d+$", "", a) in (clean_art, clean_art_base)
+                for a in art_codes
+            )
+        )
+        if not (art_ok or (v_sku_set & (same_set | other_set))):
+            continue
+
+        for s_same in ([clean_sku] + sorted(same_set)):
+            if s_same and s_same in sku_to_imgs:
+                return sku_to_imgs[s_same][:6]
+
+        if target_col_norm and target_col_norm in color_galleries:
+            return color_galleries[target_col_norm][:6]
+
+    if direct_matched_img:
+        return [direct_matched_img]
+    return []
+
+
 def lookup_matahari_images(
     sku: str = "",
     article: str = "",
@@ -1185,7 +1372,7 @@ def lookup_matahari_images(
     # Prioritaskan pencarian berdasarkan SKU (dan barcode) agar langsung mengenai halaman warna tepat;
     # jangan mengandalkan article saja jika bisa mencampur warna lain!
     queries = [q for q in dict.fromkeys([clean_sku, clean_bc, clean_art]) if q and len(q) >= 4][:2]
-    if not queries:
+    if not queries and not same_set:
         return []
 
     found_handles: List[str] = []
@@ -1226,14 +1413,32 @@ def lookup_matahari_images(
         return found, handles
 
     candidates: List[str] = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=len(queries)) as pool:
-        for res_imgs, res_handles in pool.map(_fetch_suggest, queries):
+    suko_cands: List[str] = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(2, len(queries) + 1)) as pool:
+        f_suko = pool.submit(
+            lookup_suko_id_images,
+            clean_sku,
+            clean_art,
+            same_set,
+            other_set,
+            target_color,
+        )
+        suggest_futs = [pool.submit(_fetch_suggest, q) for q in queries]
+        for fut in suggest_futs:
+            try:
+                res_imgs, res_handles = fut.result(timeout=2.2)
+            except Exception:
+                res_imgs, res_handles = [], []
             for u in res_imgs:
                 if u not in candidates:
                     candidates.append(u)
             for h in res_handles:
                 if h not in found_handles:
                     found_handles.append(h)
+        try:
+            suko_cands = f_suko.result(timeout=2.8) or []
+        except Exception:
+            suko_cands = []
 
     # Ambil sudut foto dari Ajax Shopify `/products/<handle>.js` SECARA KETAT PER WARNA!
     # JANGAN pernah mengambil mentah semua `pjs["images"]` bila produk punya >1 warna karena akan mencampur warna lain!
@@ -1310,8 +1515,12 @@ def lookup_matahari_images(
     # Terapkan saringan anti-campur-warna final!
     strict_cands = _filter_strict_color_images(candidates, same_color_skus=same_set, other_color_skus=other_set)
 
-    # Jalur Alternatif Kilat (Anti-Buntu): bila search suggest Matahari.com belum mengindeks produk ini,
-    # coba probe langsung CDN Shopify `{sku}-1.jpg` & `{sku}_1.jpg` secara paralel (~300ms)!
+    # Utamakan galeri resmi suko.id bila tersedia dengan sudut foto lebih lengkap atau sumber utama kosong!
+    if suko_cands and (not strict_cands or len(suko_cands) > len(strict_cands)):
+        strict_cands = suko_cands
+
+    # Jalur Alternatif Kilat (Anti-Buntu): bila search suggest belum mengindeks produk ini,
+    # coba probe langsung CDN `{sku}-1.jpg` & `{sku}_1.jpg` secara paralel (~300ms)!
     if not strict_cands and clean_sku and clean_sku.isdigit():
         cdn_base = "https://cdn.shopify.com/s/files/1/0666/9212/0727/files"
         direct_probes = [
@@ -2801,6 +3010,32 @@ def run_expand_article_family(
                             web_color_imgs.setdefault(v_col_norm, [])
                             if f_src not in web_color_imgs[v_col_norm]:
                                 web_color_imgs[v_col_norm].append(f_src)
+
+        # Panen tambahan dari web official https://suko.id/ khusus produk SUKO (SKU varian lengkap + galeri multi-angle per warna!)
+        if owner_acc == "suko" and clean_sku and (deadline - time.time()) > 2.2:
+            qs_sk = urllib.parse.urlencode({"q": clean_sku, "pageSize": "4"})
+            st_sk, txt_sk = _http_get_text(f"https://suko.id/api/products/search?{qs_sk}", timeout=1.6)
+            if st_sk == 200 and txt_sk:
+                sk_items = (json.loads(txt_sk).get("items")) or []
+                for sk_it in sk_items[:2]:
+                    pid = str((sk_it or {}).get("id") or "").strip()
+                    if not pid:
+                        continue
+                    st_pd, txt_pd = _http_get_text(f"https://suko.id/api/products/{urllib.parse.quote(pid)}", timeout=1.8)
+                    if st_pd == 200 and txt_pd:
+                        art_codes, _, sk_col_gals, sk_v_skus = _parse_suko_id_product_galleries(json.loads(txt_pd))
+                        art_base_clean = re.sub(r"-\d+$", "", clean_art.upper())
+                        if (set(sk_v_skus) & (existing_sku_set | {clean_sku})) or any(
+                            a in (clean_art.upper(), art_base_clean) or re.sub(r"-\d+$", "", a) in (clean_art.upper(), art_base_clean)
+                            for a in art_codes
+                        ):
+                            for vs in sk_v_skus:
+                                if vs.isdigit() and vs not in web_skus:
+                                    web_skus.append(vs)
+                            for cn_k, g_urls in sk_col_gals.items():
+                                if g_urls:
+                                    web_color_imgs[cn_k] = list(g_urls)
+                            break
     except Exception:
         pass
 

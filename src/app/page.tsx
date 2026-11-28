@@ -4477,7 +4477,14 @@ export default function Home() {
           String(c || "").trim().toUpperCase().replace(/[\s\-_./]+/g, "");
         const extractSkusFromImgUrl = (url?: string | null): string[] => {
           if (!url) return [];
-          const fn = String(url).split("?")[0].split("/").pop() || "";
+          const uStr = String(url);
+          if (
+            uStr.includes("suko.id/cdn/prod-product-images/") ||
+            uStr.startsWith("/cdn/prod-product-images/")
+          ) {
+            return [];
+          }
+          const fn = uStr.split("?")[0].split("/").pop() || "";
           const matches = fn.match(/(?<!\d)\d{7,9}(?!\d)/g);
           return matches ? Array.from(new Set(matches)) : [];
         };

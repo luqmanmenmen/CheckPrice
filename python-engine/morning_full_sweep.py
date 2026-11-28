@@ -266,7 +266,9 @@ def lookup_matahari_image(sku: str) -> Optional[str]:
                 url_p = str(p.get("url") or "").lower()
                 if img.startswith("//"):
                     img = f"https:{img}"
-                if "cdn.shopify.com/s/files/1/0666/9212/0727/" not in img:
+                elif img.startswith("/cdn/prod-product-images/"):
+                    img = f"https://suko.id{img}"
+                if "cdn.shopify.com/s/files/1/0666/9212/0727/" not in img and "suko.id/cdn/prod-product-images/" not in img:
                     continue
                 fn_lower = img.split("?")[0].split("/")[-1].lower()
                 if any(bad in fn_lower for bad in ("banner", "logo", "icon", "badge", "chart", "size", "panduan", ".svg", ".gif")):

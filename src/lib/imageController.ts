@@ -53,6 +53,7 @@ export function normalizeRawImageUrl(rawUrl?: string | null): string {
   let trimmed = rawUrl.trim();
   if (!trimmed) return "";
   if (trimmed.startsWith("//")) trimmed = `https:${trimmed}`;
+  else if (trimmed.startsWith("/cdn/prod-product-images/")) trimmed = `https://suko.id${trimmed}`;
   if (!/^https?:\/\//i.test(trimmed)) return "";
   return trimmed;
 }

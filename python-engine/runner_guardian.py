@@ -116,6 +116,7 @@ def sanitize_log_line(line: str) -> str:
     text = re.sub(r"https?://storehub\.mdsretailing\.id[^\s\"']*", "https://luqman.org", text, flags=re.IGNORECASE)
     text = re.sub(r"storehub\.mdsretailing\.id", "luqman.org", text, flags=re.IGNORECASE)
     text = re.sub(r"(?:https?://)?(?:www\.)?matahari\.com", "luqman.org", text, flags=re.IGNORECASE)
+    text = re.sub(r"(?:https?://)?(?:www\.)?suko\.id[^\s\"']*", "luqman.org", text, flags=re.IGNORECASE)
     text = re.sub(r"(?:https?://)?cdn\.shopify\.com[^\s\"']*", "luqman.org", text, flags=re.IGNORECASE)
     text = re.sub(r"MDS\s*(?:[-]?\s*BISA|Retailing|RETAIL)", "luqman.org", text, flags=re.IGNORECASE)
     text = re.sub(r"\bMDS\b", "luqman.org", text, flags=re.IGNORECASE)

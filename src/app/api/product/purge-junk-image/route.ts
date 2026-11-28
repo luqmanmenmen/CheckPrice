@@ -19,7 +19,10 @@ export async function POST(req: NextRequest) {
     const body = await req.json().catch(() => ({}));
     const rawUrl = typeof body?.imageUrl === "string" ? body.imageUrl.trim() : "";
     const optUrl = optimizeRetailImageUrl(rawUrl);
-    if (!optUrl || !optUrl.includes("cdn.shopify.com/s/files/1/0666/9212/0727/")) {
+    const isAllowedCdn =
+      optUrl.includes("cdn.shopify.com/s/files/1/0666/9212/0727/") ||
+      optUrl.includes("suko.id/cdn/prod-product-images/");
+    if (!optUrl || !isAllowedCdn) {
       return NextResponse.json({ success: false, skipped: true, reason: "invalid_url" });
     }
 

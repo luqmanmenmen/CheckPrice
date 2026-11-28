@@ -148,7 +148,9 @@ def clean_img_url(src: str) -> str:
     s = src.strip()
     if s.startswith("//"):
         s = f"https:{s}"
-    if "cdn.shopify.com/s/files/1/0666/9212/0727/" not in s:
+    elif s.startswith("/cdn/prod-product-images/"):
+        s = f"https://suko.id{s}"
+    if "cdn.shopify.com/s/files/1/0666/9212/0727/" not in s and "suko.id/cdn/prod-product-images/" not in s:
         return ""
     if is_junk_image_url(s):
         return ""
@@ -696,11 +698,177 @@ def sweep_targeted_missing_articles(
     )
 
 
+def sweep_suko_official_web(
+    sku_galleries: Dict[str, List[str]],
+    shopify_art_color_galleries: Dict[Tuple[str, str, str, str], List[str]],
+    shopify_art_galleries: Dict[Tuple[str, str, str], List[str]],
+):
+    """
+    JALUR 0 (PRIORITAS UTAMA SUKO): Menyapu penuh web official https://suko.id/
+    lewat `sitemap.xml` + `/api/products/search` + `/api/products/<id>`
+    dan mengiris galeri studio multi-angle SECARA KETAT PER WARNA (0% campur warna!).
+    """
+    print("\n🚀 [JALUR 0] Menyapu Katalog Resmi Web Official SUKO (Multi-Angle Strict Per Warna)...")
+    parent_ids: set = set()
+
+    # 1. Tarik seluruh ID produk dari sitemap.xml
+    try:
+        r_sm = http_session.get("https://suko.id/sitemap.xml", headers=HEADERS, timeout=15)
+        if r_sm.status_code == 200 and r_sm.text:
+            for pid in re.findall(r"/products/[^<\s\"']+?-(\d{6,12})\b", r_sm.text):
+                parent_ids.add(pid)
+    except Exception as e:
+        print(f"   ⚠️ Catatan baca sitemap official SUKO: {e}")
+
+    # 2. Lengkapi dari paginasi /api/products/search agar produk baru yang belum masuk sitemap tetap terangkut
+    try:
+        page_idx = 0
+        while page_idx < 25:
+            r_pg = http_session.get(
+                f"https://suko.id/api/products/search?page={page_idx}&pageSize=100",
+                headers=HEADERS,
+                timeout=15,
+            )
+            if r_pg.status_code != 200:
+                break
+            d_pg = r_pg.json()
+            items_pg = d_pg.get("items") or []
+            if not items_pg:
+                break
+            for it in items_pg:
+                pid = str((it or {}).get("id") or "").strip()
+                if pid.isdigit():
+                    parent_ids.add(pid)
+            total_pages = int(d_pg.get("totalPages") or 0)
+            page_idx += 1
+            if total_pages and page_idx >= total_pages:
+                break
+    except Exception:
+        pass
+
+    sorted_pids = sorted(parent_ids)
+    if not sorted_pids:
+        print("   ⚠️ Tidak ada produk dari web official SUKO yang terbaca pada siklus ini.")
+        return
+
+    def fetch_suko_detail(pid: str) -> Optional[Dict[str, Any]]:
+        try:
+            r = http_session.get(f"https://suko.id/api/products/{pid}", headers=HEADERS, timeout=12)
+            if r.status_code == 200:
+                return r.json()
+        except Exception:
+            pass
+        return None
+
+    sku_added = 0
+    art_color_added = 0
+    invalid_arts = CATALOG_INVALID_ARTICLES | {"NONE", "NULL", "0", "-"}
+
+    with ThreadPoolExecutor(max_workers=16) as executor:
+        for prod in executor.map(fetch_suko_detail, sorted_pids):
+            if not isinstance(prod, dict):
+                continue
+            photos: List[str] = []
+            for p_raw in (prod.get("photos") or []):
+                cu = clean_img_url(str(p_raw or ""))
+                if cu and cu not in photos:
+                    photos.append(cu)
+            main_cu = clean_img_url(str(prod.get("image") or ""))
+            if main_cu and main_cu not in photos:
+                photos.insert(0, main_cu)
+            if not photos:
+                continue
+
+            desc_html = str(prod.get("descriptionHtml") or "")
+            art_candidates: List[str] = []
+            m_art = re.search(r"Kode\s*Artikel\s*:\s*([A-Z0-9][A-Z0-9\-_/]{2,24})", desc_html, re.IGNORECASE)
+            if m_art:
+                art_exact = m_art.group(1).strip().upper()
+                if art_exact and art_exact not in invalid_arts:
+                    art_candidates.append(art_exact)
+                    art_base = re.sub(r"-\d+$", "", art_exact)
+                    if art_base != art_exact and len(art_base) >= 4 and art_base not in invalid_arts:
+                        art_candidates.append(art_base)
+
+            c_key = classify_product_category(
+                "SUKO",
+                str(prod.get("category") or ""),
+                f"{prod.get('name') or ''} {prod.get('subcategoryLabel') or ''}",
+            )
+
+            variants = prod.get("variants") or []
+            color_anchor: Dict[str, str] = {}
+            color_skus: Dict[str, List[str]] = {}
+            for v in variants:
+                if not isinstance(v, dict):
+                    continue
+                v_sku = str(v.get("sku") or "").strip()
+                col_up = str(v.get("colorName") or v.get("color") or "").strip().upper()
+                v_img = clean_img_url(str(v.get("image") or ""))
+                if col_up:
+                    if v_sku:
+                        color_skus.setdefault(col_up, [])
+                        if v_sku not in color_skus[col_up]:
+                            color_skus[col_up].append(v_sku)
+                    if v_img and col_up not in color_anchor:
+                        color_anchor[col_up] = v_img
+
+            color_galleries: Dict[str, List[str]] = {}
+            if len(color_anchor) <= 1:
+                only_col = next(iter(color_anchor.keys()), "")
+                anchor_u = color_anchor.get(only_col, "")
+                gal = ([anchor_u] if anchor_u else []) + [u for u in photos if u != anchor_u]
+                if gal:
+                    if only_col:
+                        color_galleries[only_col] = gal[:6]
+                    for ck_col in color_skus.keys():
+                        color_galleries.setdefault(ck_col, gal[:6])
+            else:
+                anchor_pos = {cn: photos.index(u) for cn, u in color_anchor.items() if u in photos}
+                sorted_pos = sorted(set(anchor_pos.values()))
+                for cn, anchor_u in color_anchor.items():
+                    if cn in anchor_pos:
+                        pos = anchor_pos[cn]
+                        next_pos = next((ix for ix in sorted_pos if ix > pos), len(photos))
+                        sliced = photos[pos:next_pos][:6]
+                        color_galleries[cn] = sliced if sliced else ([anchor_u] if anchor_u else [])
+                    elif anchor_u:
+                        color_galleries[cn] = [anchor_u]
+
+            for col_up, sk_list in color_skus.items():
+                gal = color_galleries.get(col_up) or []
+                if not gal:
+                    continue
+                for v_sku in sk_list:
+                    before_had = v_sku in sku_galleries
+                    add_to_gallery(sku_galleries, v_sku, gal)
+                    if not before_had and v_sku in sku_galleries:
+                        sku_added += 1
+
+            is_single_color = len(color_galleries) == 1
+            for col_up, gal in color_galleries.items():
+                if not gal:
+                    continue
+                for art_k in art_candidates:
+                    if col_up and col_up not in ("", "-", "NO COLOR"):
+                        key4 = ("SUKO", c_key, art_k, col_up)
+                        if key4 not in shopify_art_color_galleries:
+                            shopify_art_color_galleries[key4] = list(gal[:6])
+                            art_color_added += 1
+                    if is_single_color:
+                        shopify_art_galleries.setdefault(("SUKO", c_key, art_k), list(gal[:6]))
+
+    print(
+        f"   ✅ [JALUR 0 SELESAI] {len(sorted_pids):,} Produk Resmi SUKO dipanen -> "
+        f"+{sku_added:,} SKU & +{art_color_added:,} (Artikel, Warna) berfoto HD!"
+    )
+
+
 def execute_brutal_image_scrape():
     start_time = datetime.now()
     print("=" * 80)
-    print("📸 [TURBO IMAGE ENGINE] MEMULAI BRUTAL SCRAPING FOTO PRODUK MATAHARI.COM")
-    print("🛡️  FILTER AKTIF: 100% Foto Produk Studio (Blokir Logo, Banner, Ikon, Size Chart)")
+    print("📸 [TURBO IMAGE ENGINE] MEMULAI BRUTAL SCRAPING FOTO PRODUK RESMI SERVER LUQMAN.ORG")
+    print("🛡️  FILTER AKTIF: 100% Foto Produk Studio Per Warna (Blokir Logo, Banner, Ikon, Size Chart)")
     print("=" * 80)
 
     # 1. Muat HANYA produk yang BELUM PUNYA FOTO (`imageUrl IS NULL OR imageUrl = ''`) + foto donor 1 artikel
@@ -816,6 +984,9 @@ def execute_brutal_image_scrape():
     shopify_art_color_galleries: Dict[Tuple[str, str, str, str], List[str]] = dict(donor_art_color)
     shopify_art_galleries: Dict[Tuple[str, str, str], List[str]] = dict(donor_art)
 
+    # 1B. Jalankan JALUR 0 (Web Official SUKO https://suko.id/ — Multi-Angle Strict Per Warna)
+    sweep_suko_official_web(sku_galleries, shopify_art_color_galleries, shopify_art_galleries)
+
     # 2. Jalankan JALUR 1 (95 Sitemap XML)
     sweep_sitemaps(sku_galleries)
 
@@ -863,6 +1034,19 @@ def execute_brutal_image_scrape():
         f"{len(article_color_galleries):,} (Toko,Kategori,Artikel,Warna) | {len(article_galleries):,} Artikel"
     )
 
+    # Deteksi artikel yang memiliki >1 warna berbeda di DB / indeks agar Prioritas C tidak pernah mencampur foto warna lain!
+    colors_per_scoped_article: Dict[Tuple[str, str, str], set] = {}
+    for (bg_k, ck_k, art_k, col_k) in article_color_galleries.keys():
+        if col_k and col_k not in ("", "-", "NO COLOR"):
+            colors_per_scoped_article.setdefault((bg_k, ck_k, art_k), set()).add(col_k)
+    for p in all_products:
+        art_p = str(p.get("article") or "").strip().upper()
+        col_p = str(p.get("color") or "").strip().upper()
+        if art_p not in INVALID_ARTICLES and col_p and col_p not in ("", "-", "NO COLOR"):
+            bg_p = classify_brand_group(p.get("brand"), p.get("dept"))
+            ck_p = classify_product_category(p.get("brand"), p.get("dept"), str(p.get("description") or ""))
+            colors_per_scoped_article.setdefault((bg_p, ck_p, art_p), set()).add(col_p)
+
     # 6. Pasangkan foto ke seluruh produk di DB yang belum punya foto (Direct SKU -> Scoped Sibling)
     direct_matched = 0
     sibling_color_matched = 0
@@ -885,10 +1069,12 @@ def execute_brutal_image_scrape():
         b_group = classify_brand_group(p.get("brand"), p.get("dept"))
         c_key = classify_product_category(p.get("brand"), p.get("dept"), desc)
         valid_art = art not in INVALID_ARTICLES
+        known_colors_for_art = colors_per_scoped_article.get((b_group, c_key, art), set())
+        is_multi_color_art = len(known_colors_for_art) > 1
 
         chosen_gal: Optional[List[str]] = None
 
-        # Prioritas A: Exact SKU match dari matahari.com
+        # Prioritas A: Exact SKU match dari katalog resmi
         if sku in sku_galleries:
             chosen_gal = sku_galleries[sku]
             direct_matched += 1
@@ -896,8 +1082,8 @@ def execute_brutal_image_scrape():
         elif valid_art and col and (b_group, c_key, art, col) in article_color_galleries:
             chosen_gal = article_color_galleries[(b_group, c_key, art, col)]
             sibling_color_matched += 1
-        # Prioritas C: Exact (Toko, Kategori, Article) sibling match
-        elif valid_art and (b_group, c_key, art) in article_galleries:
+        # Prioritas C: Exact (Toko, Kategori, Article) HANYA bila artikel memang 1 warna tunggal atau varian tanpa label warna!
+        elif valid_art and (not is_multi_color_art or col in ("", "-", "NO COLOR")) and (b_group, c_key, art) in article_galleries:
             chosen_gal = article_galleries[(b_group, c_key, art)]
             sibling_article_matched += 1
 
@@ -907,7 +1093,7 @@ def execute_brutal_image_scrape():
             p["updatedAt"] = now_iso
             rows_to_upsert.append(p)
 
-    print(f"\n🎯 Hasil Pencocokan Foto Produk Asli Matahari.com:")
+    print(f"\n🎯 Hasil Pencocokan Foto Produk Resmi Server luqman.org:")
     print(f"   - Direct SKU Match             : +{direct_matched:,} SKU")
     print(f"   - Sibling (Artikel, Warna)     : +{sibling_color_matched:,} SKU")
     print(f"   - Sibling (Kode Artikel Induk) : +{sibling_article_matched:,} SKU")

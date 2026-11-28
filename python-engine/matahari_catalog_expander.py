@@ -97,7 +97,9 @@ def clean_img_url(src: str) -> str:
     s = src.strip()
     if s.startswith("//"):
         s = f"https:{s}"
-    if "cdn.shopify.com/s/files/1/0666/9212/0727/" not in s:
+    elif s.startswith("/cdn/prod-product-images/"):
+        s = f"https://suko.id{s}"
+    if "cdn.shopify.com/s/files/1/0666/9212/0727/" not in s and "suko.id/cdn/prod-product-images/" not in s:
         return ""
     if is_junk_image_url(s):
         return ""
