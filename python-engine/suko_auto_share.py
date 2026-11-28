@@ -69,7 +69,7 @@ from suko_product_knowledge import detect_fabric_tech_badge
 
 AUTO_SHARE_STATE_PATH = "config/wa-auto-share-state.json"
 DAILY_PLAN_STORAGE_PATH = "config/wa-daily-share-plan.json"
-DEFAULT_DAILY_TARGET = 50
+DEFAULT_DAILY_TARGET = 15
 
 # 11 Kategori Proporsional untuk Plan 1 Hari (Total Bobot = 50 Produk)
 AUTO_SHARE_CATEGORIES: List[Dict[str, Any]] = [
@@ -727,25 +727,74 @@ def save_auto_share_state(
     return st
 
 
-def load_daily_share_plan(storage_read_text: Callable[..., Optional[str]]) -> Optional[Dict[str, Any]]:
+def _load_all_plans_store(storage_read_text: Callable[..., Optional[str]]) -> Dict[str, Dict[str, Any]]:
     try:
         txt = storage_read_text(DAILY_PLAN_STORAGE_PATH, timeout=4.0)
         if txt:
             parsed = json.loads(txt)
-            if isinstance(parsed, dict) and isinstance(parsed.get("items"), list):
-                return parsed
+            if isinstance(parsed, dict):
+                if isinstance(parsed.get("plansByDate"), dict):
+                    return {
+                        str(k): v
+                        for k, v in parsed["plansByDate"].items()
+                        if isinstance(v, dict) and isinstance(v.get("items"), list)
+                    }
+                if isinstance(parsed.get("items"), list) and parsed.get("planDateWib"):
+                    return {str(parsed["planDateWib"]): parsed}
     except Exception:
         pass
-    return None
+    return {}
+
+
+def load_daily_share_plan(
+    storage_read_text: Callable[..., Optional[str]],
+    for_date: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    store = _load_all_plans_store(storage_read_text)
+    target_dt = str(for_date or _wib_now().strftime("%Y-%m-%d")).strip()
+    return store.get(target_dt)
 
 
 def save_daily_share_plan(
     plan: Dict[str, Any],
     storage_write_bytes: Callable[..., Any],
+    storage_read_text: Optional[Callable[..., Optional[str]]] = None,
 ) -> Dict[str, Any]:
-    raw = json.dumps(plan, ensure_ascii=False).encode("utf-8")
+    store: Dict[str, Dict[str, Any]] = _load_all_plans_store(storage_read_text) if storage_read_text else {}
+    p_date = str(plan.get("planDateWib") or _wib_now().strftime("%Y-%m-%d")).strip()
+    store[p_date] = plan
+    # Simpan hanya H hari ini & H+1 besok agar ukuran JSON selalu ringan di Turso Storage!
+    today_s = _wib_now().strftime("%Y-%m-%d")
+    kept_dates = sorted([d for d in store.keys() if d >= today_s])[-2:]
+    if p_date not in kept_dates:
+        kept_dates.append(p_date)
+    trimmed = {d: store[d] for d in kept_dates if d in store}
+    raw = json.dumps({"plansByDate": trimmed, "updatedAt": utc_iso_now()}, ensure_ascii=False).encode("utf-8")
     storage_write_bytes(DAILY_PLAN_STORAGE_PATH, raw, content_type="application/json", timeout=5.0)
     return plan
+
+
+def resolve_active_share_groups(cfg: Dict[str, Any]) -> List[Dict[str, str]]:
+    """
+    Satu kebenaran terpadu: seluruh grup di `allowedGroups` yang berstatus `enabled == True`
+    (dan `shareEnabled != False`) otomatis menjadi tujuan aktif Auto-Share!
+    Jika grup di-klik `Jeda` (`enabled: False`), otomatis langsung berhenti di-share!
+    """
+    out: List[Dict[str, str]] = []
+    seen = set()
+    for g in (cfg.get("allowedGroups") or []):
+        if not isinstance(g, dict):
+            continue
+        gid = str(g.get("id") or "").strip()
+        if not gid or not gid.endswith("@g.us") or gid in seen:
+            continue
+        if not bool(g.get("enabled", True)):
+            continue
+        if g.get("shareEnabled") is False:
+            continue
+        seen.add(gid)
+        out.append({"id": gid, "name": str(g.get("name") or gid).strip()})
+    return out
 
 
 def _fetch_suko_official_info_by_sku(sku: str, target_color_norm: str) -> Tuple[str, List[str]]:
@@ -1170,20 +1219,30 @@ def generate_daily_share_plan(
     storage_read_text: Callable[..., Optional[str]],
     storage_write_bytes: Callable[..., Any],
     target_count: Optional[int] = None,
+    for_date_wib: Optional[str] = None,
     max_seconds: float = 22.0,
 ) -> Dict[str, Any]:
     """
-    Menyusun Rencana Share 1 Hari Penuh (default 50 produk) secara terkurasi,
-    memverifikasi harga + stok + gambar warna ready, dan menganalisis copywriting tiap produk!
+    Menyusun Rencana Share Harian (untuk hari ini `today` ATAU disiapkan otomatis H-1 untuk `besok`),
+    langsung menyinkronkan harga + stok + gambar warna ready ke DB `Product` & `CatalogArticle`,
+    dan menganalisis copywriting tiap produk berdasarkan kondisi real!
     """
     t0 = time.time()
     deadline = t0 + max(8.0, min(float(max_seconds or 22.0), 25.0))
     now_wib = _wib_now()
     today_str = now_wib.strftime("%Y-%m-%d")
-    desired_total = max(10, min(80, int(target_count or cfg.get("autoShareDailyTarget") or DEFAULT_DAILY_TARGET)))
+    plan_date_str = str(for_date_wib or today_str).strip()
+    desired_total = max(3, min(80, int(target_count or cfg.get("autoShareDailyTarget") or DEFAULT_DAILY_TARGET)))
 
     st = load_auto_share_state(storage_read_text)
     recent_set = {str(x).strip().upper() for x in (st.get("recentArticles") or [])[:120]}
+    # Jika menyusun plan untuk besok (H-1), hindari juga artikel yang sudah masuk di plan hari ini agar tidak kembar!
+    if plan_date_str != today_str:
+        today_plan = load_daily_share_plan(storage_read_text, for_date=today_str)
+        if today_plan and isinstance(today_plan.get("items"), list):
+            for tp_it in today_plan["items"]:
+                if tp_it.get("article"):
+                    recent_set.add(str(tp_it["article"]).strip().upper())
 
     # 1. Tarik seluruh kandidat SUKO aktif dari CatalogArticle
     rows = turso_query(
@@ -1419,7 +1478,7 @@ def generate_daily_share_plan(
             promo_count += 1
 
     plan_obj = {
-        "planDateWib": today_str,
+        "planDateWib": plan_date_str,
         "generatedAtWib": now_wib.strftime("%d/%m/%Y %H:%M WIB"),
         "targetCount": desired_total,
         "totalPlanned": len(final_items),
@@ -1430,15 +1489,15 @@ def generate_daily_share_plan(
         "promoCount": promo_count,
         "storeOnlineAtBuild": store_online,
         "liveSyncNote": (
-            f"Terverifikasi live langsung ke server kasir ({live_count}/{len(final_items)} produk)."
+            f"Otomatis disinkronkan penuh ke DB & server kasir ({live_count}/{len(final_items)} produk ready)."
             if store_online
-            else "Disusun saat server kasir tutup malam (promo kadaluarsa sudah dibersihkan & foto warna ready disinkronkan; setiap produk otomatis dicek live ke kasir tepat sebelum dikirim!)."
+            else "Rencana telah disiapkan & foto warna ready disinkronkan; sistem otomatis menyinkronkan harga + stok + deskripsi ke DB tepat sebelum tiap produk di-share!"
         ),
         "categoryBreakdown": cat_breakdown,
         "elapsedMs": int((time.time() - t0) * 1000),
         "items": final_items,
     }
-    save_daily_share_plan(plan_obj, storage_write_bytes)
+    save_daily_share_plan(plan_obj, storage_write_bytes, storage_read_text=storage_read_text)
     return {"success": True, "plan": plan_obj}
 
 
@@ -1447,17 +1506,21 @@ def sync_existing_daily_plan_live(
     turso_query: Callable[..., List[Dict[str, Any]]],
     storage_read_text: Callable[..., Optional[str]],
     storage_write_bytes: Callable[..., Any],
+    for_date_wib: Optional[str] = None,
     max_seconds: float = 22.0,
 ) -> Dict[str, Any]:
     """
-    Sinkronkan ulang harga & stok live ke server kasir untuk seluruh slot `PENDING` pada Plan Hari Ini!
+    Sinkronkan ulang harga & stok live ke server kasir untuk seluruh slot `PENDING` pada Plan tanggal target!
     """
     t0 = time.time()
     deadline = t0 + max(6.0, min(float(max_seconds or 22.0), 25.0))
     today_str = _wib_now().strftime("%Y-%m-%d")
-    plan = load_daily_share_plan(storage_read_text)
-    if not plan or plan.get("planDateWib") != today_str or not plan.get("items"):
-        return generate_daily_share_plan(cfg, turso_query, storage_read_text, storage_write_bytes, max_seconds=max_seconds)
+    target_dt = str(for_date_wib or today_str).strip()
+    plan = load_daily_share_plan(storage_read_text, for_date=target_dt)
+    if not plan or plan.get("planDateWib") != target_dt or not plan.get("items"):
+        return generate_daily_share_plan(
+            cfg, turso_query, storage_read_text, storage_write_bytes, for_date_wib=target_dt, max_seconds=max_seconds
+        )
 
     cookie = get_storehub_cookie("suko", force_refresh=False)
     if not cookie:
@@ -1552,10 +1615,10 @@ def sync_existing_daily_plan_live(
     _recompute_plan_counters(plan)
     plan["storeOnlineAtBuild"] = True
     plan["liveSyncNote"] = (
-        f"Sinkron live kasir sukses pukul {_wib_now().strftime('%H:%M WIB')}: "
+        f"Sinkron live kasir & DB sukses pukul {_wib_now().strftime('%H:%M WIB')}: "
         f"{updated_cnt} produk ready terverifikasi, {dropped_cnt} produk stok habis otomatis di-skip."
     )
-    save_daily_share_plan(plan, storage_write_bytes)
+    save_daily_share_plan(plan, storage_write_bytes, storage_read_text=storage_read_text)
     return {"success": True, "updatedCount": updated_cnt, "droppedCount": dropped_cnt, "plan": plan}
 
 
@@ -1574,9 +1637,10 @@ def update_daily_plan_item(
     storage_read_text: Callable[..., Optional[str]],
     storage_write_bytes: Callable[..., Any],
 ) -> Dict[str, Any]:
-    plan = load_daily_share_plan(storage_read_text)
+    target_dt = str(payload.get("planDateWib") or _wib_now().strftime("%Y-%m-%d")).strip()
+    plan = load_daily_share_plan(storage_read_text, for_date=target_dt)
     if not plan or not plan.get("items"):
-        return {"success": False, "error": "Plan harian belum dibuat."}
+        return {"success": False, "error": "Plan harian pada tanggal tersebut belum dibuat."}
     slot_no = int(payload.get("slotNo") or 0)
     article = str(payload.get("article") or "").strip().upper()
     new_status = str(payload.get("status") or "").strip().upper()
@@ -1596,7 +1660,7 @@ def update_daily_plan_item(
     if not matched:
         return {"success": False, "error": "Slot produk tidak ditemukan di Plan Harian."}
     _recompute_plan_counters(plan)
-    save_daily_share_plan(plan, storage_write_bytes)
+    save_daily_share_plan(plan, storage_write_bytes, storage_read_text=storage_read_text)
     return {"success": True, "plan": plan}
 
 
@@ -1673,6 +1737,69 @@ def _pre_send_live_gate(
     return "OK", refreshed
 
 
+def _polish_real_synced_caption_with_ai(
+    verified_slot: Dict[str, Any],
+    gemini_caller: Optional[Callable[..., Tuple[Optional[str], str]]],
+    cfg: Dict[str, Any],
+) -> str:
+    """
+    Setelah produk di-sinkron live (harga, stok warna/size, & foto warna ready sudah masuk DB),
+    AI Copywriter merangkai 2 kalimat deskripsi produk yang akurat memahami kondisi REAL saat itu!
+    Blok judul, warna ready, ukuran ready, dan harga TETAP dikunci Python agar 0% salah angka.
+    """
+    base_caption = str(verified_slot.get("caption") or "").strip()
+    if not gemini_caller or verified_slot.get("captionEdited"):
+        return base_caption
+
+    lines = base_caption.splitlines()
+    if len(lines) < 4:
+        return base_caption
+    header_line = lines[0]
+    # Ambil blok bawah mulai dari `Pilihan warna:` / `Ukuran tersedia:` / `Harga`
+    tail_idx = next(
+        (i for i, ln in enumerate(lines[1:], start=1) if ln.startswith(("Pilihan warna:", "Ukuran tersedia:", "~Rp", "*Harga", "*Promo"))),
+        -1,
+    )
+    if tail_idx <= 0:
+        return base_caption
+    tail_block = "\n".join(lines[tail_idx:]).strip()
+
+    tech_badge = detect_fabric_tech_badge(verified_slot.get("description") or "", verified_slot.get("dept") or "")
+    sys_prompt = (
+        "Kamu adalah Copywriter resmi brand fashion minimalis modern SUKO Official Store PTC Surabaya. "
+        "Tulis TEPAT 2 kalimat pendek (maks 210 karakter total) yang menjelaskan daya tarik produk di bawah secara hangat, natural, elegan, dan sesuai jenis pakaian aslinya.\n"
+        "ATURAN MUTLAK:\n"
+        "1. HANYA tulis 2 kalimat isi deskripsi. JANGAN tulis judul, warna, ukuran, sapaan, atau harga.\n"
+        "2. Sesuaikan 100% dengan jenis barang (jika Kaos/T-Shirt bahas kaos harian, DILARANG KERAS menyebut kata Essential/dalaman kecuali memang Innerwear!).\n"
+        "3. DILARANG menyebut angka qty stok, SKU, kode artikel, atau nama sumber internal."
+    )
+    usr_prompt = (
+        f"Kategori Akurat: {verified_slot.get('categoryLabel')}\n"
+        f"Nama Produk: {verified_slot.get('title')}\n"
+        f"Bahan/Fitur Terverifikasi: {tech_badge or 'Potongan clean minimalis nyaman harian'}\n"
+        f"Warna Ready Saat Ini: {', '.join(verified_slot.get('readyColors') or [])}\n"
+        "Tulis 2 kalimat deskripsi:"
+    )
+    try:
+        raw_txt, _ = gemini_caller(
+            system_prompt=sys_prompt,
+            user_prompt=usr_prompt,
+            cfg=cfg,
+            max_tokens=130,
+            temperature=0.55,
+        )
+        cleaned = re.sub(r"\s+", " ", str(raw_txt or "").strip().strip('"').strip("'")).strip()
+        if (
+            40 <= len(cleaned) <= 260
+            and not re.search(r"\b(stok|sku|tersisa|pcs|rupiah|rp\s*\d|mengganggu|mds|storehub|matahari|shopify)\b", cleaned, re.I)
+            and not ("essential" in cleaned.lower() and verified_slot.get("subType") not in ("INNER_TOP", "BOXER_UNDERWEAR", "SOCKS"))
+        ):
+            return f"{header_line}\n\n{cleaned}\n\n{tail_block}".strip()
+    except Exception:
+        pass
+    return base_caption
+
+
 def pick_and_build_auto_share(
     cfg: Dict[str, Any],
     turso_query: Callable[..., List[Dict[str, Any]]],
@@ -1683,8 +1810,12 @@ def pick_and_build_auto_share(
     dry_run: bool = False,
 ) -> Dict[str, Any]:
     """
-    Mengambil produk giliran berikutnya langsung dari Rencana Share 1 Hari (50 Produk),
-    melewati Pre-Send Live Gate (cek ulang harga + stok + foto warna ready), lalu siap kirim ke WA!
+    Alur Otomatis Penuh:
+    1. Ambil seluruh grup yang sedang `AKTIF` di daftar Whitelist Grup (`resolve_active_share_groups`).
+       Jika sebuah grup di-klik `Jeda`, grup tersebut otomatis tidak dikirimi!
+    2. Baca Rencana Produk Hari Ini (atau buat otomatis jika belum ada).
+    3. BEFORE SHARE AUTO-SYNC: Sinkronkan produk terpilih ke server kasir & update DB `Product` + `CatalogArticle`
+       terlebih dahulu (harga, stok, gambar warna ready), lalu rangkai deskripsi sesuai kondisi REAL saat itu!
     """
     now_wib = _wib_now()
     today_str = now_wib.strftime("%Y-%m-%d")
@@ -1692,22 +1823,22 @@ def pick_and_build_auto_share(
     st = load_auto_share_state(storage_read_text)
 
     enabled = bool(cfg.get("autoShareEnabled", True))
-    target_gid = str(cfg.get("autoShareTargetGroupId") or "").strip()
-    target_gname = str(cfg.get("autoShareTargetGroupName") or target_gid or "Grup Test").strip()
-    interval_mins = max(5, min(180, int(cfg.get("autoShareIntervalMinutes") or 15)))
-
-    if not target_gid:
-        for g in (cfg.get("allowedGroups") or []):
-            if g.get("enabled", True) and g.get("id"):
-                target_gid = str(g["id"]).strip()
-                target_gname = str(g.get("name") or target_gid).strip()
-                break
+    active_groups = resolve_active_share_groups(cfg)
+    interval_mins = max(5, min(180, int(cfg.get("autoShareIntervalMinutes") or 20)))
 
     manual_pending = int(st.get("manualTriggerAt") or 0) > int(st.get("lastSharedAtMs") or 0)
     is_manual = bool(force_now or manual_pending)
 
-    if not target_gid:
-        return {"success": True, "shouldSend": False, "reason": "NO_TARGET_GROUP", "state": st}
+    if not active_groups:
+        return {
+            "success": True,
+            "shouldSend": False,
+            "reason": "NO_ACTIVE_WHITELIST_GROUP (Aktifkan minimal 1 grup di tab Koneksi & Grup WA)",
+            "state": st,
+        }
+
+    target_gid = active_groups[0]["id"]
+    target_gname = ", ".join(g["name"] for g in active_groups[:3])
 
     if not is_manual and not dry_run:
         if not enabled:
@@ -1722,21 +1853,22 @@ def pick_and_build_auto_share(
                 "state": st,
             }
 
-    # Pastikan Rencana Share 1 Hari untuk tanggal WIB hari ini sudah tersedia!
-    plan = load_daily_share_plan(storage_read_text)
+    # Pastikan Rencana Share Hari Ini tersedia (jika sudah disiapkan H-1 kemarin malam, langsung terpakai!)
+    plan = load_daily_share_plan(storage_read_text, for_date=today_str)
     if not plan or plan.get("planDateWib") != today_str or not plan.get("items"):
         gen_res = generate_daily_share_plan(
             cfg=cfg,
             turso_query=turso_query,
             storage_read_text=storage_read_text,
             storage_write_bytes=storage_write_bytes,
+            for_date_wib=today_str,
             max_seconds=20.0,
         )
         plan = gen_res.get("plan")
         if not plan or not plan.get("items"):
             return {"success": False, "shouldSend": False, "reason": "PLAN_GENERATION_EMPTY", "state": st}
 
-    batch_count = max(1, min(6, int(st.get("manualTriggerCount") or 5))) if (is_manual and not dry_run) else 1
+    batch_count = max(1, min(5, int(st.get("manualTriggerCount") or 1))) if (is_manual and not dry_run) else 1
 
     built_items: List[Dict[str, Any]] = []
     plan_dirty = False
@@ -1748,14 +1880,13 @@ def pick_and_build_auto_share(
         if len(built_items) >= batch_count:
             break
 
-        # Pre-Send Live Gate: WAJIB terverifikasi live ke server kasir detik ini juga sebelum dikirim ke WA!
+        # BEFORE SHARE AUTO-SYNC: Sinkronkan penuh harga, stok, & gambar ke DB dulu sebelum menyusun deskripsi & kirim!
         if dry_run:
             gate_status, verified_slot = "OK", slot
         else:
             gate_status, verified_slot = _pre_send_live_gate(slot, turso_query, idx)
 
         if gate_status == "SERVER_OFFLINE":
-            # Server toko sedang tutup/offline -> JANGAN kirim harga yang belum dicek live, biarkan slot tetap PENDING!
             server_offline_blocked = True
             break
 
@@ -1764,6 +1895,10 @@ def pick_and_build_auto_share(
             slot["totalReadyStok"] = 0
             plan_dirty = True
             continue
+
+        # Poles deskripsi dengan pemahaman kondisi real produk yang baru saja tersinkron ke DB!
+        if not dry_run and gemini_caller:
+            verified_slot["caption"] = _polish_real_synced_caption_with_ai(verified_slot, gemini_caller, cfg)
 
         if not dry_run:
             verified_slot["status"] = "SENT"
@@ -1785,7 +1920,7 @@ def pick_and_build_auto_share(
             "imageUrl": verified_slot["imageUrl"],
             "liveVerified": bool(verified_slot.get("liveVerified")),
             "targetGroupName": target_gname,
-            "copyEngine": "suko-daily-planner-v2",
+            "copyEngine": "suko-pre-share-autosync-v3",
             "isManual": is_manual,
         }
         built_items.append(
@@ -1799,14 +1934,14 @@ def pick_and_build_auto_share(
 
     if plan_dirty and not dry_run:
         _recompute_plan_counters(plan)
-        save_daily_share_plan(plan, storage_write_bytes)
+        save_daily_share_plan(plan, storage_write_bytes, storage_read_text=storage_read_text)
 
     if not built_items:
         if server_offline_blocked:
             return {
                 "success": True,
                 "shouldSend": False,
-                "reason": "WAITING_STORE_SERVER_ONLINE (Anti Harga Basi: menahan kirim sampai server kasir online)",
+                "reason": "WAITING_STORE_SERVER_ONLINE (Menunggu server kasir online agar sinkron harga & stok akurat)",
                 "state": st,
                 "plan": plan,
             }
@@ -1828,6 +1963,7 @@ def pick_and_build_auto_share(
     return {
         "success": True,
         "shouldSend": True,
+        "targetGroups": active_groups,
         "targetGroupId": target_gid,
         "targetGroupName": target_gname,
         "count": len(built_items),
@@ -1845,13 +1981,17 @@ def get_auto_share_ui_summary(
     storage_read_text: Callable[..., Optional[str]],
 ) -> Dict[str, Any]:
     st = load_auto_share_state(storage_read_text)
-    today_str = _wib_now().strftime("%Y-%m-%d")
-    plan = load_daily_share_plan(storage_read_text)
-    is_today_plan = bool(plan and plan.get("planDateWib") == today_str)
+    now_wib = _wib_now()
+    today_str = now_wib.strftime("%Y-%m-%d")
+    tomorrow_str = (now_wib + timedelta(days=1)).strftime("%Y-%m-%d")
+    store = _load_all_plans_store(storage_read_text)
+    today_plan = store.get(today_str)
+    tomorrow_plan = store.get(tomorrow_str)
+    active_groups = resolve_active_share_groups(cfg)
 
     next_pending = None
-    if is_today_plan and plan:
-        for it in (plan.get("items") or []):
+    if today_plan:
+        for it in (today_plan.get("items") or []):
             if it.get("status") == "PENDING":
                 next_pending = it
                 break
@@ -1866,11 +2006,14 @@ def get_auto_share_ui_summary(
     return {
         "enabled": bool(cfg.get("autoShareEnabled", True)),
         "dailyTargetCount": int(cfg.get("autoShareDailyTarget") or DEFAULT_DAILY_TARGET),
-        "targetGroupId": str(cfg.get("autoShareTargetGroupId") or ""),
-        "targetGroupName": str(cfg.get("autoShareTargetGroupName") or ""),
-        "intervalMinutes": int(cfg.get("autoShareIntervalMinutes") or 15),
+        "activeShareGroups": active_groups,
+        "targetGroupId": active_groups[0]["id"] if active_groups else "",
+        "targetGroupName": ", ".join(g["name"] for g in active_groups) if active_groups else "Belum ada grup aktif",
+        "intervalMinutes": int(cfg.get("autoShareIntervalMinutes") or 20),
         "startHourWib": int(cfg.get("autoShareStartHourWib", 9)),
         "endHourWib": int(cfg.get("autoShareEndHourWib", 21)),
+        "todayDateWib": today_str,
+        "tomorrowDateWib": tomorrow_str,
         "todayCount": int(st.get("todayCount") or 0),
         "lastSharedAtMs": int(st.get("lastSharedAtMs") or 0),
         "recentCount": len(st.get("recentArticles") or []),
@@ -1882,7 +2025,8 @@ def get_auto_share_ui_summary(
             "article": next_pending.get("article"),
             "priceText": next_pending.get("priceText"),
         } if next_pending else None,
-        "dailyPlan": plan if is_today_plan else None,
+        "dailyPlan": today_plan,
+        "tomorrowPlan": tomorrow_plan,
         "categories": AUTO_SHARE_CATEGORIES,
         "history": (st.get("history") or [])[:12],
     }

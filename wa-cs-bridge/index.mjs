@@ -1037,8 +1037,8 @@ async function startSocket() {
       });
       scheduleAuthCloudBackup(true);
 
-      // Auto-discover seluruh grup WA yang diikuti nomor bot (termasuk SUKO EXCLUSIVE MEMBER!) agar muncul di dropdown Web UI!
-      setTimeout(async () => {
+      // Auto-discover seluruh grup WA yang diikuti nomor bot (termasuk SUKO EXCLUSIVE MEMBER!) agar muncul di Web UI!
+      const discoverAndSyncGroups = async () => {
         if (currentSock !== sock || !isConnected) return;
         try {
           const allGroupsObj = await sock.groupFetchAllParticipating();
@@ -1048,15 +1048,18 @@ async function startSocket() {
               name: String(g?.subject || g?.id || "").trim(),
             }))
             .filter((g) => g.id.endsWith("@g.us"))
-            .slice(0, 30);
+            .slice(0, 40);
           if (discoveredGroups.length > 0) {
-            console.log(`📋 [GROUP DISCOVERY] Terdeteksi ${discoveredGroups.length} grup WA (siap dipilih di Web /super-admin/wa-cs)!`);
+            console.log(`📋 [GROUP DISCOVERY] Sinkron ${discoveredGroups.length} grup WA ke panel Admin...`);
             await syncBridgeState({ discoveredGroups });
           }
         } catch (e) {
           console.log("⚠️ [GROUP DISCOVERY] Lewati:", e?.message || e);
         }
-      }, 4500);
+      };
+
+      setTimeout(discoverAndSyncGroups, 4000);
+      sock._discoverAndSyncGroups = discoverAndSyncGroups;
     }
 
     if (connection === "close") {
@@ -1083,6 +1086,21 @@ async function startSocket() {
       setTimeout(() => {
         if (currentSock === sock) startSocket();
       }, 4000);
+    }
+  });
+
+  // Deteksi instan begitu nomor bot baru di-invite ke grup baru tanpa harus tunggu ada orang chat dulu!
+  sock.ev.on("groups.upsert", async (newGroups) => {
+    if (currentSock !== sock || !Array.isArray(newGroups) || newGroups.length === 0) return;
+    const discoveredGroups = newGroups
+      .map((g) => ({
+        id: String(g?.id || "").trim(),
+        name: String(g?.subject || g?.id || "").trim(),
+      }))
+      .filter((g) => g.id.endsWith("@g.us"));
+    if (discoveredGroups.length > 0) {
+      console.log(`🆕 [GRUP BARU MASUK] ${discoveredGroups.map((g) => g.name).join(", ")}`);
+      await syncBridgeState({ discoveredGroups });
     }
   });
 
@@ -1248,11 +1266,8 @@ async function startSocket() {
           continue;
         }
 
-        // MODE SOP VIP: Balas 1 pesan sopan singkat di GRUP + langsung kirim Foto HD & detail ke PRIVATE CHAT!
-        if (aiRes.deliveryMode === "GROUP_HANDOFF_TO_PRIVATE" && dmJid) {
-          const groupNotice =
-            aiRes.groupReplyText ||
-            "Halo Kak, dengan senang hati akan saya bantu 😊 Mohon izin saya teruskan melalui *private chat (japri)* ya Kak agar tidak mengganggu member lain di grup ini 🙏";
+        // MODE LANGSUNG KE PRIVATE CHAT (0% PESAN DI GRUP — GRUP BERSIH 100%, SAPAAN PROFESIONAL DI PC!)
+        if ((aiRes.deliveryMode === "DIRECT_PRIVATE_ONLY" || aiRes.deliveryMode === "GROUP_HANDOFF_TO_PRIVATE") && dmJid) {
           const pcCards =
             Array.isArray(aiRes.privateMessages) && aiRes.privateMessages.length > 0
               ? aiRes.privateMessages
@@ -1261,21 +1276,13 @@ async function startSocket() {
               : [{ text: aiRes.replyText, imageUrl: aiRes.imageUrl || null }];
 
           markDmSessionActive([dmJid, ...allKeys], aiRes.privateSessionMinutes || 30);
-          console.log(`   ↳ SOP Hand-Off: Balas singkat di [${groupName}] + kirim ${pcCards.length} kartu ke PC (${dmJid})...`);
-
-          // Jalankan BERSAMAAN: 1) Balas singkat di grup (quote customer), 2) Kirim kartu foto HD ke Private Chat!
-          await sock.sendPresenceUpdate("composing", jid).catch(() => {});
-          await sleep(1200);
-          const sentGroup = await sock.sendMessage(jid, { text: groupNotice }, { quoted: msg });
-          trackBotSent(sentGroup);
-          await sock.sendPresenceUpdate("paused", jid).catch(() => {});
+          console.log(`   ↳ Langsung balas ke PC member (${dmJid}) tanpa kirim pesan di [${groupName}] (${pcCards.length} kartu)...`);
 
           try {
             const sentPhotos = await sendCardsToJid(sock, dmJid, pcCards, null);
-            console.log(`   ✅ SOP Hand-Off SUKSES! Grup bersih + ${pcCards.length} pesan (${sentPhotos} foto HD) terkirim ke PC ${senderName}!\n`);
+            console.log(`   ✅ Balasan PC langsung SUKSES ke ${senderName} (${pcCards.length} pesan, ${sentPhotos} foto HD) — grup tetap bersih!\n`);
           } catch (dmErr) {
-            console.error(`   ⚠️ Gagal kirim PC ke ${dmJid} (${dmErr?.message || dmErr}), fallback kirim ke grup...`);
-            await sendCardsToJid(sock, jid, pcCards, null);
+            console.error(`   ⚠️ Gagal kirim PC ke ${dmJid}: ${dmErr?.message || dmErr}`);
           }
           if (aiRes.notifyPicPhone && aiRes.notifyPicMessage) {
             const picJid = `${normalizePhone(aiRes.notifyPicPhone)}@s.whatsapp.net`;
@@ -1288,13 +1295,11 @@ async function startSocket() {
           continue;
         }
 
-        // MODE LANGSUNG DI GRUP (jika handoffToPrivateChat dimatikan)
-        const outgoingCards =
-          Array.isArray(aiRes.replyMessages) && aiRes.replyMessages.length > 0
-            ? aiRes.replyMessages
-            : [{ text: aiRes.replyText, imageUrl: aiRes.imageUrl || null }];
-        const sentPhotos = await sendCardsToJid(sock, jid, outgoingCards, msg);
-        console.log(`   ✅ Terkirim ${outgoingCards.length} pesan ke [${groupName}] (${sentPhotos} foto produk HD)!\n`);
+        // Jika tidak ada dmJid valid pada grup, JANGAN pernah spam ke dalam grup!
+        if (isGroup) {
+          console.log(`   ⚠️ Lewati kirim di grup [${groupName}] karena JID PC member belum terbaca.`);
+          continue;
+        }
       } catch (err) {
         console.error("❌ Error memproses pesan:", err?.message || err);
       }
@@ -1311,13 +1316,18 @@ async function startControlPoller() {
     lastHandledLogoutReq = Number(initState.logoutRequestedAt || 0);
   }
 
-  // Adaptive Polling Hemat Kuota 95%:
-  // - Saat BELUM tersambung (menunggu klik Build Kode di Web): cek tiap 4 detik
-  // - Saat SUDAH tersambung WA: cukup heartbeat ringan tiap 60 detik!
+  let lastHandledGroupScanReq = Number(initState?.groupScanRequestedAt || 0);
+
+  // Adaptive Polling Hemat Kuota 95%
   const tick = async () => {
     try {
       const st = await syncBridgeState();
       if (st) {
+        const reqScan = Number(st.groupScanRequestedAt || 0);
+        if (reqScan > lastHandledGroupScanReq && currentSock && isConnected && typeof currentSock._discoverAndSyncGroups === "function") {
+          lastHandledGroupScanReq = reqScan;
+          await currentSock._discoverAndSyncGroups();
+        }
         const reqLogout = Number(st.logoutRequestedAt || 0);
         if (reqLogout > lastHandledLogoutReq) {
           lastHandledLogoutReq = reqLogout;
@@ -1345,7 +1355,10 @@ async function startControlPoller() {
   setTimeout(tick, isConnected ? 20_000 : 4_000);
 }
 
-// ─── AUTO-SHARE KATALOG PRODUK SUKO (10 KATEGORI PER 10 MENIT!) ──────────────
+// ─── AUTO-SHARE TERJADWAL + AUTO-PREPARE H-1 MALAM & AUTO-SYNC SEBELUM SHARE ───
+const preparedPlanDates = new Set();
+const morningSyncedDates = new Set();
+
 async function runAutoProductShare(forceNow = false) {
   if (isAutoShareRunning || !currentSock || !isConnected) return;
   isAutoShareRunning = true;
@@ -1353,7 +1366,7 @@ async function runAutoProductShare(forceNow = false) {
   try {
     const res = await callPythonWaCs(
       { action: "auto-share-next", force: Boolean(forceNow) },
-      30000
+      35000
     );
     const items =
       Array.isArray(res?.items) && res.items.length > 0
@@ -1361,14 +1374,23 @@ async function runAutoProductShare(forceNow = false) {
         : res?.caption
         ? [{ caption: res.caption, imageUrl: res.imageUrl, fallbackImages: res.fallbackImages, meta: res.meta }]
         : [];
-    if (!res?.shouldSend || !res?.targetGroupId || items.length === 0) {
+    const targetGroups =
+      Array.isArray(res?.targetGroups) && res.targetGroups.length > 0
+        ? res.targetGroups
+        : res?.targetGroupId
+        ? [{ id: res.targetGroupId, name: res.targetGroupName || res.targetGroupId }]
+        : [];
+
+    if (!res?.shouldSend || targetGroups.length === 0 || items.length === 0) {
       if (forceNow) {
         console.log(`ℹ️ [AUTO-SHARE MANUAL] Tidak mengirim: ${res?.reason || "EMPTY"}`);
       }
       return;
     }
 
-    console.log(`📢 [AUTO-SHARE SUKO] Mengirim batch ${items.length} produk ke [${res.targetGroupName}]...`);
+    console.log(
+      `📢 [AUTO-SHARE SUKO] Mengirim ${items.length} produk (sudah auto-sync harga, stok & gambar) ke ${targetGroups.length} grup aktif: [${targetGroups.map((g) => g.name).join(", ")}]...`
+    );
     for (let i = 0; i < items.length; i++) {
       const item = items[i];
       if (!item?.caption) continue;
@@ -1376,30 +1398,36 @@ async function runAutoProductShare(forceNow = false) {
         ? await fetchImageBuffer(item.imageUrl, item.fallbackImages || [])
         : null;
 
-      // Simulasi ritme manusia (composing + jeda acak 6-12 dtk) agar 100% aman dari deteksi spam bot WhatsApp!
-      await currentSock.sendPresenceUpdate("composing", res.targetGroupId).catch(() => {});
-      await sleep(1500 + Math.floor(Math.random() * 1400));
+      for (let gIdx = 0; gIdx < targetGroups.length; gIdx++) {
+        const grp = targetGroups[gIdx];
+        await currentSock.sendPresenceUpdate("composing", grp.id).catch(() => {});
+        await sleep(1500 + Math.floor(Math.random() * 1400));
 
-      let sent;
-      if (imgBuf) {
-        sent = await currentSock.sendMessage(res.targetGroupId, {
-          image: imgBuf,
-          caption: item.caption,
-        });
-      } else if (item.imageUrl) {
-        try {
-          sent = await currentSock.sendMessage(res.targetGroupId, {
-            image: { url: item.imageUrl },
+        let sent;
+        if (imgBuf) {
+          sent = await currentSock.sendMessage(grp.id, {
+            image: imgBuf,
             caption: item.caption,
           });
-        } catch {
-          sent = await currentSock.sendMessage(res.targetGroupId, { text: item.caption });
+        } else if (item.imageUrl) {
+          try {
+            sent = await currentSock.sendMessage(grp.id, {
+              image: { url: item.imageUrl },
+              caption: item.caption,
+            });
+          } catch {
+            sent = await currentSock.sendMessage(grp.id, { text: item.caption });
+          }
+        } else {
+          sent = await currentSock.sendMessage(grp.id, { text: item.caption });
         }
-      } else {
-        sent = await currentSock.sendMessage(res.targetGroupId, { text: item.caption });
+        await currentSock.sendPresenceUpdate("paused", grp.id).catch(() => {});
+        trackBotSent(sent);
+        if (gIdx < targetGroups.length - 1) {
+          await sleep(2800 + Math.floor(Math.random() * 2200));
+        }
       }
-      await currentSock.sendPresenceUpdate("paused", res.targetGroupId).catch(() => {});
-      trackBotSent(sent);
+
       console.log(
         `   ✅ [${i + 1}/${items.length}] ${item.meta?.categoryLabel || "-"} (${item.meta?.shareType || "-"}) — ${item.meta?.title || "-"}`
       );
@@ -1409,7 +1437,7 @@ async function runAutoProductShare(forceNow = false) {
       }
     }
     scheduleAuthCloudBackup(false);
-    console.log(`🎉 [AUTO-SHARE SUKO] Batch ${items.length} produk selesai terkirim ke [${res.targetGroupName}]!\n`);
+    console.log(`🎉 [AUTO-SHARE SUKO] Selesai terkirim ke ${targetGroups.length} grup aktif!\n`);
   } catch (err) {
     console.error("⚠️ [AUTO-SHARE SUKO] Error:", err?.message || err);
   } finally {
@@ -1421,7 +1449,35 @@ function startAutoProductShareLoop() {
   let nextJitterMs = Math.floor(Math.random() * 45_000);
   const step = async () => {
     try {
-      if (isConnected && currentSock && currentAutoShareEnabled && !isAutoShareRunning) {
+      const wib = getWibNowInfo();
+      // 1) OTOMATIS H-1 SEBELUM GANTI HARI (20:30 - 21:25 WIB saat server kasir masih aktif!):
+      //    Sistem menyiapkan produk yang akan di-share BESOK & menyinkronkan harga + stok + gambarnya ke DB!
+      if ((wib.hour === 20 && wib.minute >= 30) || (wib.hour === 21 && wib.minute <= 25)) {
+        const tomorrowIso = new Date(Date.now() + (7 + 24) * 3600 * 1000).toISOString().slice(0, 10);
+        if (!preparedPlanDates.has(tomorrowIso) && !isAutoShareRunning) {
+          preparedPlanDates.add(tomorrowIso);
+          console.log(`🗓️ [AUTO-PREPARE H-1] Menyiapkan & menyinkronkan rencana produk untuk besok (${tomorrowIso})...`);
+          callPythonWaCs({ action: "auto-share-prepare-tomorrow" }, 35000)
+            .then((r) => {
+              if (r?.success) {
+                console.log(`✅ [AUTO-PREPARE H-1] Rencana besok (${tomorrowIso}) siap: ${r?.plan?.totalPlanned || 0} produk telah tersinkron ke DB!`);
+              }
+            })
+            .catch(() => {});
+        }
+      }
+
+      // 2) OTOMATIS SINKRON PAGI SAAT TOKO BUKA (09:05 - 09:50 WIB):
+      if (wib.hour === 9 && wib.minute >= 5 && wib.minute <= 50) {
+        if (!morningSyncedDates.has(wib.dateStr) && !isAutoShareRunning) {
+          morningSyncedDates.add(wib.dateStr);
+          callPythonWaCs({ action: "auto-share-sync-plan" }, 35000).catch(() => {});
+        }
+      }
+
+      // 3) PENGIRIMAN AUTO-SHARE TERJADWAL KE SELURUH GRUP AKTIF (HANYA SAAT JAM OPERASIONAL TOKO 09:00 - 21:30 WIB):
+      const inShareWindow = (wib.hour >= 9 && wib.hour < 21) || (wib.hour === 21 && wib.minute <= 30);
+      if (inShareWindow && isConnected && currentSock && currentAutoShareEnabled && !isAutoShareRunning) {
         const minGapMs = Math.max(5, currentAutoShareIntervalMins) * 60 * 1000;
         if (Date.now() - lastAutoShareCheckMs >= minGapMs + nextJitterMs) {
           nextJitterMs = 15_000 + Math.floor(Math.random() * 65_000);

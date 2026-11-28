@@ -113,15 +113,19 @@ export async function POST(req: NextRequest) {
       "auto-share-trigger-now",
       "auto-share-preview",
       "auto-share-generate-plan",
+      "auto-share-prepare-tomorrow",
       "auto-share-sync-plan",
       "auto-share-update-item",
+      "request-group-scan",
     ]);
     const action = String(body?.action || "").trim().toLowerCase();
     if (!allowedActions.has(action)) {
       return NextResponse.json({ success: false, error: "Action tidak dikenali" }, { status: 400 });
     }
     const timeoutMs =
-      action === "auto-share-generate-plan" || action === "auto-share-sync-plan"
+      action === "auto-share-generate-plan" ||
+      action === "auto-share-prepare-tomorrow" ||
+      action === "auto-share-sync-plan"
         ? 28000
         : action === "simulate"
         ? 22000

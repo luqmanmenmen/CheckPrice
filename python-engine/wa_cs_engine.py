@@ -123,10 +123,10 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "allowedGroups": [],
     "detectedGroups": [],
     "autoShareEnabled": True,
-    "autoShareDailyTarget": 50,
-    "autoShareTargetGroupId": "120363430044579859@g.us",
-    "autoShareTargetGroupName": "Grup wa test cs suko",
-    "autoShareIntervalMinutes": 15,
+    "autoShareDailyTarget": 15,
+    "autoShareTargetGroupId": "120363406715251209@g.us",
+    "autoShareTargetGroupName": "SUKO EXCLUSIVE MEMBER",
+    "autoShareIntervalMinutes": 20,
     "autoShareStartHourWib": 9,
     "autoShareEndHourWib": 21,
     "fonnteToken": "",
@@ -651,6 +651,7 @@ def load_bridge_state() -> Dict[str, Any]:
         "pairingCodeAt": 0,
         "pairingRequestedAt": 0,
         "logoutRequestedAt": 0,
+        "groupScanRequestedAt": 0,
         "statusMessage": "Menunggu bridge WA aktif...",
         "lastHeartbeatAt": 0,
     }
@@ -679,6 +680,7 @@ def save_bridge_state(state: Dict[str, Any]) -> Dict[str, Any]:
         "pairingCodeAt": int(state.get("pairingCodeAt") or 0),
         "pairingRequestedAt": int(state.get("pairingRequestedAt") or 0),
         "logoutRequestedAt": int(state.get("logoutRequestedAt") or 0),
+        "groupScanRequestedAt": int(state.get("groupScanRequestedAt") or 0),
         "statusMessage": str(state.get("statusMessage") or "")[:160],
         "lastHeartbeatAt": int(state.get("lastHeartbeatAt") or 0),
     }
@@ -2823,7 +2825,35 @@ def _sanitize_outgoing_reply(text: str) -> str:
     for pat, repl in FORBIDDEN_INTERNAL_TERMS:
         out = pat.sub(repl, out)
     out = STOCK_QTY_LEAK_RE.sub("statusnya Ready", out)
-    return out
+    # Larangan keras kata "mengganggu" di pesan pelanggan agar selalu terdengar profesional
+    out = re.sub(r"\s*agar\s+tidak\s+mengganggu\s+member\s+lain(?:\s+di\s+grup(?:\s+ini)?)?", "", out, flags=re.I)
+    out = re.sub(r"\bmohon\s+maaf\s+mengganggu(?:\s+waktunya)?[,.\s]*", "", out, flags=re.I)
+    return out.strip()
+
+
+def _wib_time_greeting() -> str:
+    h = wib_now().hour
+    if 4 <= h < 11:
+        return "Selamat pagi"
+    if 11 <= h < 15:
+        return "Selamat siang"
+    if 15 <= h < 18:
+        return "Selamat sore"
+    return "Selamat malam"
+
+
+def _build_professional_pc_intro(
+    sapaan: str,
+    cs_name: str,
+    store_name: str,
+    from_group_name: str,
+) -> str:
+    greet = _wib_time_greeting()
+    grp_clean = str(from_group_name or "Grup Member SUKO").strip()
+    return (
+        f"{greet} {sapaan}, perkenalkan saya *{cs_name}* dari layanan pelanggan *{store_name}* 🙏 "
+        f"Menindaklanjuti pesan Kakak di grup *{grp_clean}*, berikut informasi yang dapat kami sampaikan:"
+    )
 
 
 def _friendly_sapaan(sender_name: str) -> str:
@@ -2892,8 +2922,9 @@ def _generate_ai_framing(
 
     # Fallback teks rapi bila AI tidak terpanggil
     occ_open_tpl = str((plan.get("occasionProfile") or {}).get("veteranOpening") or "").strip()
+    cs_name = cfg.get("csName") or "Luqman"
     if from_group_name:
-        fb_open = f"Halo {sapaan}, melanjutkan pertanyaan Kakak di grup *{from_group_name}* ya 😊 Dengan senang hati saya bantu cekkan pilihan *SUKO* yang *ready*:"
+        fb_open = _build_professional_pc_intro(sapaan, cs_name, store_name, from_group_name)
     elif occ_open_tpl:
         fb_open = occ_open_tpl.format(sapaan=sapaan)
     elif plan.get("wantsNewArrival"):
@@ -2945,13 +2976,13 @@ def _generate_ai_framing(
         f"Kamu adalah *{cfg.get('csName', 'Luqman')}*, Senior Personal Shopper & Product Specialist 20 tahun di *{store_name}* (Store SUKO PTC Surabaya, gaya hangat interpersonal ala *Halo BCA*).\n"
         f"{get_compact_pk_prompt_block()}\n\n"
         f"Sapaan customer: {sapaan}\n"
-        f"Status percakapan: {'Lanjutan obrolan di Private Chat (JANGAN ulangi salam formal Halo terima kasih sudah menghubungi lagi! Langsung jawab nyambung & cerdas!)' if is_followup else ('Hand-off dari grup ' + from_group_name if from_group_name else 'Awal percakapan')}\n"
+        f"Status percakapan: {'Lanjutan obrolan di Private Chat (JANGAN ulangi salam formal Halo terima kasih sudah menghubungi lagi! Langsung jawab nyambung & cerdas!)' if is_followup else ('Pesan pertama via Private Chat untuk menindaklanjuti pertanyaan customer dari grup ' + from_group_name + ' (WAJIB buka dengan sapaan profesional perkenalan ' + cs_name + ' dari layanan pelanggan ' + store_name + ' dan tujuan menindaklanjuti pertanyaan di grup tersebut!)' if from_group_name else 'Awal percakapan')}\n"
         f"Pesan customer: {json.dumps(message, ensure_ascii=False)}\n"
         f"Intent: {plan.get('intent')} | Gender: {plan.get('genderHint') or 'Semua/Belum disebut'} | Produk nyata yang akan ditampilkan di bawah: {json.dumps(prod_brief, ensure_ascii=False)}\n"
         f"Item yg diminta tapi kosong/diganti alternatif: {json.dumps(unavailable_labels, ensure_ascii=False)}\n\n"
         "Balas HANYA JSON murni:\n"
-        '{"opening": "2-3 kalimat pembuka yang SANGAT CERDAS, NYAMBUNG langsung menjawab maksud pertanyaan customer, dan merangkum daya tarik/teknologi bahan dari produk nyata yang ditemukan di atas (misal sebutkan variasi produk baru/promo/bahan seperti Quick Dry, 4-Way Stretch, Oxford, The Simpsons, dll secara alami)", "closing": "1-2 kalimat penutup hangat personal (jika gender belum disebut pada pertanyaan produk baru/promo umum, tawarkan juga filter Pria/Wanita/Anak atau kategori spesifik; jika sudah spesifik, tawarkan cek warna/size atau keep QRIS)"}\n'
-        "ATURAN KERAS: Dilarang menyebut angka qty stok atau angka penjualan! Dilarang mengarang produk di luar daftar di atas!"
+        '{"opening": "2-3 kalimat pembuka profesional & hangat yang menjelaskan tujuan menghubungi (jika dari grup) serta langsung menjawab pertanyaan customer dan merangkum keunggulan bahan produk nyata di atas", "closing": "1-2 kalimat penutup hangat profesional (tawarkan cek warna/size atau bantu proses pemesanan)"}\n'
+        "ATURAN KERAS: Dilarang menyebut angka qty stok atau angka penjualan! DILARANG KERAS menulis kata \'mengganggu\'! Dilarang mengarang produk di luar daftar di atas!"
     )
 
     raw_txt, used_model = _invoke_smart_ai(
@@ -3353,6 +3384,8 @@ def build_final_cards_and_text(
                 parts.append(f"Mohon maaf {sapaan}, untuk *{p0['name']}* saat ini sedang *sold out* 🙏")
         else:
             parts.append(f"*{p0['name']}* ({p0['brand']})")
+        if from_group_name:
+            parts.insert(0, _build_professional_pc_intro(sapaan, cs_name, store_name, from_group_name) + "\n")
 
         if p0.get("fitting"):
             parts.append(f"✂️ Potongan: *{p0['fitting']}*")
@@ -3647,6 +3680,16 @@ def _process_incoming_or_simulate(payload: Dict[str, Any], is_simulation: bool =
         if cfg.get("autoSchedule", True) and not is_within_store_hours(cfg):
             return {"success": True, "shouldReply": False, "reason": "OUTSIDE_STORE_HOURS", "elapsedMs": int((time.monotonic() - t0) * 1000)}
 
+    # 5B. Abaikan postingan pengumuman promo dari admin/SPG toko lain di grup (misal: LIMITED OFFERS ALERT / Happy Shopping with SUKO / minat bisa langsung japri)
+    if is_group and re.search(
+        r"(?:LIMITED\s+OFFERS\s+ALERT|SPECIAL\s+PRICE\s*:\s*\*?Rp|Happy\s+Shopping\s+with\s+SUKO|"
+        r"harga\s+normal\s*:.*harga\s+promo\s*:|minat\s+bisa\s+langsung\s+japri)",
+        message,
+        re.I | re.S,
+    ):
+        elapsed = int((time.monotonic() - t0) * 1000)
+        return {"success": True, "shouldReply": False, "reason": "STAFF_PROMO_POST_IGNORED", "elapsedMs": elapsed}
+
     # 6. TAHAP 1: AGENT AI PLANNER (Smart Orchestrator vs Executor Flash + Memori + Quoted Promo!)
     plan = run_ai_agent_planner(message, is_group=is_group, session=customer_session, cfg=cfg, quoted_message=quoted_message)
     if not plan.get("shouldReply", False):
@@ -3709,8 +3752,7 @@ def _process_incoming_or_simulate(payload: Dict[str, Any], is_simulation: bool =
             verify_live=True,
         )
 
-    # 8. TAHAP 3: AI COPYWRITER HALO BCA + SOP HAND-OFF GRUP -> PRIVATE CHAT + ESCALATION PIC!
-    handoff_enabled = bool(cfg.get("handoffToPrivateChat", True))
+    # 8. TAHAP 3: AI COPYWRITER PROFESIONAL + 100% BALAS LANGSUNG KE PRIVATE CHAT (0% NOTIF DI GRUP!)
     reply_text, reply_messages, copy_model = build_final_cards_and_text(
         sender_name=sender_name,
         message=message,
@@ -3718,40 +3760,29 @@ def _process_incoming_or_simulate(payload: Dict[str, Any], is_simulation: bool =
         products=products,
         unavailable_labels=unavailable_labels,
         session=customer_session,
-        from_group_name=group_name if (is_group and handoff_enabled) else "",
+        from_group_name=group_name if is_group else "",
         cfg=cfg,
     )
+    # Pastikan bila dari grup & cabang non-produk terpilih, kalimat pembuka tetap punya sapaan & tujuan PC profesional!
+    if is_group and group_name and reply_messages:
+        first_txt = str(reply_messages[0].get("text") or "")
+        if group_name.lower() not in first_txt.lower() and "perkenalkan saya" not in first_txt.lower():
+            cs_n = cfg.get("csName") or "Luqman"
+            st_n = cfg.get("storeName") or "SUKO Official"
+            intro_hdr = _build_professional_pc_intro(_friendly_sapaan(sender_name), cs_n, st_n, group_name)
+            # Hilangkan sapaan duplikat "Halo Kak..." di awal isi lama agar mulus
+            stripped_body = re.sub(r"^(?:Halo|Selamat\s+\w+)\s+Kak[^,\n]*[,\s]*", "", first_txt, flags=re.I).strip()
+            merged_first = f"{intro_hdr}\n\n{stripped_body}" if stripped_body else intro_hdr
+            reply_messages[0]["text"] = _sanitize_outgoing_reply(merged_first)
+            reply_text = _sanitize_outgoing_reply("\n\n".join(str(m.get("text") or "") for m in reply_messages))
+
     best_image_url = next((rm.get("imageUrl") for rm in reply_messages if rm.get("imageUrl")), None)
 
-    sapaan = _friendly_sapaan(sender_name)
     session_mins = int(cfg.get("privateSessionMinutes", 30) or 30)
-    cs_phone_digits = normalize_wa_phone(cfg.get("adminPhone") or "6285771123000") or "6285771123000"
-    cs_jump_link = f"https://wa.me/{cs_phone_digits}"
 
-    delivery_mode = "GROUP_DIRECT"
+    delivery_mode = "DIRECT_PRIVATE_ONLY" if is_group else "PRIVATE_SESSION_REPLY"
     group_reply_text: Optional[str] = None
-    private_messages: List[Dict[str, Any]] = []
-
-    if is_group and handoff_enabled:
-        delivery_mode = "GROUP_HANDOFF_TO_PRIVATE"
-        if products:
-            group_reply_text = (
-                f"Halo {sapaan}, dengan senang hati akan saya bantu 😊\n"
-                f"Mohon izin saya teruskan detail produk *SUKO* & fotonya melalui *private chat (japri)* ya Kak "
-                f"agar tidak mengganggu member lain di grup ini 🙏\n\n"
-                f"👉 *Klik di sini untuk langsung ke Private Chat CS:*\n{cs_jump_link}"
-            )
-        else:
-            group_reply_text = (
-                f"Halo {sapaan}, terima kasih sudah menghubungi *{cfg.get('storeName', 'SUKO Official')}* 😊\n"
-                f"Dengan senang hati akan saya bantu — mohon izin saya lanjutkan melalui *private chat (japri)* ya Kak "
-                f"agar tidak mengganggu member lain di grup ini 🙏\n\n"
-                f"👉 *Klik di sini untuk langsung ke Private Chat CS:*\n{cs_jump_link}"
-            )
-        private_messages = reply_messages
-    elif not is_group:
-        delivery_mode = "PRIVATE_SESSION_REPLY"
-        private_messages = reply_messages
+    private_messages: List[Dict[str, Any]] = reply_messages
 
     # Simpan memori sesi 30 menit (untuk Private Chat VIP follow-up, paginasi "Lainnya", & konteks CONSULT_FIRST!)
     if session_key and (not is_simulation or bool(payload.get("keepSession"))):
@@ -3866,13 +3897,13 @@ def _process_incoming_or_simulate(payload: Dict[str, Any], is_simulation: bool =
         "message": message[:140],
         "decision": (
             "ESCALATED_TO_PIC" if pause_after_reply
-            else "HANDOFF_PRIVATE_PHOTO" if (delivery_mode == "GROUP_HANDOFF_TO_PRIVATE" and best_image_url)
-            else "HANDOFF_PRIVATE_TEXT" if delivery_mode == "GROUP_HANDOFF_TO_PRIVATE"
+            else "DIRECT_PC_PHOTO" if (delivery_mode == "DIRECT_PRIVATE_ONLY" and best_image_url)
+            else "DIRECT_PC_TEXT" if delivery_mode == "DIRECT_PRIVATE_ONLY"
             else "REPLIED_WITH_IMAGE" if best_image_url
             else "REPLIED_TEXT"
         ),
         "reason": f"{reason} [{plan.get('engine')}]",
-        "replyPreview": (group_reply_text or reply_text)[:180],
+        "replyPreview": reply_text[:220],
         "imageUrl": best_image_url,
         "matchedSku": products[0]["sku"] if products else None,
         "elapsedMs": elapsed,
@@ -3954,6 +3985,11 @@ def handle_wa_cs_request(payload: Dict[str, Any], header_secret: str = "") -> Di
         st["phone"] = norm_phone
         st["statusMessage"] = f"Meminta kode pairing 8 digit ke WhatsApp untuk +{norm_phone}..."
         return {"success": True, "config": mask_config_for_ui(cfg), "bridge": save_bridge_state(st)}
+
+    if action == "request-group-scan":
+        st = load_bridge_state()
+        st["groupScanRequestedAt"] = int(time.time() * 1000)
+        return {"success": True, "bridge": save_bridge_state(st), "message": "Meminta pemindaian daftar grup WA terbaru dari nomor aktif..."}
 
     if action == "request-logout":
         st = load_bridge_state()
@@ -4052,31 +4088,43 @@ def handle_wa_cs_request(payload: Dict[str, Any], header_secret: str = "") -> Di
 
     if action == "auto-share-trigger-now":
         cfg = load_config()
-        from suko_auto_share import load_auto_share_state, save_auto_share_state, get_auto_share_ui_summary
+        from suko_auto_share import load_auto_share_state, save_auto_share_state, get_auto_share_ui_summary, resolve_active_share_groups
+        active_grps = resolve_active_share_groups(cfg)
+        if not active_grps:
+            return {
+                "success": False,
+                "error": "Belum ada grup yang berstatus AKTIF! Klik tombol 'Aktifkan' pada grup di tab Koneksi & Grup WA terlebih dahulu.",
+                "autoShare": get_auto_share_ui_summary(cfg, storage_read_text),
+            }
         as_st = load_auto_share_state(storage_read_text)
         as_st["manualTriggerAt"] = int(time.time() * 1000)
-        as_st["manualTriggerCount"] = max(1, min(6, int(payload.get("count") or 5)))
+        as_st["manualTriggerCount"] = max(1, min(5, int(payload.get("count") or 1)))
         save_auto_share_state(as_st, storage_write_bytes)
+        grp_names = ", ".join(g["name"] for g in active_grps)
         return {
             "success": True,
             "queued": True,
-            "message": f"🚀 Gas! {as_st['manualTriggerCount']} produk berikutnya dari Plan Harian akan dicek live ke kasir & dikirim ke grup dalam ±15 detik!",
+            "message": f"🚀 Siap! {as_st['manualTriggerCount']} produk akan di-sinkron live dulu lalu dikirim ke [{grp_names}] dalam ±15 detik!",
             "autoShare": get_auto_share_ui_summary(cfg, storage_read_text),
         }
 
-    if action == "auto-share-generate-plan":
+    if action in ("auto-share-generate-plan", "auto-share-prepare-tomorrow"):
         cfg = load_config()
         target_cnt = payload.get("targetCount")
         if target_cnt is not None:
-            cfg["autoShareDailyTarget"] = max(10, min(80, int(target_cnt or 50)))
+            cfg["autoShareDailyTarget"] = max(3, min(80, int(target_cnt or 15)))
             save_config(cfg)
+        for_dt = str(payload.get("forDateWib") or "").strip()
+        if action == "auto-share-prepare-tomorrow" and not for_dt:
+            for_dt = (wib_now() + timedelta(days=1)).strftime("%Y-%m-%d")
         from suko_auto_share import generate_daily_share_plan, get_auto_share_ui_summary
         res = generate_daily_share_plan(
             cfg=cfg,
             turso_query=turso_query,
             storage_read_text=storage_read_text,
             storage_write_bytes=storage_write_bytes,
-            target_count=cfg.get("autoShareDailyTarget", 50),
+            target_count=cfg.get("autoShareDailyTarget", 15),
+            for_date_wib=for_dt or None,
             max_seconds=22.0,
         )
         res["autoShare"] = get_auto_share_ui_summary(cfg, storage_read_text)
@@ -4084,12 +4132,14 @@ def handle_wa_cs_request(payload: Dict[str, Any], header_secret: str = "") -> Di
 
     if action == "auto-share-sync-plan":
         cfg = load_config()
+        for_dt = str(payload.get("forDateWib") or "").strip() or None
         from suko_auto_share import sync_existing_daily_plan_live, get_auto_share_ui_summary
         res = sync_existing_daily_plan_live(
             cfg=cfg,
             turso_query=turso_query,
             storage_read_text=storage_read_text,
             storage_write_bytes=storage_write_bytes,
+            for_date_wib=for_dt,
             max_seconds=22.0,
         )
         res["autoShare"] = get_auto_share_ui_summary(cfg, storage_read_text)
@@ -4147,14 +4197,13 @@ def handle_wa_cs_request(payload: Dict[str, Any], header_secret: str = "") -> Di
         ):
             if field in patch and patch[field] is not None:
                 current[field] = patch[field]
-        # Jika saklar Auto-Share baru saja dinyalakan (MERAH -> HIJAU), langsung gas share 6 produk inti!
-        # Jika dimatikan (HIJAU -> MERAH), bersihkan manualTriggerAt agar 0% antrean menumpuk / nyangkut!
+        # Jika saklar Auto-Share baru saja dinyalakan (MERAH -> HIJAU), langsung jadwalkan kirim 1 produk pertama dari Plan!
         if bool(current.get("autoShareEnabled")) and not prev_auto_share:
             try:
                 from suko_auto_share import load_auto_share_state, save_auto_share_state
                 as_st = load_auto_share_state(storage_read_text)
                 as_st["manualTriggerAt"] = int(time.time() * 1000)
-                as_st["manualTriggerCount"] = 6
+                as_st["manualTriggerCount"] = 1
                 save_auto_share_state(as_st, storage_write_bytes)
             except Exception:
                 pass
@@ -4188,6 +4237,7 @@ def handle_wa_cs_request(payload: Dict[str, Any], header_secret: str = "") -> Di
         gid = str(payload.get("groupId") or "").strip()
         gname = str(payload.get("groupName") or gid).strip()
         genabled = bool(payload.get("enabled", True))
+        share_en = payload.get("shareEnabled")
         if not gid:
             return {"success": False, "error": "groupId wajib diisi"}
         allowed = list(current.get("allowedGroups") or [])
@@ -4196,12 +4246,36 @@ def handle_wa_cs_request(payload: Dict[str, Any], header_secret: str = "") -> Di
             if str(g.get("id") or "").strip() == gid:
                 g["name"] = gname or g.get("name") or gid
                 g["enabled"] = genabled
+                if share_en is not None:
+                    g["shareEnabled"] = bool(share_en)
+                elif "shareEnabled" not in g:
+                    g["shareEnabled"] = True
                 updated = True
                 break
         if not updated:
-            allowed.insert(0, {"id": gid, "name": gname or gid, "enabled": genabled, "addedAt": utc_iso_now()})
+            allowed.insert(
+                0,
+                {
+                    "id": gid,
+                    "name": gname or gid,
+                    "enabled": genabled,
+                    "shareEnabled": bool(share_en) if share_en is not None else True,
+                    "addedAt": utc_iso_now(),
+                },
+            )
         current["allowedGroups"] = allowed
-        return {"success": True, "config": mask_config_for_ui(save_config(current))}
+        # Sinkronkan juga autoShareTargetGroupId ke grup aktif pertama agar 100% konsisten
+        first_active = next((g for g in allowed if g.get("enabled", True)), None)
+        if first_active:
+            current["autoShareTargetGroupId"] = first_active["id"]
+            current["autoShareTargetGroupName"] = first_active.get("name") or first_active["id"]
+        saved_cfg = save_config(current)
+        from suko_auto_share import get_auto_share_ui_summary
+        return {
+            "success": True,
+            "config": mask_config_for_ui(saved_cfg),
+            "autoShare": get_auto_share_ui_summary(saved_cfg, storage_read_text),
+        }
 
     if action == "remove-group":
         current = load_config()
