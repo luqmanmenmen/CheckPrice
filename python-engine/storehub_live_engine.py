@@ -41,11 +41,13 @@ LOGIN_URL = f"{STOREHUB_BASE}/login?next=%2F"
 ITEM_CHECKER_URL = f"{STOREHUB_BASE}/item-checker"
 
 ACTION_HASHES: Dict[str, str] = {
-    "login": "603f9b4dfafaa0e65eec411a818c1ebcaa476b889f",
-    "detail": "608e569ea77f8871817d11afae932ecea7d0fcbd09",
-    "stock": "609a33bf9f07b2014de2e2303717cb33ca4a588314",
-    "promo": "60a67fb6833e81c90695ed315a2dc4394535951a87",
+    "login": "606d4438288d700dfae28726934400d536a01fcbcd",
+    "detail": "6020ad25b1f03a307e4ab804046d166b2393d2aa6d",
+    "stock": "60ae2238dc04a883d68325c4974e1529514d8ad477",
+    "promo": "60309554b55fa264734bdb6b57a739c246d661642a",
 }
+_ACTION_HASH_STORAGE_PATH = "secrets/storehub_action_hashes.json"
+_HASH_CACHE_TS = 0.0
 
 NEXT_ROUTER_STATE_TREE = (
     "%5B%22%22%2C%7B%22children%22%3A%5B%22(app)%22%2C%7B%22children%22%3A%5B%22item-checker%22%2C"
@@ -616,39 +618,89 @@ def _merge_set_cookies(current_cookie: str, set_cookies: List[str]) -> Tuple[str
     return merged, rotated_mso
 
 
+def _load_persisted_action_hashes() -> bool:
+    global _HASH_CACHE_TS
+    now = time.time()
+    if (now - _HASH_CACHE_TS) < 300:
+        return False
+    _HASH_CACHE_TS = now
+    try:
+        raw = storage_read_text(_ACTION_HASH_STORAGE_PATH, timeout=1.8)
+        if not raw:
+            return False
+        parsed = json.loads(raw)
+        if not isinstance(parsed, dict):
+            return False
+        changed = False
+        for k in ("login", "detail", "stock", "promo"):
+            v = str(parsed.get(k) or "").strip()
+            if re.fullmatch(r"[a-f0-9]{40,44}", v) and ACTION_HASHES.get(k) != v:
+                ACTION_HASHES[k] = v
+                changed = True
+        return changed
+    except Exception:
+        return False
+
+
+def _save_persisted_action_hashes() -> None:
+    global _HASH_CACHE_TS
+    _HASH_CACHE_TS = time.time()
+    try:
+        payload = json.dumps(ACTION_HASHES).encode("utf-8")
+        storage_write_bytes(_ACTION_HASH_STORAGE_PATH, payload, "application/json", timeout=2.5)
+    except Exception:
+        pass
+
+
 def resolve_action_hashes(cookie: str = "", include_login: bool = False) -> bool:
+    """
+    Mendeteksi ulang Next-Action hash terbaru dari seluruh JS chunk Next.js/Turbopack.
+    Scan dari belakang (`[::-1]`) karena route-specific action chunk selalu di akhir daftar!
+    """
     target_url = LOGIN_URL if include_login else ITEM_CHECKER_URL
     hdrs = {"User-Agent": MOBILE_UA}
     if cookie:
         hdrs["Cookie"] = cookie
-    status, html = _http_get_text(target_url, headers=hdrs, timeout=3.0)
-    if status != 200 or not html:
+    status, html_text = _http_get_text(target_url, headers=hdrs, timeout=4.0)
+    if status != 200 or not html_text:
         return False
-    scripts = list(dict.fromkeys(re.findall(r'src="(/_next/static/chunks/[^"]+\.js)"', html)))[:10]
+    scripts = list(dict.fromkeys(re.findall(r"/_next/static/chunks/[^\"'\\\s]+\.js", html_text)))
     if not scripts:
         return False
+    # Route-specific chunks (item-checker / login actions) berada di urutan akhir Turbopack
+    ordered_scripts = list(reversed(scripts))[:40]
 
-    resolved = False
+    target_pairs = (
+        (("login", "login"),)
+        if include_login
+        else (
+            ("detail", "checkItemDetail"),
+            ("stock", "checkItemStock"),
+            ("promo", "checkItemPromotion"),
+        )
+    )
+    found_keys: set = set()
 
     def _fetch_js(path: str) -> str:
-        _, txt = _http_get_text(f"{STOREHUB_BASE}{path}", timeout=2.5)
+        _, txt = _http_get_text(f"{STOREHUB_BASE}{path}", timeout=3.0)
         return txt
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
-        for js_text in pool.map(_fetch_js, scripts):
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        for js_text in pool.map(_fetch_js, ordered_scripts):
             if not js_text:
                 continue
-            for key, fn_name in (
-                ("login", "login"),
-                ("detail", "checkItemDetail"),
-                ("stock", "checkItemStock"),
-                ("promo", "checkItemPromotion"),
-            ):
-                m = re.search(rf'createServerReference\)?\("([a-f0-9]{{40,44}})"[^)]{{0,160}}"{fn_name}"', js_text)
+            for key, fn_name in target_pairs:
+                m = re.search(rf'createServerReference\)?\("([a-f0-9]{{40,44}})"[^)]{{0,180}}"{fn_name}"', js_text)
                 if m:
                     ACTION_HASHES[key] = m.group(1)
-                    resolved = True
-    return resolved
+                    found_keys.add(key)
+            if len(found_keys) == len(target_pairs):
+                break
+
+    if found_keys:
+        _save_persisted_action_hashes()
+        return True
+    return False
 
 
 def _encode_multipart_login(username: str, password: str, tz: str) -> Tuple[bytes, str]:
@@ -1664,19 +1716,26 @@ def _probe_account_with_deadline(
     if any(r.get("offline") for _, _, r in results):
         return {"account": account, "items": [], "offline": True, "cookie": cookie}
 
-    # Auto-heal hash expired atau cookie expired tepat 1x bila sisa waktu cukup
+    # Auto-heal cookie expired dan/atau hash expired secara berurutan (auth dulu agar /item-checker bisa diakses)
     need_hash = any(r.get("action_expired") for _, _, r in results)
     need_auth = any(r.get("auth_failed") for _, _, r in results)
     if (need_hash or need_auth) and (deadline - time.time()) > 1.2:
-        if need_hash:
-            resolve_action_hashes(cookie=cookie)
         if need_auth:
             fresh = get_storehub_cookie(account, force_refresh=True)
             if fresh:
                 cookie = fresh
+        if need_hash:
+            if not resolve_action_hashes(cookie=cookie):
+                fresh2 = get_storehub_cookie(account, force_refresh=True)
+                if fresh2:
+                    cookie = fresh2
+                    resolve_action_hashes(cookie=cookie)
         k0, c0 = probe_list[0]
-        retry_res = query_detail(k0, c0, cookie, account, timeout=min(2.2, max(0.8, deadline - time.time())))
+        retry_res = query_detail(k0, c0, cookie, account, timeout=min(2.4, max(0.8, deadline - time.time())))
         cookie = retry_res.get("cookie") or cookie
+        if retry_res.get("action_expired") and (deadline - time.time()) > 1.2 and resolve_action_hashes(cookie=cookie):
+            retry_res = query_detail(k0, c0, cookie, account, timeout=min(2.2, max(0.8, deadline - time.time())))
+            cookie = retry_res.get("cookie") or cookie
         if retry_res.get("items"):
             return {"account": account, "items": retry_res["items"], "kind": k0, "code": c0, "cookie": cookie}
         if retry_res.get("offline"):
@@ -2573,13 +2632,22 @@ def run_fast_stock(
         d_res, m_res, p_res, healed_imgs = {"items": []}, {"rows": []}, {"checked": False, "promo": None}, []
 
     cookie = d_res.get("cookie") or m_res.get("cookie") or cookie
-    if (d_res.get("action_expired") or m_res.get("action_expired") or p_res.get("action_expired")) and resolve_action_hashes(cookie=cookie):
-        d_res, m_res, p_res, healed_imgs = _run_parallel_trio(cookie, owner_acc, 4.0, fetch_img=False)
-    elif d_res.get("auth_failed") or m_res.get("auth_failed") or p_res.get("auth_failed"):
+    if d_res.get("auth_failed") or m_res.get("auth_failed") or p_res.get("auth_failed"):
         fresh = get_storehub_cookie(owner_acc, force_refresh=True)
         if fresh:
             cookie = fresh
-            d_res, m_res, p_res, healed_imgs = _run_parallel_trio(cookie, owner_acc, 4.0, fetch_img=False)
+            d_res, m_res, p_res, h_retry = _run_parallel_trio(cookie, owner_acc, 4.0, fetch_img=False)
+            healed_imgs = healed_imgs or h_retry
+    if d_res.get("action_expired") or m_res.get("action_expired") or p_res.get("action_expired"):
+        resolved_ok = resolve_action_hashes(cookie=cookie)
+        if not resolved_ok:
+            fresh = get_storehub_cookie(owner_acc, force_refresh=True)
+            if fresh:
+                cookie = fresh
+                resolved_ok = resolve_action_hashes(cookie=cookie)
+        if resolved_ok:
+            d_res, m_res, p_res, h_retry = _run_parallel_trio(cookie, owner_acc, 4.0, fetch_img=False)
+            healed_imgs = healed_imgs or h_retry
 
     # STRICT ROLE LOCK:
     # HANYA boleh mencoba akun alternatif jika role produk belum diketahui (`not role_locked`).
@@ -2928,7 +2996,12 @@ def run_expand_article_family(
         if fresh:
             cookie = fresh
             m_res = query_stock_matrix(clean_sku, cookie, owner_acc, timeout=3.5)
-    elif m_res.get("action_expired") and resolve_action_hashes(cookie=cookie):
+    if m_res.get("action_expired"):
+        if not resolve_action_hashes(cookie=cookie):
+            fresh = get_storehub_cookie(owner_acc, force_refresh=True)
+            if fresh:
+                cookie = fresh
+                resolve_action_hashes(cookie=cookie)
         m_res = query_stock_matrix(clean_sku, cookie, owner_acc, timeout=3.5)
 
     if m_res.get("offline"):
@@ -3377,6 +3450,8 @@ def run_refresh_cookie(account: str = "suko") -> Dict[str, Any]:
 
 def handle_live_request(payload: Dict[str, Any]) -> Dict[str, Any]:
     action = str(payload.get("action") or "scan").strip().lower()
+    if action in ("scan", "fast-stock", "expand-family", "refresh-cookie"):
+        _load_persisted_action_hashes()
     if action == "health":
         url, token = _get_turso_creds()
         return {

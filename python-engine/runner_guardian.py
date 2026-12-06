@@ -48,7 +48,7 @@ from turso_db import storage_download_json, storage_upload  # noqa: E402
 
 STOREHUB_BASE = "https://storehub.mdsretailing.id"
 LOGIN_URL = f"{STOREHUB_BASE}/login?next=%2F"
-ACTION_LOGIN_DEFAULT = "603f9b4dfafaa0e65eec411a818c1ebcaa476b889f"
+ACTION_LOGIN_DEFAULT = "606d4438288d700dfae28726934400d536a01fcbcd"
 MAX_LOG_LINES = 600
 MAX_TRACE_FILES = 12
 
@@ -468,18 +468,18 @@ def diagnose_output(exit_code: int, step_lines: List[str]) -> Optional[Dict[str,
 
 
 def _fresh_storehub_login() -> Optional[str]:
-    """Auto-login StoreHub menggunakan format multipart React 19 yang benar (`_1_*` sebelum `'0'`)."""
+    """Auto-login StoreHub untuk kedua akun (SUKO & Mu+Ku) memakai Turso Storage & chunk scan penuh."""
     import requests
 
     sess = requests.Session()
     action_hash = ACTION_LOGIN_DEFAULT
     try:
         r_page = sess.get(LOGIN_URL, timeout=8)
-        scripts = list(dict.fromkeys(re.findall(r'src="(/_next/static/chunks/[^"]+\.js)"', r_page.text)))
-        for s_path in scripts[:MAX_TRACE_FILES]:
+        scripts = list(dict.fromkeys(re.findall(r"/_next/static/chunks/[^\"'\\\s]+\.js", r_page.text)))
+        for s_path in reversed(scripts):
             try:
                 js_txt = sess.get(f"{STOREHUB_BASE}{s_path}", timeout=6).text
-                m = re.search(r'createServerReference\)?\("([a-f0-9]{40,44})"[^)]{0,160}"login"', js_txt)
+                m = re.search(r'createServerReference\)?\("([a-f0-9]{40,44})"[^)]{0,180}"login"', js_txt)
                 if m:
                     action_hash = m.group(1)
                     break
@@ -488,51 +488,61 @@ def _fresh_storehub_login() -> Optional[str]:
     except Exception:
         pass
 
-    username = os.environ.get("MDS_USERNAME") or "M223515"
-    password = os.environ.get("MDS_PASSWORD") or "Luqmen123!"
-    headers = {
-        "Accept": "text/x-component",
-        "Next-Action": action_hash,
-        "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15",
-        "Referer": LOGIN_URL,
-        "Origin": STOREHUB_BASE,
-    }
-    # KRUSIAL: `_1_*` WAJIB sebelum `'0'` untuk parser streaming Busboy React 19!
-    files = [
-        ("_1_next", (None, "/")),
-        ("_1_username", (None, username)),
-        ("_1_password", (None, password)),
-        ("_1_tz", (None, "Asia/Jakarta")),
-        ("0", (None, '[{},"$K1"]')),
+    accounts = [
+        (
+            os.environ.get("MDS_USERNAME") or "M223515",
+            os.environ.get("MDS_PASSWORD") or "Luqmen123!",
+            "secrets/mds_cookie.txt",
+            ".mds_cookie",
+        ),
+        (
+            os.environ.get("MDS_MUKU_USERNAME") or "M223708",
+            os.environ.get("MDS_MUKU_PASSWORD") or "Aurel_28",
+            "secrets/mds_cookie_muku.txt",
+            ".mds_cookie_muku",
+        ),
     ]
-    res = sess.post(LOGIN_URL, headers=headers, files=files, allow_redirects=False, timeout=12)
-    cookies_dict = res.cookies.get_dict()
-    if not cookies_dict and "set-cookie" in res.headers:
-        raw_sc = res.headers.get("set-cookie", "")
-        parts = [p.split(";")[0].strip() for p in re.split(r",(?=\s*[A-Za-z0-9_-]+=)", raw_sc) if "=" in p.split(";")[0]]
-        cookie_str = "; ".join(parts)
-    else:
-        cookie_str = "; ".join(f"{k}={v}" for k, v in cookies_dict.items())
 
-    if cookie_str and "mso_session=" in cookie_str:
+    primary_cookie: Optional[str] = None
+    for username, password, storage_path, local_file in accounts:
+        headers = {
+            "Accept": "text/x-component",
+            "Next-Action": action_hash,
+            "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15",
+            "Referer": LOGIN_URL,
+            "Origin": STOREHUB_BASE,
+        }
+        files = [
+            ("_1_next", (None, "/")),
+            ("_1_username", (None, username)),
+            ("_1_password", (None, password)),
+            ("_1_tz", (None, "Asia/Jakarta")),
+            ("0", (None, '[{},"$K1"]')),
+        ]
         try:
-            supa_url, supa_key = _supabase_credentials()
-            _storage_upload(
-                supa_url,
-                supa_key,
-                "secrets/mds_cookie.txt",
-                cookie_str.encode("utf-8"),
-                "text/plain",
-                cache_control="0",
-            )
+            res = sess.post(LOGIN_URL, headers=headers, files=files, allow_redirects=False, timeout=12)
+            cookies_dict = res.cookies.get_dict()
+            if not cookies_dict and "set-cookie" in res.headers:
+                raw_sc = res.headers.get("set-cookie", "")
+                parts = [p.split(";")[0].strip() for p in re.split(r",(?=\s*[A-Za-z0-9_-]+=)", raw_sc) if "=" in p.split(";")[0]]
+                cookie_str = "; ".join(parts)
+            else:
+                cookie_str = "; ".join(f"{k}={v}" for k, v in cookies_dict.items())
+
+            if cookie_str and "mso_session=" in cookie_str:
+                try:
+                    storage_upload(storage_path, cookie_str.encode("utf-8"), content_type="text/plain")
+                except Exception:
+                    pass
+                try:
+                    (ROOT_DIR / local_file).write_text(cookie_str, encoding="utf-8")
+                except Exception:
+                    pass
+                if primary_cookie is None:
+                    primary_cookie = cookie_str
         except Exception:
-            pass
-        try:
-            (ROOT_DIR / ".mds_cookie").write_text(cookie_str, encoding="utf-8")
-        except Exception:
-            pass
-        return cookie_str
-    return None
+            continue
+    return primary_cookie
 
 
 def attempt_self_heal(

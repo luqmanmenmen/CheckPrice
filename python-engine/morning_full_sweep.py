@@ -81,10 +81,10 @@ sb = db
 STOREHUB_BASE = "https://storehub.mdsretailing.id"
 LOGIN_URL = f"{STOREHUB_BASE}/login?next=%2F"
 ITEM_CHECKER_URL = f"{STOREHUB_BASE}/item-checker"
-ACTION_LOGIN = "603f9b4dfafaa0e65eec411a818c1ebcaa476b889f"
-ACTION_DETAIL = "608e569ea77f8871817d11afae932ecea7d0fcbd09"
-ACTION_STOCK = "609a33bf9f07b2014de2e2303717cb33ca4a588314"
-ACTION_PROMO = "60a67fb6833e81c90695ed315a2dc4394535951a87"
+ACTION_LOGIN = "606d4438288d700dfae28726934400d536a01fcbcd"
+ACTION_DETAIL = "6020ad25b1f03a307e4ab804046d166b2393d2aa6d"
+ACTION_STOCK = "60ae2238dc04a883d68325c4974e1529514d8ad477"
+ACTION_PROMO = "60309554b55fa264734bdb6b57a739c246d661642a"
 
 ACCOUNT_PROFILES: Dict[str, Dict[str, str]] = {
     "suko": {
@@ -334,23 +334,28 @@ def log_sync_history(sync_type: str, file_name: str, total_records: int, status:
         print(f"⚠️ Gagal mencatat SyncHistory: {e}")
 
 
-def resolve_action_detail(default_action: str = ACTION_DETAIL) -> str:
+def resolve_action_detail(default_action: str = ACTION_DETAIL, cookie: str = "") -> str:
     """Mendeteksi action ID checkItemDetail, checkItemStock, & checkItemPromotion secara dinamis dari Next.js bundle."""
-    global ACTION_PROMO, ACTION_STOCK
+    global ACTION_DETAIL, ACTION_PROMO, ACTION_STOCK
     found_detail = default_action
     try:
-        r = http_session.get(ITEM_CHECKER_URL, timeout=8)
-        scripts = re.findall(r'src="(/_next/static/[^"]+\.js)"', r.text)
-        for s in scripts:
+        req_headers = {"User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15"}
+        if cookie:
+            req_headers["Cookie"] = cookie
+        r = http_session.get(ITEM_CHECKER_URL, headers=req_headers, timeout=10)
+        scripts = list(dict.fromkeys(re.findall(r"/_next/static/chunks/[^\"'\\\s]+\.js", r.text)))
+        # Scan dari belakang karena chunk route item-checker selalu di bagian akhir Turbopack
+        for s in reversed(scripts):
             js_url = f"{STOREHUB_BASE}{s}"
             js_r = http_session.get(js_url, timeout=8)
-            match = re.search(r'createServerReference\)?\("([a-f0-9]{40,44})"[^)]{0,140}"checkItemDetail"', js_r.text)
+            match = re.search(r'createServerReference\)?\("([a-f0-9]{40,44})"[^)]{0,180}"checkItemDetail"', js_r.text)
             if match:
                 found_detail = match.group(1)
-            match_s = re.search(r'createServerReference\)?\("([a-f0-9]{40,44})"[^)]{0,140}"checkItemStock"', js_r.text)
+                ACTION_DETAIL = found_detail
+            match_s = re.search(r'createServerReference\)?\("([a-f0-9]{40,44})"[^)]{0,180}"checkItemStock"', js_r.text)
             if match_s:
                 ACTION_STOCK = match_s.group(1)
-            match_p = re.search(r'createServerReference\)?\("([a-f0-9]{40,44})"[^)]{0,140}"checkItemPromotion"', js_r.text)
+            match_p = re.search(r'createServerReference\)?\("([a-f0-9]{40,44})"[^)]{0,180}"checkItemPromotion"', js_r.text)
             if match_p:
                 ACTION_PROMO = match_p.group(1)
             if match or match_s or match_p:
@@ -363,12 +368,12 @@ def resolve_action_detail(default_action: str = ACTION_DETAIL) -> str:
 def resolve_action_login(default_action: str = ACTION_LOGIN) -> str:
     """Mendeteksi action ID login secara dinamis dari Next.js bundle /login jika berubah."""
     try:
-        r = http_session.get(LOGIN_URL, timeout=8)
-        scripts = set(re.findall(r'src="(/_next/static/[^"]+\.js)"', r.text))
-        for s in scripts:
+        r = http_session.get(LOGIN_URL, timeout=10)
+        scripts = list(dict.fromkeys(re.findall(r"/_next/static/chunks/[^\"'\\\s]+\.js", r.text)))
+        for s in reversed(scripts):
             js_url = f"{STOREHUB_BASE}{s}"
             js_r = http_session.get(js_url, timeout=8)
-            match = re.search(r'createServerReference\)?\("([a-f0-9]{40,44})"[^)]{0,140}"login"', js_r.text)
+            match = re.search(r'createServerReference\)?\("([a-f0-9]{40,44})"[^)]{0,180}"login"', js_r.text)
             if match:
                 return match.group(1)
     except Exception:
@@ -589,7 +594,7 @@ def query_storehub_multi(category: str, identifier: str, cookie: str) -> List[Di
 
     if res.status_code == 404:
         with action_lock:
-            ACTION_DETAIL = resolve_action_detail()
+            ACTION_DETAIL = resolve_action_detail(cookie=cookie)
             headers["Next-Action"] = ACTION_DETAIL
         try:
             res = http_session.post(ITEM_CHECKER_URL, headers=headers, data=payload, allow_redirects=False, timeout=12)
@@ -694,7 +699,7 @@ def query_storehub_stock_matrix(category: str, identifier: str, cookie: str) -> 
 
     if res.status_code == 404:
         with action_lock:
-            resolve_action_detail()
+            resolve_action_detail(cookie=cookie)
             headers["Next-Action"] = ACTION_STOCK
         try:
             res = http_session.post(ITEM_CHECKER_URL, headers=headers, data=payload, allow_redirects=False, timeout=8)
@@ -847,7 +852,7 @@ def query_storehub_promotion(category: str, identifier: str, cookie: str) -> Lis
 
     if res.status_code == 404:
         with action_lock:
-            resolve_action_detail()
+            resolve_action_detail(cookie=cookie)
             headers["Next-Action"] = ACTION_PROMO
         try:
             res = http_session.post(ITEM_CHECKER_URL, headers=headers, data=payload, allow_redirects=False, timeout=10)
