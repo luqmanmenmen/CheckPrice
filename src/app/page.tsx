@@ -725,7 +725,23 @@ export default function Home() {
             .catch(() => {});
         } else {
           setProduct((prev) =>
-            prev ? { ...prev, stok: variantStockMap.get(prev.sku) ?? data.stok ?? prev.stok } : null
+            prev
+              ? {
+                  ...prev,
+                  stok: variantStockMap.get(prev.sku) ?? data.stok ?? prev.stok,
+                  ...(typeof data.hargaNormal === "number" && data.hargaNormal > 0
+                    ? { hargaNormal: data.hargaNormal }
+                    : {}),
+                  ...(data.promoChecked
+                    ? {
+                        hargaPromo: data.livePromo?.hargaPromo ?? null,
+                        diskon: data.livePromo?.diskon ?? null,
+                        discountType: data.livePromo?.discountType ?? null,
+                        acara: data.livePromo?.acara ?? null,
+                      }
+                    : {}),
+                }
+              : null
           );
           // Update seluruh siblings (varian warna & ukuran dalam 1 artikel yang sama)
           if (variantStockMap.size > 0) {

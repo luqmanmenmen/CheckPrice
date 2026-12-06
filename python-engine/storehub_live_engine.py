@@ -664,6 +664,10 @@ def resolve_action_hashes(cookie: str = "", include_login: bool = False) -> bool
     status, html_text = _http_get_text(target_url, headers=hdrs, timeout=4.0)
     if status != 200 or not html_text:
         return False
+    # Jika minta /item-checker tapi sesi basi sehingga di-redirect ke halaman /login,
+    # jangan buang waktu mendownload chunk JS halaman login — langsung minta cookie segar dulu!
+    if not include_login and "item-checker" not in html_text and "/login" in html_text:
+        return False
     scripts = list(dict.fromkeys(re.findall(r"/_next/static/chunks/[^\"'\\\s]+\.js", html_text)))
     if not scripts:
         return False
@@ -754,24 +758,54 @@ def login_storehub_direct(account: str = "suko") -> str:
     return ""
 
 
+def _is_mso_cookie_usable(cookie_str: str, min_refresh_ttl_sec: int = 300) -> bool:
+    """
+    Inspeksi cepat (< 0.05ms) struktur JSON & JWT `mso_session` milik StoreHub:
+    - `accessToken` hidup 15 menit (di-refresh otomatis oleh server via `refreshToken`).
+    - `refreshToken` hidup 7 hari. Bila `refreshToken` sudah kedaluwarsa / rusak,
+      tolak di awal agar langsung login bersih tanpa membuang request sia-sia!
+    """
+    if not cookie_str or "mso_session=" not in cookie_str:
+        return False
+    try:
+        m = re.search(r"(?:^|;\s*)mso_session=([^;]+)", cookie_str)
+        if not m:
+            return False
+        decoded = urllib.parse.unquote(m.group(1).strip())
+        obj = json.loads(decoded)
+        if not isinstance(obj, dict):
+            return False
+        rt = str(obj.get("refreshToken") or "").strip()
+        parts = rt.split(".")
+        if len(parts) == 3:
+            b64 = parts[1] + "=" * (-len(parts[1]) % 4)
+            payload = json.loads(base64.urlsafe_b64decode(b64.encode("ascii")).decode("utf-8"))
+            exp = float(payload.get("exp") or 0)
+            if exp > 0 and (exp - time.time()) < min_refresh_ttl_sec:
+                return False
+        return bool(obj.get("accessToken") or rt)
+    except Exception:
+        return False
+
+
 def get_storehub_cookie(account: str = "suko", force_refresh: bool = False) -> str:
     prof = ACCOUNT_PROFILES.get(account, ACCOUNT_PROFILES["suko"])
     now = time.time()
     if not force_refresh:
         cached = _COOKIE_CACHE.get(account)
-        if cached and "mso_session=" in cached[0] and (now - cached[1]) < _COOKIE_TTL_SEC:
+        if cached and _is_mso_cookie_usable(cached[0]) and (now - cached[1]) < _COOKIE_TTL_SEC:
             return cached[0]
         # Cek Turso Storage dulu (~30ms dari sin1!) agar tidak sering login ulang
         try:
             txt = storage_read_text(prof["storage_path"], timeout=2.0)
-            if txt and "mso_session=" in txt:
+            if txt and _is_mso_cookie_usable(txt.strip()):
                 c = txt.strip()
                 _COOKIE_CACHE[account] = (c, now)
                 return c
         except Exception:
             pass
         env_c = (os.environ.get(prof["env_cookie"]) or "").strip()
-        if "mso_session=" in env_c:
+        if _is_mso_cookie_usable(env_c):
             _COOKIE_CACHE[account] = (env_c, now)
             return env_c
 
@@ -802,6 +836,12 @@ def _storehub_action_post(action_key: str, payload_list: List[Any], cookie: str,
     }
     body = json.dumps(payload_list).encode("utf-8")
     status, resp_hdrs, set_cookies, text = _http_post_raw(ITEM_CHECKER_URL, hdrs, body, timeout=timeout)
+    if status in (400, 500) and "Next-Router-State-Tree" in hdrs:
+        # Fallback masa depan jika struktur Router State Tree Next.js berubah di server toko
+        hdrs_no_tree = {k: v for k, v in hdrs.items() if k != "Next-Router-State-Tree"}
+        st2, rh2, sc2, tx2 = _http_post_raw(ITEM_CHECKER_URL, hdrs_no_tree, body, timeout=timeout)
+        if st2 == 200 or sc2:
+            status, resp_hdrs, set_cookies, text = st2, rh2, sc2, tx2
     merged_cookie, rotated = _merge_set_cookies(cookie, set_cookies)
     if rotated:
         _save_rotated_cookie(account, merged_cookie)
@@ -1836,8 +1876,8 @@ def _upsert_item_and_aliases(
             'size = COALESCE(excluded.size, "Product".size), '
             '"hargaNormal" = CASE WHEN excluded."hargaNormal" > 0 THEN excluded."hargaNormal" ELSE "Product"."hargaNormal" END, '
             + promo_update_sql +
-            '"imageUrl" = COALESCE("Product"."imageUrl", excluded."imageUrl"), '
-            'images = CASE WHEN "Product".images IS NULL OR "Product".images = \'[]\' THEN excluded.images ELSE "Product".images END, '
+            '"imageUrl" = COALESCE(NULLIF("Product"."imageUrl", \'\'), excluded."imageUrl"), '
+            'images = CASE WHEN "Product".images IS NULL OR "Product".images = \'\' OR "Product".images = \'[]\' THEN excluded.images ELSE "Product".images END, '
             'stok = excluded.stok, '
             '"updatedAt" = excluded."updatedAt"',
             (
@@ -3339,7 +3379,13 @@ def run_expand_article_family(
     }
 
 
-def run_heal_image(sku: str = "", article: str = "", barcode: str = "") -> Dict[str, Any]:
+def run_heal_image(
+    sku: str = "",
+    article: str = "",
+    barcode: str = "",
+    target_color: str = "",
+    force: bool = False,
+) -> Dict[str, Any]:
     t0 = time.time()
     clean_sku = str(sku or "").strip()
     clean_art = sanitize_article_code(article, own_sku=clean_sku)
@@ -3349,8 +3395,48 @@ def run_heal_image(sku: str = "", article: str = "", barcode: str = "") -> Dict[
     pre_main, pre_sib_rows, _ = _fetch_scoped_siblings(clean_sku, clean_art)
     if not clean_art and pre_main:
         clean_art = sanitize_article_code(pre_main.get("article"), own_sku=clean_sku)
+    if not clean_bc and pre_main:
+        clean_bc = str(pre_main.get("barcode") or "").strip()
+
+    # Bila SKU belum punya kode artikel/barcode di DB (atau user klik manual `force=True` pada SKU baru),
+    # tarik metadata resmi (`StyleCode`, `VendorBarcode`, `COLOR`) langsung dari server toko!
+    if clean_sku and (not clean_art or (force and not pre_main)):
+        bg_hint = (
+            resolve_store_group(
+                str((pre_main or {}).get("brand") or ""),
+                str((pre_main or {}).get("dept") or ""),
+                str((pre_main or {}).get("description") or ""),
+            )
+            if pre_main
+            else ""
+        )
+        acc_try = "suko" if bg_hint == "SUKO" else "muku"
+        c_try = get_storehub_cookie(acc_try, force_refresh=False)
+        if c_try:
+            d_try = query_detail("sku", clean_sku, c_try, acc_try, timeout=2.5)
+            if d_try.get("auth_failed"):
+                c_try = get_storehub_cookie(acc_try, force_refresh=True)
+                if c_try:
+                    d_try = query_detail("sku", clean_sku, c_try, acc_try, timeout=2.5)
+            if d_try.get("action_expired") and resolve_action_hashes(cookie=c_try):
+                d_try = query_detail("sku", clean_sku, c_try, acc_try, timeout=2.5)
+            if not d_try.get("items") and not bg_hint:
+                alt_try = "suko" if acc_try == "muku" else "muku"
+                c_alt = get_storehub_cookie(alt_try, force_refresh=False)
+                if c_alt:
+                    d_alt = query_detail("sku", clean_sku, c_alt, alt_try, timeout=2.5)
+                    if d_alt.get("items"):
+                        d_try = d_alt
+                        acc_try = alt_try
+            if d_try.get("items"):
+                item0 = d_try["items"][0]
+                clean_art = sanitize_article_code(item0.get("StyleCode"), own_sku=clean_sku) or clean_art
+                clean_bc = str(item0.get("VendorBarcode") or clean_bc or "").strip()
+                _upsert_item_and_aliases(item0, clean_sku, acc_try, None, [], utc_iso_now(), promo_checked=False)
+                pre_main, pre_sib_rows, _ = _fetch_scoped_siblings(clean_sku, clean_art)
+
     active_row = pre_main or (pre_sib_rows[0] if pre_sib_rows else {})
-    active_color_raw = _extract_item_color(active_row) or ""
+    active_color_raw = str(target_color or "").strip() or (_extract_item_color(active_row) or "")
     active_color_norm = _norm_color_key(active_color_raw)
 
     same_color_skus: set = set()
@@ -3397,7 +3483,7 @@ def run_heal_image(sku: str = "", article: str = "", barcode: str = "") -> Dict[
             )
         elif clean_sku:
             stmts.append(
-                ('UPDATE "CatalogArticle" SET "imageUrl" = COALESCE("imageUrl", ?), "updatedAt" = ? WHERE sku = ?', (primary_img, now_iso, clean_sku))
+                ('UPDATE "CatalogArticle" SET "imageUrl" = COALESCE(NULLIF("imageUrl", \'\'), ?), "updatedAt" = ? WHERE sku = ?', (primary_img, now_iso, clean_sku))
             )
         if stmts:
             try:
@@ -3488,6 +3574,8 @@ def handle_live_request(payload: Dict[str, Any]) -> Dict[str, Any]:
             sku=str(payload.get("sku") or ""),
             article=str(payload.get("article") or ""),
             barcode=str(payload.get("barcode") or ""),
+            target_color=str(payload.get("targetColor") or ""),
+            force=bool(payload.get("force")),
         )
     if action == "refresh-cookie":
         return run_refresh_cookie(account=str(payload.get("account") or "suko"))

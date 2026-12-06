@@ -1397,14 +1397,19 @@ def generate_daily_share_plan(
     if cookie and shortlist:
         test_sku = str(shortlist[0].get("sku") or "").strip()
         if test_sku:
-            probe = query_detail("sku", test_sku, cookie, "suko", timeout=2.0)
+            probe = query_detail("sku", test_sku, cookie, "suko", timeout=2.2)
             if probe.get("auth_failed"):
                 fresh = get_storehub_cookie("suko", force_refresh=True)
                 if fresh:
                     cookie = fresh
-                    probe = query_detail("sku", test_sku, cookie, "suko", timeout=2.0)
-            elif probe.get("action_expired") and resolve_action_hashes(cookie=cookie):
-                probe = query_detail("sku", test_sku, cookie, "suko", timeout=2.0)
+                    probe = query_detail("sku", test_sku, cookie, "suko", timeout=2.2)
+            if probe.get("action_expired"):
+                if not resolve_action_hashes(cookie=cookie):
+                    fresh2 = get_storehub_cookie("suko", force_refresh=True)
+                    if fresh2:
+                        cookie = fresh2
+                        resolve_action_hashes(cookie=cookie)
+                probe = query_detail("sku", test_sku, cookie, "suko", timeout=2.2)
             if probe.get("items") and not probe.get("offline"):
                 store_online = True
                 cookie = probe.get("cookie") or cookie
@@ -1539,7 +1544,12 @@ def sync_existing_daily_plan_live(
         if fresh:
             cookie = fresh
             probe = query_detail("sku", first_sku, cookie, "suko", timeout=2.2)
-    elif probe.get("action_expired") and resolve_action_hashes(cookie=cookie):
+    if probe.get("action_expired"):
+        if not resolve_action_hashes(cookie=cookie):
+            fresh2 = get_storehub_cookie("suko", force_refresh=True)
+            if fresh2:
+                cookie = fresh2
+                resolve_action_hashes(cookie=cookie)
         probe = query_detail("sku", first_sku, cookie, "suko", timeout=2.2)
 
     if probe.get("offline") or not probe.get("items"):
@@ -1699,7 +1709,12 @@ def _pre_send_live_gate(
         if fresh:
             cookie = fresh
             pr = query_detail("sku", sku_str, cookie, "suko", timeout=2.2)
-    elif pr.get("action_expired") and resolve_action_hashes(cookie=cookie):
+    if pr.get("action_expired"):
+        if not resolve_action_hashes(cookie=cookie):
+            fresh2 = get_storehub_cookie("suko", force_refresh=True)
+            if fresh2:
+                cookie = fresh2
+                resolve_action_hashes(cookie=cookie)
         pr = query_detail("sku", sku_str, cookie, "suko", timeout=2.2)
 
     if pr.get("offline") or not pr.get("items"):

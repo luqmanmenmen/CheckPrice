@@ -334,17 +334,56 @@ def log_sync_history(sync_type: str, file_name: str, total_records: int, status:
         print(f"⚠️ Gagal mencatat SyncHistory: {e}")
 
 
+def _load_shared_action_hashes() -> None:
+    """Sinkronisasi hash terbaru dari Turso Storage (`secrets/storehub_action_hashes.json`) bila ada."""
+    global ACTION_LOGIN, ACTION_DETAIL, ACTION_STOCK, ACTION_PROMO
+    try:
+        raw = storage_download("secrets/storehub_action_hashes.json")
+        if not raw:
+            return
+        parsed = json.loads(raw.decode("utf-8", errors="ignore"))
+        if not isinstance(parsed, dict):
+            return
+        if re.fullmatch(r"[a-f0-9]{40,44}", str(parsed.get("login") or "")):
+            ACTION_LOGIN = str(parsed["login"])
+        if re.fullmatch(r"[a-f0-9]{40,44}", str(parsed.get("detail") or "")):
+            ACTION_DETAIL = str(parsed["detail"])
+        if re.fullmatch(r"[a-f0-9]{40,44}", str(parsed.get("stock") or "")):
+            ACTION_STOCK = str(parsed["stock"])
+        if re.fullmatch(r"[a-f0-9]{40,44}", str(parsed.get("promo") or "")):
+            ACTION_PROMO = str(parsed["promo"])
+    except Exception:
+        pass
+
+
+def _save_shared_action_hashes() -> None:
+    try:
+        payload = json.dumps({
+            "login": ACTION_LOGIN,
+            "detail": ACTION_DETAIL,
+            "stock": ACTION_STOCK,
+            "promo": ACTION_PROMO,
+        }).encode("utf-8")
+        storage_upload("secrets/storehub_action_hashes.json", payload, content_type="application/json")
+    except Exception:
+        pass
+
+
 def resolve_action_detail(default_action: str = ACTION_DETAIL, cookie: str = "") -> str:
     """Mendeteksi action ID checkItemDetail, checkItemStock, & checkItemPromotion secara dinamis dari Next.js bundle."""
     global ACTION_DETAIL, ACTION_PROMO, ACTION_STOCK
     found_detail = default_action
+    got_d = False
+    got_s = False
+    got_p = False
     try:
         req_headers = {"User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15"}
         if cookie:
             req_headers["Cookie"] = cookie
         r = http_session.get(ITEM_CHECKER_URL, headers=req_headers, timeout=10)
         scripts = list(dict.fromkeys(re.findall(r"/_next/static/chunks/[^\"'\\\s]+\.js", r.text)))
-        # Scan dari belakang karena chunk route item-checker selalu di bagian akhir Turbopack
+        # Scan dari belakang karena chunk route item-checker selalu di bagian akhir Turbopack.
+        # JANGAN break sebelum ketiga action ditemukan (antisipasi bila terpecah lintas chunk)!
         for s in reversed(scripts):
             js_url = f"{STOREHUB_BASE}{s}"
             js_r = http_session.get(js_url, timeout=8)
@@ -352,14 +391,19 @@ def resolve_action_detail(default_action: str = ACTION_DETAIL, cookie: str = "")
             if match:
                 found_detail = match.group(1)
                 ACTION_DETAIL = found_detail
+                got_d = True
             match_s = re.search(r'createServerReference\)?\("([a-f0-9]{40,44})"[^)]{0,180}"checkItemStock"', js_r.text)
             if match_s:
                 ACTION_STOCK = match_s.group(1)
+                got_s = True
             match_p = re.search(r'createServerReference\)?\("([a-f0-9]{40,44})"[^)]{0,180}"checkItemPromotion"', js_r.text)
             if match_p:
                 ACTION_PROMO = match_p.group(1)
-            if match or match_s or match_p:
+                got_p = True
+            if got_d and got_s and got_p:
                 break
+        if got_d or got_s or got_p:
+            _save_shared_action_hashes()
     except Exception as e:
         print(f"⚠️ Gagal resolve action hash: {e}")
     return found_detail
@@ -1094,17 +1138,27 @@ def sweep_muku_promotions_for_catalog(
 
 def probe_store_online(cookie: str) -> Tuple[bool, str]:
     """
-    Melakukan probe ringan untuk mendeteksi apakah SQL Server Toko 719 menyala.
-    Mengembalikan (is_online, active_cookie).
+    Melakukan probe anti-gagal untuk mendeteksi apakah SQL Server Toko menyala.
+    Otomatis menyembuhkan Double-Expiry (cookie kedaluwarsa + Next-Action hash berubah bersamaan)
+    sehingga tidak pernah salah mendeteksi 'TOKO TUTUP' di siang hari!
     """
-    res = query_storehub("sku", "61356398", cookie)
-    if res and res.get("_unauthorized"):
-        fresh_cookie = auto_login_storehub()
-        if fresh_cookie:
-            cookie = fresh_cookie
-            res = query_storehub("sku", "61356398", cookie)
+    _load_shared_action_hashes()
+    canary_sku = "75131792" if ACTIVE_ACCOUNT == "muku" else "51540322"
+    res = query_storehub("sku", canary_sku, cookie)
     if res and not res.get("_offline") and not res.get("_unauthorized"):
         return True, cookie
+    if res and res.get("_offline"):
+        return False, cookie
+
+    # Jika None (mis. 404 action hash berubah saat cookie basi) atau _unauthorized:
+    # Paksa login ulang bersih + resolve semua 3 action hash menggunakan cookie baru!
+    fresh_cookie = auto_login_storehub()
+    if fresh_cookie:
+        cookie = fresh_cookie
+        resolve_action_detail(cookie=cookie)
+        res = query_storehub("sku", canary_sku, cookie)
+        if res and not res.get("_offline") and not res.get("_unauthorized"):
+            return True, cookie
     return False, cookie
 
 

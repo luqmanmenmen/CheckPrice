@@ -49,7 +49,7 @@ export async function POST(req: NextRequest) {
           article: typeof body.article === 'string' ? body.article : null,
           brandGroup,
         },
-        { requestUrl: req.url, timeoutMs: 8500 }
+        { requestUrl: req.url, timeoutMs: 14000 }
       );
       return NextResponse.json(result);
     }
@@ -59,10 +59,10 @@ export async function POST(req: NextRequest) {
         action: 'scan',
         sku: String(sku),
         withImages: body.withImages !== false,
-        maxSeconds: 5.5,
+        maxSeconds: 7.5,
         preferredAccount: brandGroup === 'MUKU' ? 'muku' : brandGroup === 'SUKO' ? 'suko' : undefined,
       },
-      { requestUrl: req.url, timeoutMs: 9000 }
+      { requestUrl: req.url, timeoutMs: 14000 }
     );
     return NextResponse.json(result);
   } catch (err: any) {
@@ -88,9 +88,9 @@ export async function GET(req: NextRequest) {
       action: 'scan',
       sku: String(sku),
       withImages,
-      maxSeconds: 6.5,
+      maxSeconds: 7.5,
     },
-    { requestUrl: req.url, timeoutMs: 9500 }
+    { requestUrl: req.url, timeoutMs: 14000 }
   );
   return NextResponse.json(result);
 }
