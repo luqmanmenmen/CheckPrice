@@ -646,7 +646,12 @@ def _save_persisted_action_hashes() -> None:
     global _HASH_CACHE_TS
     _HASH_CACHE_TS = time.time()
     try:
-        payload = json.dumps(ACTION_HASHES).encode("utf-8")
+        clean_map = {
+            k: v
+            for k, v in ACTION_HASHES.items()
+            if re.fullmatch(r"[a-f0-9]{40,44}", str(v or "")) and set(str(v)) != {"0"}
+        }
+        payload = json.dumps(clean_map).encode("utf-8")
         storage_write_bytes(_ACTION_HASH_STORAGE_PATH, payload, "application/json", timeout=2.5)
     except Exception:
         pass
