@@ -4046,6 +4046,18 @@ export default function Home() {
                       resultFilter: "ALL",
                     });
                   }}
+                  onQuickPriceRangeApply={(minPrice, maxPrice) => {
+                    handleApplyShopeeFilters({
+                      brandGroup: selectedBrandGroup,
+                      subBrand: selectedSubBrand,
+                      category: selectedCategory,
+                      gender: selectedGender,
+                      minPrice,
+                      maxPrice,
+                      priceSort: selectedPriceSort,
+                      resultFilter,
+                    });
+                  }}
                   onRemoveFilter={handleRemoveSingleFilter}
                   onResetAll={handleResetTaxonomyFilters}
                   onSelectCategoryQuick={handleCategoryFilterChange}

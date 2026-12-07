@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   SlidersHorizontal,
@@ -53,6 +53,18 @@ export const SHOPEE_PRICE_PRESETS = [
   { id: "OVER_300K", label: "> Rp 300rb", min: 300001, max: 0 },
 ] as const;
 
+export function parseNominalRp(raw: string): number {
+  const clean = String(raw || "").trim();
+  if (!clean) return 0;
+  const digits = clean.replace(/[^0-9]/g, "");
+  return digits ? Math.max(0, parseInt(digits, 10) || 0) : 0;
+}
+
+export function formatNominalInput(raw: string | number): string {
+  const num = typeof raw === "number" ? Math.max(0, Math.round(raw)) : parseNominalRp(raw);
+  return num > 0 ? num.toLocaleString("id-ID") : "";
+}
+
 export function formatPriceRangeBadge(
   minPrice: number,
   maxPrice: number,
@@ -100,6 +112,7 @@ interface ShopeeSortFilterBarProps {
   onQuickSortChange: (nextSort: PriceSortValue) => void;
   onQuickPromoToggle: () => void;
   onQuickRelatedClick: () => void;
+  onQuickPriceRangeApply: (minPrice: number, maxPrice: number) => void;
   onRemoveFilter: (key: "brandGroup" | "subBrand" | "category" | "gender" | "price" | "sort" | "resultFilter") => void;
   onResetAll: () => void;
   onSelectCategoryQuick: (cat: CategoryKey) => void;
@@ -109,7 +122,7 @@ interface ShopeeSortFilterBarProps {
 
 /**
  * Bar Sort & Filter Ringkas bergaya Shopee:
- * 1 baris utama [ Terkait | Promo | Harga ↕ | Filter (N) ] + strip kategori cepat + chip filter aktif.
+ * 1 baris utama [ Terkait | Promo | Harga ↕ | Filter (N) ] + input nominal harga langsung + strip kategori + chip aktif.
  */
 export function ShopeeSortFilterBar({
   filters,
@@ -117,12 +130,41 @@ export function ShopeeSortFilterBar({
   onQuickSortChange,
   onQuickPromoToggle,
   onQuickRelatedClick,
+  onQuickPriceRangeApply,
   onRemoveFilter,
   onResetAll,
   onSelectCategoryQuick,
   taxonomyCategoryCounts,
   renderCategoryIcon,
 }: ShopeeSortFilterBarProps) {
+  const [inlineMinText, setInlineMinText] = useState(() => formatNominalInput(filters.minPrice));
+  const [inlineMaxText, setInlineMaxText] = useState(() => formatNominalInput(filters.maxPrice));
+
+  useEffect(() => {
+    setInlineMinText(formatNominalInput(filters.minPrice));
+  }, [filters.minPrice]);
+
+  useEffect(() => {
+    setInlineMaxText(formatNominalInput(filters.maxPrice));
+  }, [filters.maxPrice]);
+
+  const applyInlineNominalValues = (rawMin: number, rawMax: number) => {
+    let minVal = Math.max(0, rawMin);
+    let maxVal = Math.max(0, rawMax);
+    if (maxVal > 0 && minVal > maxVal) {
+      const tmp = minVal;
+      minVal = maxVal;
+      maxVal = tmp;
+    }
+    setInlineMinText(formatNominalInput(minVal));
+    setInlineMaxText(formatNominalInput(maxVal));
+    onQuickPriceRangeApply(minVal, maxVal);
+  };
+
+  const handleSubmitInlinePrice = (e: React.FormEvent) => {
+    e.preventDefault();
+    applyInlineNominalValues(parseNominalRp(inlineMinText), parseNominalRp(inlineMaxText));
+  };
   const activeCount = countActiveCatalogFilters(filters);
   const isRelatedActive = filters.priceSort === "DEFAULT" && filters.resultFilter !== "PROMO";
   const isPromoActive = filters.resultFilter === "PROMO";
@@ -277,6 +319,69 @@ export function ShopeeSortFilterBar({
         </button>
       </div>
 
+      {/* Bar Input Nominal Harga Langsung (Ketik Rp Min - Rp Max instan tanpa harus buka drawer) */}
+      <form
+        onSubmit={handleSubmitInlinePrice}
+        className="flex items-center gap-1.5 rounded-xl border border-slate-200/90 bg-slate-50/90 px-2 py-1.5"
+      >
+        <span className="text-[10px] font-black text-slate-500 uppercase tracking-tight shrink-0 hidden sm:inline">
+          Harga
+        </span>
+        <div className="relative flex-1 min-w-0">
+          <span className="absolute left-2 top-1/2 -translate-y-1/2 text-[10px] font-bold text-slate-400 pointer-events-none">
+            Rp
+          </span>
+          <input
+            type="text"
+            inputMode="numeric"
+            placeholder="Min (mis. 50.000)"
+            value={inlineMinText}
+            onChange={(e) => setInlineMinText(formatNominalInput(e.target.value))}
+            className="w-full pl-6 pr-5 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-bold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-orange-400/40 focus:border-orange-500"
+          />
+          {inlineMinText && (
+            <button
+              type="button"
+              onClick={() => applyInlineNominalValues(0, parseNominalRp(inlineMaxText))}
+              aria-label="Hapus harga minimum"
+              className="absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          )}
+        </div>
+        <span className="text-slate-400 font-black text-xs shrink-0">—</span>
+        <div className="relative flex-1 min-w-0">
+          <span className="absolute left-2 top-1/2 -translate-y-1/2 text-[10px] font-bold text-slate-400 pointer-events-none">
+            Rp
+          </span>
+          <input
+            type="text"
+            inputMode="numeric"
+            placeholder="Max (mis. 200.000)"
+            value={inlineMaxText}
+            onChange={(e) => setInlineMaxText(formatNominalInput(e.target.value))}
+            className="w-full pl-6 pr-5 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-bold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-orange-400/40 focus:border-orange-500"
+          />
+          {inlineMaxText && (
+            <button
+              type="button"
+              onClick={() => applyInlineNominalValues(parseNominalRp(inlineMinText), 0)}
+              aria-label="Hapus harga maksimum"
+              className="absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          )}
+        </div>
+        <button
+          type="submit"
+          className="px-2.5 py-1 rounded-lg bg-orange-600 hover:bg-orange-700 text-white text-[11px] font-black shrink-0 transition-colors cursor-pointer shadow-2xs"
+        >
+          Terapkan
+        </button>
+      </form>
+
       {/* Strip Kategori Cepat 1 Baris (Ringkas & Instan 1-Ketuk) */}
       <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
         {CATEGORY_OPTIONS.map((cat) => {
@@ -376,30 +481,38 @@ export function ShopeeFilterDrawer({
   const [brandQuery, setBrandQuery] = useState("");
   const [showAllCats, setShowAllCats] = useState(false);
   const [showAllBrands, setShowAllBrands] = useState(false);
+  const wasOpenRef = useRef(false);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     setMounted(true);
   }, []);
 
+  // Hanya sinkronkan draft saat drawer BARU dibuka (false -> true) agar ketikan nominal harga tidak hilang saat parent re-render
   useEffect(() => {
-    if (isOpen) {
+    if (isOpen && !wasOpenRef.current) {
       setDraft(currentFilters);
-      setMinText(currentFilters.minPrice > 0 ? String(currentFilters.minPrice) : "");
-      setMaxText(currentFilters.maxPrice > 0 ? String(currentFilters.maxPrice) : "");
+      setMinText(formatNominalInput(currentFilters.minPrice));
+      setMaxText(formatNominalInput(currentFilters.maxPrice));
       setBrandQuery("");
       setShowAllBrands(false);
-      document.body.style.overflow = "hidden";
-      const onKey = (e: KeyboardEvent) => {
-        if (e.key === "Escape") onClose();
-      };
-      window.addEventListener("keydown", onKey);
-      return () => {
-        document.body.style.overflow = "";
-        window.removeEventListener("keydown", onKey);
-      };
     }
-    return undefined;
-  }, [isOpen, currentFilters, onClose]);
+    wasOpenRef.current = isOpen;
+  }, [isOpen, currentFilters]);
+
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    document.body.style.overflow = "hidden";
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onCloseRef.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.body.style.overflow = "";
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [isOpen]);
 
   const allSubBrands = useMemo<SubBrandCount[]>(() => {
     if (subBrandCounts && subBrandCounts.length > 0) return subBrandCounts;
@@ -416,8 +529,8 @@ export function ShopeeFilterDrawer({
   const visibleCategories = showAllCats ? CATEGORY_OPTIONS : CATEGORY_OPTIONS.slice(0, 7);
 
   const syncPriceFromInputs = (nextMinStr: string, nextMaxStr: string) => {
-    const pMin = Math.max(0, parseInt(nextMinStr.replace(/[^0-9]/g, ""), 10) || 0);
-    const pMax = Math.max(0, parseInt(nextMaxStr.replace(/[^0-9]/g, ""), 10) || 0);
+    const pMin = parseNominalRp(nextMinStr);
+    const pMax = parseNominalRp(nextMaxStr);
     setDraft((prev) => ({ ...prev, minPrice: pMin, maxPrice: pMax }));
   };
 
@@ -439,8 +552,8 @@ export function ShopeeFilterDrawer({
   };
 
   const handleApplyDraft = () => {
-    let finalMin = Math.max(0, parseInt(minText.replace(/[^0-9]/g, ""), 10) || 0);
-    let finalMax = Math.max(0, parseInt(maxText.replace(/[^0-9]/g, ""), 10) || 0);
+    let finalMin = parseNominalRp(minText);
+    let finalMax = parseNominalRp(maxText);
     if (finalMax > 0 && finalMin > finalMax) {
       const tmp = finalMin;
       finalMin = finalMax;
@@ -724,40 +837,80 @@ export function ShopeeFilterDrawer({
               <span className="text-[10px] font-semibold text-emerald-700">Termasuk Harga Promo</span>
             </div>
 
-            {/* Kotak Input MIN — MAX bergaya Shopee */}
+            {/* Kotak Input Nominal MIN — MAX bergaya Shopee (Format Ribuan Otomatis) */}
             <div className="rounded-xl bg-slate-100/80 p-2.5 flex items-center gap-2">
-              <div className="relative flex-1">
-                <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[10px] font-bold text-slate-400">
+              <div className="relative flex-1 min-w-0">
+                <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[10px] font-bold text-slate-400 pointer-events-none">
                   Rp
                 </span>
                 <input
-                  type="number"
+                  type="text"
                   inputMode="numeric"
                   placeholder="MIN"
                   value={minText}
                   onChange={(e) => {
-                    setMinText(e.target.value);
-                    syncPriceFromInputs(e.target.value, maxText);
+                    const formatted = formatNominalInput(e.target.value);
+                    setMinText(formatted);
+                    syncPriceFromInputs(formatted, maxText);
                   }}
-                  className="w-full pl-7 pr-2 py-2 rounded-lg border border-slate-200 bg-white text-xs font-bold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-orange-400/40 focus:border-orange-500"
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      handleApplyDraft();
+                    }
+                  }}
+                  className="w-full pl-7 pr-6 py-2 rounded-lg border border-slate-200 bg-white text-xs font-bold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-orange-400/40 focus:border-orange-500"
                 />
+                {minText && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMinText("");
+                      syncPriceFromInputs("", maxText);
+                    }}
+                    aria-label="Hapus nominal minimum"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
-              <span className="text-slate-400 font-black text-sm">—</span>
-              <div className="relative flex-1">
-                <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[10px] font-bold text-slate-400">
+              <span className="text-slate-400 font-black text-sm shrink-0">—</span>
+              <div className="relative flex-1 min-w-0">
+                <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[10px] font-bold text-slate-400 pointer-events-none">
                   Rp
                 </span>
                 <input
-                  type="number"
+                  type="text"
                   inputMode="numeric"
                   placeholder="MAX"
                   value={maxText}
                   onChange={(e) => {
-                    setMaxText(e.target.value);
-                    syncPriceFromInputs(minText, e.target.value);
+                    const formatted = formatNominalInput(e.target.value);
+                    setMaxText(formatted);
+                    syncPriceFromInputs(minText, formatted);
                   }}
-                  className="w-full pl-7 pr-2 py-2 rounded-lg border border-slate-200 bg-white text-xs font-bold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-orange-400/40 focus:border-orange-500"
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      handleApplyDraft();
+                    }
+                  }}
+                  className="w-full pl-7 pr-6 py-2 rounded-lg border border-slate-200 bg-white text-xs font-bold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-orange-400/40 focus:border-orange-500"
                 />
+                {maxText && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMaxText("");
+                      syncPriceFromInputs(minText, "");
+                    }}
+                    aria-label="Hapus nominal maksimum"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
             </div>
 
@@ -775,8 +928,8 @@ export function ShopeeFilterDrawer({
                         setMaxText("");
                         setDraft((prev) => ({ ...prev, minPrice: 0, maxPrice: 0 }));
                       } else {
-                        setMinText(preset.min > 0 ? String(preset.min) : "");
-                        setMaxText(preset.max > 0 ? String(preset.max) : "");
+                        setMinText(formatNominalInput(preset.min));
+                        setMaxText(formatNominalInput(preset.max));
                         setDraft((prev) => ({ ...prev, minPrice: preset.min, maxPrice: preset.max }));
                       }
                     }}
