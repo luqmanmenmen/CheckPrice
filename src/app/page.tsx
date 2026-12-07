@@ -16,6 +16,11 @@ import { sanitizeRetailImageUrl } from "@/lib/imageController";
 import ShiftLoader, { SyncProgressModal } from "@/components/ShiftLoader";
 import type { SyncProgressDetails, CachedProduct, CachedArticleModel } from "@/lib/offlineDb";
 import ImageLightboxModal from "@/components/ImageLightboxModal";
+import {
+  ShopeeSortFilterBar,
+  ShopeeFilterDrawer,
+  type CatalogFilterPayload,
+} from "@/components/ShopeeFilterDrawer";
 import { isValidRetailArticle, isIgnoredCatalogProduct } from "@/lib/smartSearchEngine";
 import { createPortal } from "react-dom";
 import {
@@ -428,9 +433,7 @@ export default function Home() {
   const [selectedMinPrice, setSelectedMinPrice] = useState<number>(0);
   const [selectedMaxPrice, setSelectedMaxPrice] = useState<number>(0);
   const [selectedPriceSort, setSelectedPriceSort] = useState<"DEFAULT" | "ASC" | "DESC">("DEFAULT");
-  const [showCustomPriceBox, setShowCustomPriceBox] = useState<boolean>(false);
-  const [customMinInput, setCustomMinInput] = useState<string>("");
-  const [customMaxInput, setCustomMaxInput] = useState<string>("");
+  const [isFilterDrawerOpen, setIsFilterDrawerOpen] = useState<boolean>(false);
   const [groupByCategory, setGroupByCategory] = useState<boolean>(true);
   const [taxonomyBrandCounts, setTaxonomyBrandCounts] = useState<Record<string, number> | null>(null);
   const [taxonomyCategoryCounts, setTaxonomyCategoryCounts] = useState<Record<string, number> | null>(null);
@@ -2142,17 +2145,35 @@ export default function Home() {
     );
   };
 
-  const handlePricePresetChange = (minP: number, maxP: number) => {
-    const isSame = selectedMinPrice === minP && selectedMaxPrice === maxP;
-    const nextMin = isSame ? 0 : minP;
-    const nextMax = isSame ? 0 : maxP;
-    setSelectedMinPrice(nextMin);
-    setSelectedMaxPrice(nextMax);
-    setCustomMinInput(nextMin > 0 ? String(nextMin) : "");
-    setCustomMaxInput(nextMax > 0 ? String(nextMax) : "");
-    setShowCustomPriceBox(false);
-    const nextHasPrice = nextMin > 0 || nextMax > 0 || selectedPriceSort !== "DEFAULT";
-    if (!manualInput.trim() && selectedBrandGroup === "ALL" && !selectedSubBrand && selectedCategory === "ALL" && selectedGender === "ALL" && !nextHasPrice) {
+  const handleApplyShopeeFilters = (next: CatalogFilterPayload) => {
+    const normalizedSub =
+      next.brandGroup === "SUKO" || next.brandGroup === "ZES" ? "" : next.subBrand;
+    const nextGroup =
+      next.brandGroup === "MUKU" && !normalizedSub ? true : groupByCategory;
+    setSelectedBrandGroup(next.brandGroup);
+    setSelectedSubBrand(normalizedSub);
+    setSelectedCategory(next.category);
+    setSelectedGender(next.gender);
+    setSelectedMinPrice(next.minPrice);
+    setSelectedMaxPrice(next.maxPrice);
+    setSelectedPriceSort(next.priceSort);
+    setResultFilter(next.resultFilter);
+    if (nextGroup !== groupByCategory) setGroupByCategory(nextGroup);
+    if (next.brandGroup !== "MUKU" || normalizedSub) setBrandShowcaseSections(null);
+    if (next.brandGroup === "MUKU" && !normalizedSub) setCategoryShowcaseSections(null);
+
+    const anyActive =
+      Boolean(manualInput.trim()) ||
+      next.brandGroup !== "ALL" ||
+      Boolean(normalizedSub) ||
+      next.category !== "ALL" ||
+      next.gender !== "ALL" ||
+      next.minPrice > 0 ||
+      next.maxPrice > 0 ||
+      next.priceSort !== "DEFAULT" ||
+      next.resultFilter !== "ALL";
+
+    if (!anyActive) {
       clearListToIdle();
       return;
     }
@@ -2160,69 +2181,46 @@ export default function Home() {
       manualInput,
       1,
       true,
-      selectedBrandGroup,
-      selectedCategory,
-      selectedSubBrand,
-      groupByCategory,
-      resultFilter,
-      selectedGender,
-      nextMin,
-      nextMax,
-      selectedPriceSort
+      next.brandGroup,
+      next.category,
+      normalizedSub,
+      nextGroup,
+      next.resultFilter,
+      next.gender,
+      next.minPrice,
+      next.maxPrice,
+      next.priceSort
     );
   };
 
-  const handleCustomPriceApply = () => {
-    const parsedMin = Math.max(0, parseInt(customMinInput.replace(/[^0-9]/g, ""), 10) || 0);
-    const parsedMax = Math.max(0, parseInt(customMaxInput.replace(/[^0-9]/g, ""), 10) || 0);
-    const finalMin = parsedMax > 0 && parsedMin > parsedMax ? parsedMax : parsedMin;
-    const finalMax = parsedMax > 0 && parsedMin > parsedMax ? parsedMin : parsedMax;
-    setSelectedMinPrice(finalMin);
-    setSelectedMaxPrice(finalMax);
-    setShowCustomPriceBox(false);
-    const nextHasPrice = finalMin > 0 || finalMax > 0 || selectedPriceSort !== "DEFAULT";
-    if (!manualInput.trim() && selectedBrandGroup === "ALL" && !selectedSubBrand && selectedCategory === "ALL" && selectedGender === "ALL" && !nextHasPrice) {
-      clearListToIdle();
-      return;
-    }
-    searchProduct(
-      manualInput,
-      1,
-      true,
-      selectedBrandGroup,
-      selectedCategory,
-      selectedSubBrand,
-      groupByCategory,
-      resultFilter,
-      selectedGender,
-      finalMin,
-      finalMax,
-      selectedPriceSort
-    );
+  const handleRemoveSingleFilter = (
+    key: "brandGroup" | "subBrand" | "category" | "gender" | "price" | "sort" | "resultFilter"
+  ) => {
+    const next: CatalogFilterPayload = {
+      brandGroup: key === "brandGroup" ? "ALL" : selectedBrandGroup,
+      subBrand: key === "subBrand" || key === "brandGroup" ? "" : selectedSubBrand,
+      category: key === "category" ? "ALL" : selectedCategory,
+      gender: key === "gender" ? "ALL" : selectedGender,
+      minPrice: key === "price" ? 0 : selectedMinPrice,
+      maxPrice: key === "price" ? 0 : selectedMaxPrice,
+      priceSort: key === "sort" ? "DEFAULT" : selectedPriceSort,
+      resultFilter: key === "resultFilter" ? "ALL" : resultFilter,
+    };
+    handleApplyShopeeFilters(next);
   };
 
   const handlePriceSortChange = (nextSort: "DEFAULT" | "ASC" | "DESC") => {
     const resolvedSort: "DEFAULT" | "ASC" | "DESC" = selectedPriceSort === nextSort ? "DEFAULT" : nextSort;
-    setSelectedPriceSort(resolvedSort);
-    const nextHasPrice = selectedMinPrice > 0 || selectedMaxPrice > 0 || resolvedSort !== "DEFAULT";
-    if (!manualInput.trim() && selectedBrandGroup === "ALL" && !selectedSubBrand && selectedCategory === "ALL" && selectedGender === "ALL" && !nextHasPrice) {
-      clearListToIdle();
-      return;
-    }
-    searchProduct(
-      manualInput,
-      1,
-      true,
-      selectedBrandGroup,
-      selectedCategory,
-      selectedSubBrand,
-      groupByCategory,
+    handleApplyShopeeFilters({
+      brandGroup: selectedBrandGroup,
+      subBrand: selectedSubBrand,
+      category: selectedCategory,
+      gender: selectedGender,
+      minPrice: selectedMinPrice,
+      maxPrice: selectedMaxPrice,
+      priceSort: resolvedSort,
       resultFilter,
-      selectedGender,
-      selectedMinPrice,
-      selectedMaxPrice,
-      resolvedSort
-    );
+    });
   };
 
   const handleResetTaxonomyFilters = () => {
@@ -2233,9 +2231,7 @@ export default function Home() {
     setSelectedMinPrice(0);
     setSelectedMaxPrice(0);
     setSelectedPriceSort("DEFAULT");
-    setCustomMinInput("");
-    setCustomMaxInput("");
-    setShowCustomPriceBox(false);
+    setResultFilter("ALL");
     setBrandShowcaseSections(null);
     setCategoryShowcaseSections(null);
     if (!manualInput.trim()) {
@@ -3968,314 +3964,121 @@ export default function Home() {
                   })}
                 </div>
 
-                {/* Bar 1: Filter Merk — Monostore (1 Merk: SUKO / ZES) vs Multibrand (Dropdown Semua Merk + Quick Chips) */}
-                {(selectedBrandGroup === "SUKO" || selectedBrandGroup === "ZES") ? (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/80 px-2.5 py-2">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="text-[10px] font-black text-slate-400 uppercase tracking-wider shrink-0">
-                        Merk:
-                      </span>
-                      <span
-                        className={`inline-flex items-center gap-1.5 text-[11px] font-black px-2.5 py-1 rounded-full border ${
-                          selectedBrandGroup === "SUKO"
-                            ? "bg-[#0E3A5D] text-white border-[#092740]"
-                            : "bg-purple-700 text-white border-purple-800"
-                        }`}
-                      >
-                        <span>{selectedBrandGroup}</span>
-                        <span className="text-[9px] font-bold opacity-85 bg-white/15 px-1.5 py-0.2 rounded-full">
-                          Monostore • 1 Merk
-                        </span>
-                      </span>
-                    </div>
-                    {selectedBrandGroup === "SUKO" && (
-                      <div className="flex items-center gap-1 overflow-x-auto max-w-full">
-                        <span className="text-[9px] font-extrabold text-[#0E3A5D]/70 uppercase tracking-wider shrink-0 mr-0.5">
-                          Kain:
-                        </span>
-                        {[
-                          { label: "SUKO GO", query: "SUKO GO" },
-                          { label: "SOFT TOUCH", query: "SOFT TOUCH" },
-                          { label: "SUPIMA", query: "SUPIMA" },
-                          { label: "CLIMAFLEX", query: "CLIMAFLEX" },
-                          { label: "QUICKDRY", query: "QUICKDRY" },
-                          { label: "COOL TOUCH", query: "COOL TOUCH" },
-                          { label: "FLEX", query: "FLEX" },
-                        ].map((tech) => {
-                          const isTechActive = manualInput.trim().toUpperCase() === tech.query.toUpperCase();
-                          return (
-                            <button
-                              key={tech.label}
-                              type="button"
-                              onClick={() => {
-                                if (isTechActive) {
-                                  setSearchInputValue("");
-                                  searchProduct("", 1, false, "SUKO", selectedCategory, "", groupByCategory, resultFilter, selectedGender, selectedMinPrice, selectedMaxPrice, selectedPriceSort);
-                                } else {
-                                  setSearchInputValue(tech.query);
-                                  searchProduct(tech.query, 1, false, "SUKO", "ALL", "", false, resultFilter, selectedGender, selectedMinPrice, selectedMaxPrice, selectedPriceSort);
-                                }
-                              }}
-                              className={`text-[10px] font-bold px-2 py-0.5 rounded-full border transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                                isTechActive
-                                  ? "bg-[#0E3A5D] text-white border-[#092740] shadow-2xs"
-                                  : "bg-white text-[#0E3A5D] border-[#0E3A5D]/25 hover:bg-[#0E3A5D]/10"
-                              }`}
-                            >
-                              {tech.label}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  <div className="flex items-center gap-1.5 overflow-x-auto rounded-xl border border-[#A54F2C]/20 bg-[#A54F2C]/5 px-2.5 py-2">
-                    <span className="text-[10px] font-black text-[#A54F2C] uppercase tracking-wider shrink-0 mr-0.5">
-                      Merk:
+                {/* Shortcut Teknologi Kain Ringkas Khusus Monostore SUKO */}
+                {selectedBrandGroup === "SUKO" && (
+                  <div className="flex items-center gap-1.5 overflow-x-auto rounded-xl border border-[#0E3A5D]/15 bg-[#0E3A5D]/5 px-2.5 py-1.5">
+                    <span className="text-[10px] font-black text-[#0E3A5D] uppercase tracking-wider shrink-0">
+                      Kain SUKO:
                     </span>
-                    {/* Dropdown Lengkap Seluruh Merk (488+ Brand) */}
-                    <select
-                      aria-label="Pilih Merk Produk"
-                      value={selectedSubBrand || ""}
-                      onChange={(e) => handleSubBrandFilterChange(e.target.value)}
-                      className="text-[11px] font-bold px-2.5 py-1 rounded-lg border border-[#A54F2C]/35 bg-white text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#A54F2C]/30 shrink-0 max-w-[165px] cursor-pointer"
-                    >
-                      <option value="">
-                        {selectedBrandGroup === "MUKU"
-                          ? `Semua Merk Mu+Ku (${(taxonomySubBrandCounts?.length || MUKU_SUB_BRANDS.length).toLocaleString("id-ID")})`
-                          : "Pilih Semua Merk..."}
-                      </option>
-                      {selectedBrandGroup === "ALL" && (
-                        <>
-                          <option value="SUKO">SUKO (Monostore)</option>
-                          <option value="ZES">ZES (Monostore)</option>
-                        </>
-                      )}
-                      {(taxonomySubBrandCounts && taxonomySubBrandCounts.length > 0
-                        ? taxonomySubBrandCounts
-                        : MUKU_SUB_BRANDS.map((name) => ({ name, count: 0, photoCount: 0 }))
-                      ).map((sbItem) => (
-                        <option key={sbItem.name} value={sbItem.name}>
-                          {sbItem.name}{sbItem.count > 0 ? ` (${sbItem.count.toLocaleString("id-ID")})` : ""}
-                        </option>
-                      ))}
-                    </select>
-                    <button
-                      type="button"
-                      onClick={() => handleSubBrandFilterChange("")}
-                      className={`text-[10px] font-bold px-2.5 py-1 rounded-full border transition-all whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1 ${
-                        !selectedSubBrand
-                          ? "bg-[#A54F2C] text-white border-[#8E3F20]"
-                          : "bg-white text-[#A54F2C] border-[#A54F2C]/25 hover:bg-[#A54F2C]/10"
-                      }`}
-                    >
-                      <span>Semua</span>
-                    </button>
-                    {(taxonomySubBrandCounts && taxonomySubBrandCounts.length > 0
-                      ? taxonomySubBrandCounts.slice(0, 18)
-                      : MUKU_SUB_BRANDS.map((name) => ({ name, count: 0, photoCount: 0 }))
-                    ).map((sbItem) => {
-                      const sb = sbItem.name;
-                      const isSubActive = selectedSubBrand === sb;
+                    {[
+                      { label: "SUKO GO", query: "SUKO GO" },
+                      { label: "SOFT TOUCH", query: "SOFT TOUCH" },
+                      { label: "SUPIMA", query: "SUPIMA" },
+                      { label: "CLIMAFLEX", query: "CLIMAFLEX" },
+                      { label: "QUICKDRY", query: "QUICKDRY" },
+                      { label: "COOL TOUCH", query: "COOL TOUCH" },
+                      { label: "FLEX", query: "FLEX" },
+                    ].map((tech) => {
+                      const isTechActive = manualInput.trim().toUpperCase() === tech.query.toUpperCase();
                       return (
                         <button
-                          key={sb}
+                          key={tech.label}
                           type="button"
-                          onClick={() => handleSubBrandFilterChange(sb)}
-                          className={`text-[10px] font-bold px-2.5 py-1 rounded-full border transition-all whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1 ${
-                            isSubActive
-                              ? "bg-[#A54F2C] text-white border-[#8E3F20] shadow-2xs"
-                              : "bg-white text-slate-700 border-slate-200 hover:bg-[#A54F2C]/10 hover:text-[#A54F2C]"
+                          onClick={() => {
+                            if (isTechActive) {
+                              setSearchInputValue("");
+                              searchProduct("", 1, false, "SUKO", selectedCategory, "", groupByCategory, resultFilter, selectedGender, selectedMinPrice, selectedMaxPrice, selectedPriceSort);
+                            } else {
+                              setSearchInputValue(tech.query);
+                              searchProduct(tech.query, 1, false, "SUKO", "ALL", "", false, resultFilter, selectedGender, selectedMinPrice, selectedMaxPrice, selectedPriceSort);
+                            }
+                          }}
+                          className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full border transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                            isTechActive
+                              ? "bg-[#0E3A5D] text-white border-[#092740] shadow-2xs"
+                              : "bg-white text-[#0E3A5D] border-[#0E3A5D]/25 hover:bg-[#0E3A5D]/10"
                           }`}
                         >
-                          <span>{sb}</span>
-                          {sbItem.count > 0 && (
-                            <span className={`text-[9px] tabular-nums ${isSubActive ? "text-amber-100" : "text-slate-400"}`}>
-                              {sbItem.count.toLocaleString("id-ID")}
-                            </span>
-                          )}
+                          {tech.label}
                         </button>
                       );
                     })}
                   </div>
                 )}
 
-                {/* Bar 2: Pengelompokan Kategori Produk (Atasan, Celana/Bawahan, Jaket, Dress, Sepatu, dll.) */}
-                <div className="flex items-center gap-1.5 overflow-x-auto pt-1.5 border-t border-slate-100">
-                  <span className="text-[10px] font-extrabold text-slate-400 uppercase tracking-wider shrink-0 mr-0.5">
-                    Kategori:
-                  </span>
-                  {CATEGORY_OPTIONS.map((cat) => {
-                    const isActive = selectedCategory === cat.key;
-                    const countVal = taxonomyCategoryCounts?.[cat.key];
-                    return (
-                      <button
-                        key={cat.key}
-                        type="button"
-                        onClick={() => handleCategoryFilterChange(cat.key)}
-                        className={`text-[11px] font-bold px-2.5 py-1.5 rounded-xl border transition-all whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5 ${
-                          isActive
-                            ? "bg-slate-900 text-white border-slate-900 shadow-xs"
-                            : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100 hover:border-slate-300"
-                        }`}
-                      >
-                        <CategoryVectorIcon
-                          catKey={cat.key}
-                          className={`w-3.5 h-3.5 shrink-0 ${isActive ? "text-emerald-300" : "text-slate-500"}`}
-                        />
-                        <span>{cat.shortLabel}</span>
-                        {typeof countVal === "number" && (selectedCategory === "ALL" || isActive) && countVal > 0 && (
-                          <span className={`text-[9px] px-1.5 py-0.5 rounded-md tabular-nums ${isActive ? "bg-white/20 text-white" : "bg-slate-200/80 text-slate-600"}`}>
-                            {countVal.toLocaleString('id-ID')} Art
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {/* Bar 3: Filter Rentang Harga Efektif & Urutkan Termurah/Termahal */}
-                <div className="flex flex-col gap-1.5 pt-1.5 border-t border-slate-100">
-                  <div className="flex items-center gap-1.5 overflow-x-auto">
-                    <span className="text-[10px] font-extrabold text-slate-400 uppercase tracking-wider shrink-0 mr-0.5">
-                      Harga:
-                    </span>
-                    {PRICE_FILTER_PRESETS.map((preset) => {
-                      const isPresetActive =
-                        preset.id === "ALL"
-                          ? selectedMinPrice === 0 && selectedMaxPrice === 0
-                          : selectedMinPrice === preset.min && selectedMaxPrice === preset.max;
-                      return (
-                        <button
-                          key={preset.id}
-                          type="button"
-                          onClick={() => handlePricePresetChange(preset.min, preset.max)}
-                          className={`text-[11px] font-bold px-2.5 py-1 rounded-xl border transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                            isPresetActive
-                              ? "bg-emerald-600 text-white border-emerald-700 shadow-2xs"
-                              : "bg-emerald-50/50 text-emerald-900 border-emerald-200/80 hover:bg-emerald-100/70"
-                          }`}
-                        >
-                          {preset.label}
-                        </button>
-                      );
-                    })}
-                    <button
-                      type="button"
-                      onClick={() => setShowCustomPriceBox((v) => !v)}
-                      className={`text-[11px] font-bold px-2.5 py-1 rounded-xl border transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                        showCustomPriceBox ||
-                        ((selectedMinPrice > 0 || selectedMaxPrice > 0) &&
-                          !PRICE_FILTER_PRESETS.some((p) => p.min === selectedMinPrice && p.max === selectedMaxPrice))
-                          ? "bg-teal-700 text-white border-teal-800 shadow-2xs"
-                          : "bg-white text-slate-700 border-slate-200 hover:bg-slate-100"
-                      }`}
-                    >
-                      Min–Max Rp
-                    </button>
-                    <span className="text-slate-300 text-xs shrink-0">|</span>
-                    <button
-                      type="button"
-                      onClick={() => handlePriceSortChange("ASC")}
-                      className={`text-[11px] font-bold px-2.5 py-1 rounded-xl border transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                        selectedPriceSort === "ASC"
-                          ? "bg-blue-600 text-white border-blue-700 shadow-2xs"
-                          : "bg-white text-slate-700 border-slate-200 hover:bg-blue-50 hover:text-blue-700"
-                      }`}
-                    >
-                      Termurah ↑
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handlePriceSortChange("DESC")}
-                      className={`text-[11px] font-bold px-2.5 py-1 rounded-xl border transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                        selectedPriceSort === "DESC"
-                          ? "bg-blue-600 text-white border-blue-700 shadow-2xs"
-                          : "bg-white text-slate-700 border-slate-200 hover:bg-blue-50 hover:text-blue-700"
-                      }`}
-                    >
-                      Termahal ↓
-                    </button>
-                  </div>
-
-                  {showCustomPriceBox && (
-                    <div className="flex flex-wrap items-center gap-2 rounded-xl bg-emerald-50/70 border border-emerald-200 p-2">
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-[10px] font-bold text-emerald-800">Min Rp</span>
-                        <input
-                          type="number"
-                          inputMode="numeric"
-                          placeholder="0"
-                          value={customMinInput}
-                          onChange={(e) => setCustomMinInput(e.target.value)}
-                          onKeyDown={(e) => { if (e.key === "Enter") handleCustomPriceApply(); }}
-                          className="w-24 text-xs font-bold px-2 py-1 rounded-lg border border-emerald-300 bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-400"
-                        />
-                      </div>
-                      <span className="text-xs font-bold text-slate-400">–</span>
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-[10px] font-bold text-emerald-800">Max Rp</span>
-                        <input
-                          type="number"
-                          inputMode="numeric"
-                          placeholder="150000"
-                          value={customMaxInput}
-                          onChange={(e) => setCustomMaxInput(e.target.value)}
-                          onKeyDown={(e) => { if (e.key === "Enter") handleCustomPriceApply(); }}
-                          className="w-24 text-xs font-bold px-2 py-1 rounded-lg border border-emerald-300 bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-400"
-                        />
-                      </div>
-                      <button
-                        type="button"
-                        onClick={handleCustomPriceApply}
-                        className="text-[11px] font-black px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer transition-colors"
-                      >
-                        Terapkan
-                      </button>
-                      {(selectedMinPrice > 0 || selectedMaxPrice > 0) && (
-                        <button
-                          type="button"
-                          onClick={() => handlePricePresetChange(0, 0)}
-                          className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-600 hover:bg-slate-100 cursor-pointer"
-                        >
-                          Reset Harga
-                        </button>
-                      )}
-                    </div>
+                {/* Bar Sort & Filter Modern Bergaya Shopee (Terkait | Promo | Harga ↕ | Filter (N)) */}
+                <ShopeeSortFilterBar
+                  filters={{
+                    brandGroup: selectedBrandGroup,
+                    subBrand: selectedSubBrand,
+                    category: selectedCategory,
+                    gender: selectedGender,
+                    minPrice: selectedMinPrice,
+                    maxPrice: selectedMaxPrice,
+                    priceSort: selectedPriceSort,
+                    resultFilter,
+                  }}
+                  onOpenDrawer={() => setIsFilterDrawerOpen(true)}
+                  onQuickSortChange={(nextSort) => handlePriceSortChange(nextSort)}
+                  onQuickPromoToggle={() => {
+                    const nextRes = resultFilter === "PROMO" ? "ALL" : "PROMO";
+                    handleApplyShopeeFilters({
+                      brandGroup: selectedBrandGroup,
+                      subBrand: selectedSubBrand,
+                      category: selectedCategory,
+                      gender: selectedGender,
+                      minPrice: selectedMinPrice,
+                      maxPrice: selectedMaxPrice,
+                      priceSort: selectedPriceSort,
+                      resultFilter: nextRes,
+                    });
+                  }}
+                  onQuickRelatedClick={() => {
+                    handleApplyShopeeFilters({
+                      brandGroup: selectedBrandGroup,
+                      subBrand: selectedSubBrand,
+                      category: selectedCategory,
+                      gender: selectedGender,
+                      minPrice: selectedMinPrice,
+                      maxPrice: selectedMaxPrice,
+                      priceSort: "DEFAULT",
+                      resultFilter: "ALL",
+                    });
+                  }}
+                  onRemoveFilter={handleRemoveSingleFilter}
+                  onResetAll={handleResetTaxonomyFilters}
+                  onSelectCategoryQuick={handleCategoryFilterChange}
+                  taxonomyCategoryCounts={taxonomyCategoryCounts}
+                  renderCategoryIcon={(catKey, cls) => (
+                    <CategoryVectorIcon catKey={catKey} className={cls} />
                   )}
-                </div>
-
-                {/* Bar 4: Filter Segmen Gender (Men • Ladies • Boys • Girls) untuk SUKO, Mu+Ku, & ZES */}
-                <div className="flex items-center gap-1.5 overflow-x-auto pt-1.5 border-t border-slate-100">
-                  <span className="text-[10px] font-extrabold text-slate-400 uppercase tracking-wider shrink-0 mr-0.5">
-                    Segmen:
-                  </span>
-                  {GENDER_OPTIONS.map((gen) => {
-                    const isActive = selectedGender === gen.key;
-                    const countVal = taxonomyGenderCounts?.[gen.key];
-                    const isZero = typeof countVal === "number" && countVal === 0 && gen.key !== "ALL";
-                    return (
-                      <button
-                        key={gen.key}
-                        type="button"
-                        onClick={() => handleGenderFilterChange(gen.key)}
-                        className={`text-[11px] font-bold px-2.5 py-1.5 rounded-xl border transition-all whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5 ${
-                          isActive ? gen.activeClass : gen.idleClass
-                        } ${isZero && !isActive ? "opacity-55" : ""}`}
-                      >
-                        <span>{gen.shortLabel}</span>
-                        {typeof countVal === "number" && (
-                          <span className={`text-[9px] px-1.5 py-0.5 rounded-md tabular-nums ${isActive ? gen.badgeActiveClass : gen.badgeIdleClass}`}>
-                            {countVal.toLocaleString('id-ID')}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
+                />
               </div>
             )}
+
+            {/* Slide-Over Filter Drawer Bergaya Shopee (Kategori, Merk 488+ / Monostore, Batas Harga MIN-MAX, Segmen) */}
+            <ShopeeFilterDrawer
+              isOpen={isFilterDrawerOpen}
+              onClose={() => setIsFilterDrawerOpen(false)}
+              currentFilters={{
+                brandGroup: selectedBrandGroup,
+                subBrand: selectedSubBrand,
+                category: selectedCategory,
+                gender: selectedGender,
+                minPrice: selectedMinPrice,
+                maxPrice: selectedMaxPrice,
+                priceSort: selectedPriceSort,
+                resultFilter,
+              }}
+              onApply={handleApplyShopeeFilters}
+              brandCounts={taxonomyBrandCounts}
+              categoryCounts={taxonomyCategoryCounts}
+              genderCounts={taxonomyGenderCounts}
+              subBrandCounts={taxonomySubBrandCounts}
+              renderCategoryIcon={(catKey, cls) => (
+                <CategoryVectorIcon catKey={catKey} className={cls} />
+              )}
+            />
 
             {/* Idle Quick Recent Chips & 2-Column Shortcut Banners */}
             {!product && productsList.length === 0 && !loading && selectedBrandGroup === "ALL" && !selectedSubBrand && selectedCategory === "ALL" && selectedGender === "ALL" && !hasActivePriceFilter && (
