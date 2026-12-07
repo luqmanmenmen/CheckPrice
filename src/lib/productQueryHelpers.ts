@@ -101,6 +101,18 @@ export function isNormalPriceTerm(val?: string | null): boolean {
   return /^(NORMAL|NORMAL\s*PRICE|HARGA\s*NORMAL|REGULAR|REGULAR\s*PRICE|HARGA\s*REGULER|-|0|0%)$/.test(s);
 }
 
+export type PriceSortMode = "DEFAULT" | "ASC" | "DESC";
+
+export function getEffectiveCatalogPrice(item: any): number {
+  if (!item) return 0;
+  const normal = sanitizeRetailPrice(item.hargaNormal);
+  const promo = item.hargaPromo ? sanitizeRetailPrice(item.hargaPromo) : 0;
+  if (promo > 0 && !isPromoExpired(item.toDate) && (normal <= 0 || promo < normal)) {
+    return promo;
+  }
+  return normal > 0 ? normal : 0;
+}
+
 export function isItemPromoActive(item: any): boolean {
   if (!item || isPromoExpired(item.toDate)) return false;
   const hasPromoPrice = Boolean(
@@ -387,6 +399,9 @@ export function buildTaxonomyListPayload({
   genderCounts,
   promoCount,
   onlyPromo = false,
+  minPrice = 0,
+  maxPrice = 0,
+  priceSort = "DEFAULT",
 }: {
   groupedList: any[];
   totalSkus: number;
@@ -403,17 +418,49 @@ export function buildTaxonomyListPayload({
   genderCounts?: Record<GenderKey, number>;
   promoCount?: number;
   onlyPromo?: boolean;
+  minPrice?: number;
+  maxPrice?: number;
+  priceSort?: PriceSortMode;
 }) {
+  const hasPriceFilter = minPrice > 0 || maxPrice > 0;
+  const priceFilteredList = hasPriceFilter
+    ? groupedList.filter((item) => {
+        const eff = getEffectiveCatalogPrice(item);
+        if (minPrice > 0 && eff < minPrice) return false;
+        if (maxPrice > 0 && (eff <= 0 || eff > maxPrice)) return false;
+        return true;
+      })
+    : groupedList;
+
   const computedPromoCount =
-    typeof promoCount === "number"
+    !hasPriceFilter && typeof promoCount === "number"
       ? promoCount
-      : groupedList.reduce((acc, item) => (isItemPromoActive(item) ? acc + 1 : acc), 0);
-  const workingList = onlyPromo ? groupedList.filter((item) => isItemPromoActive(item)) : groupedList;
+      : priceFilteredList.reduce((acc, item) => (isItemPromoActive(item) ? acc + 1 : acc), 0);
+  let workingList = onlyPromo
+    ? priceFilteredList.filter((item) => isItemPromoActive(item))
+    : priceFilteredList;
+
+  if (priceSort === "ASC" || priceSort === "DESC") {
+    workingList = [...workingList].sort((a, b) => {
+      const pa = getEffectiveCatalogPrice(a);
+      const pb = getEffectiveCatalogPrice(b);
+      if (pa <= 0 && pb > 0) return 1;
+      if (pb <= 0 && pa > 0) return -1;
+      if (pa !== pb) return priceSort === "ASC" ? pa - pb : pb - pa;
+      return (b.articleTotalStok || b.stok || 0) - (a.articleTotalStok || a.stok || 0);
+    });
+  }
+
   const total = workingList.length;
+  const effectiveTotalSkus =
+    hasPriceFilter || onlyPromo
+      ? workingList.reduce((acc, item) => acc + (item.articleGroupCount || 1), 0)
+      : totalSkus;
   const { subBrandCounts, genderCounts: fallbackGenderCounts } = summarizeTaxonomyCounts(workingList);
   const resolvedGenderCounts = genderCounts || fallbackGenderCounts;
+  const effectiveGroupSections = groupSections && priceSort === "DEFAULT";
 
-  if (brandGroup === "MUKU" && !subBrand && groupSections && workingList.length > 0) {
+  if (brandGroup === "MUKU" && !subBrand && effectiveGroupSections && workingList.length > 0) {
     const brandPages = paginateBrandSections(workingList, page, 8, 5);
     return {
       data: brandPages.sections.flatMap((s) => s.items),
@@ -421,7 +468,7 @@ export function buildTaxonomyListPayload({
         page: brandPages.page,
         limit,
         total,
-        totalSkus,
+        totalSkus: effectiveTotalSkus,
         promoCount: computedPromoCount,
         totalPages: brandPages.totalPages,
         brandGroup,
@@ -442,7 +489,7 @@ export function buildTaxonomyListPayload({
     isBrowseMode &&
     (brandGroup === "SUKO" || brandGroup === "ZES" || (brandGroup === "MUKU" && Boolean(subBrand))) &&
     category === "ALL" &&
-    groupSections &&
+    effectiveGroupSections &&
     workingList.length > 0
   ) {
     const catPages = paginateCategorySections(workingList, page, 5, 5);
@@ -452,7 +499,7 @@ export function buildTaxonomyListPayload({
         page: catPages.page,
         limit,
         total,
-        totalSkus,
+        totalSkus: effectiveTotalSkus,
         promoCount: computedPromoCount,
         totalPages: catPages.totalPages,
         brandGroup,
@@ -479,7 +526,7 @@ export function buildTaxonomyListPayload({
       page: safePage,
       limit,
       total,
-      totalSkus,
+      totalSkus: effectiveTotalSkus,
       promoCount: computedPromoCount,
       totalPages,
       brandGroup,

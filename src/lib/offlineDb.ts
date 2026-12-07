@@ -1617,6 +1617,22 @@ export function isLocalPromoActive(m: Pick<CachedArticleModel, "articleHasPromo"
  * Mesin kueri instan ~5-10ms di memori HP atas 17k+ model per artikel (~97.546 SKU).
  * Mengembalikan paginasi per Brand (untuk Mu+Ku), per Kategori (untuk SUKO/ZES), & filter tanpa delay jaringan!
  */
+export function getEffectiveModelPrice(m: Pick<CachedArticleModel, "hargaNormal" | "hargaPromo" | "toDate">): number {
+  const normal = Number(m?.hargaNormal || 0);
+  const promo = Number(m?.hargaPromo || 0);
+  let expired = false;
+  if (m?.toDate) {
+    const dp = String(m.toDate).trim().slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(dp) && getTodayWibDateStr() > dp) {
+      expired = true;
+    }
+  }
+  if (!expired && promo > 0 && (normal <= 0 || promo < normal)) {
+    return promo;
+  }
+  return normal > 0 ? normal : 0;
+}
+
 export async function queryLocalModelsInstant({
   query = "",
   brandGroup = "ALL",
@@ -1627,6 +1643,9 @@ export async function queryLocalModelsInstant({
   limit = 20,
   groupSections = true,
   onlyPromo = false,
+  minPrice = 0,
+  maxPrice = 0,
+  priceSort = "DEFAULT",
 }: {
   query?: string;
   brandGroup?: BrandGroupKey;
@@ -1637,6 +1656,9 @@ export async function queryLocalModelsInstant({
   limit?: number;
   groupSections?: boolean;
   onlyPromo?: boolean;
+  minPrice?: number;
+  maxPrice?: number;
+  priceSort?: "DEFAULT" | "ASC" | "DESC";
 }): Promise<LocalQueryResponse | null> {
   const models = await ensureModelsIndexReady();
   if (!models || models.length < 1000) return null;
@@ -1654,8 +1676,8 @@ export async function queryLocalModelsInstant({
       !/\s/.test(trimmed) &&
       /^(?=(?:.*\d){4,})[A-Z0-9\-._/]{6,24}$/i.test(trimmed);
 
-    // 1. Cek exact article / sku / barcode match jika tidak sedang memfilter taxonomy
-    if (brandGroup === "ALL" && category === "ALL" && !subBrandUpper && gender === "ALL" && page === 1 && !/\s/.test(upper)) {
+    // 1. Cek exact article / sku / barcode match jika tidak sedang memfilter taxonomy / harga
+    if (brandGroup === "ALL" && category === "ALL" && !subBrandUpper && gender === "ALL" && minPrice <= 0 && maxPrice <= 0 && page === 1 && !/\s/.test(upper)) {
       const candidateSet = new Set<string>([upper]);
       if (/^\d+$/.test(upper)) {
         const stripped = upper.replace(/^0+/, "");
@@ -1762,26 +1784,34 @@ export async function queryLocalModelsInstant({
     if (!isDummy && isIgnoredCatalogProduct(m)) continue;
     const itemSubBrand = m.subBrand || getNormalizedSubBrand(m);
     const itemGender = m.genderKey || classifyProductGender(m);
+    const effPrice = getEffectiveModelPrice(m);
+    const matchPrice =
+      (minPrice <= 0 || effPrice >= minPrice) &&
+      (maxPrice <= 0 || (effPrice > 0 && effPrice <= maxPrice));
     const matchBrand = brandGroup === "ALL" || m.brandGroup === brandGroup;
     const matchCat = category === "ALL" || m.categoryKey === category;
-    const matchSubBrand = !subBrandUpper || itemSubBrand === subBrandUpper;
+    const matchSubBrand =
+      !subBrandUpper ||
+      itemSubBrand === subBrandUpper ||
+      (subBrandUpper === "SUKO" && m.brandGroup === "SUKO") ||
+      (subBrandUpper === "ZES" && m.brandGroup === "ZES");
     const matchGender = gender === "ALL" || itemGender === gender;
 
-    if (matchCat && matchGender) {
+    if (matchCat && matchGender && matchPrice) {
       brandCounts.ALL += 1;
       brandCounts[m.brandGroup] += 1;
     }
-    if (matchBrand && matchSubBrand && matchGender) {
+    if (matchBrand && matchSubBrand && matchGender && matchPrice) {
       categoryCounts.ALL += 1;
       categoryCounts[m.categoryKey] += 1;
     }
-    if (matchBrand && matchCat && matchSubBrand) {
+    if (matchBrand && matchCat && matchSubBrand && matchPrice) {
       genderCounts.ALL += 1;
       if (itemGender in genderCounts) {
         genderCounts[itemGender as GenderKey] += 1;
       }
     }
-    if (m.brandGroup === "MUKU" && matchCat && matchGender) {
+    if (m.brandGroup === "MUKU" && matchCat && matchGender && matchPrice) {
       const prev = mukuSubBrandTotals.get(itemSubBrand) || {
         name: itemSubBrand,
         count: 0,
@@ -1791,14 +1821,25 @@ export async function queryLocalModelsInstant({
       if (m.imageUrl) prev.photoCount += 1;
       mukuSubBrandTotals.set(itemSubBrand, prev);
     }
-    if (matchBrand && matchCat && matchSubBrand && matchGender) {
+    if (matchBrand && matchCat && matchSubBrand && matchGender && matchPrice) {
       finalMatched.push(m);
       totalSkus += m.articleGroupCount || 1;
     }
   }
 
   const promoCount = finalMatched.reduce((acc, item) => (isLocalPromoActive(item) ? acc + 1 : acc), 0);
-  const workingList = onlyPromo ? finalMatched.filter((item) => isLocalPromoActive(item)) : finalMatched;
+  let workingList = onlyPromo ? finalMatched.filter((item) => isLocalPromoActive(item)) : finalMatched;
+  if (priceSort === "ASC" || priceSort === "DESC") {
+    workingList = [...workingList].sort((a, b) => {
+      const pa = getEffectiveModelPrice(a);
+      const pb = getEffectiveModelPrice(b);
+      if (pa <= 0 && pb > 0) return 1;
+      if (pb <= 0 && pa > 0) return -1;
+      if (pa !== pb) return priceSort === "ASC" ? pa - pb : pb - pa;
+      if ((b.imageUrl ? 1 : 0) !== (a.imageUrl ? 1 : 0)) return (b.imageUrl ? 1 : 0) - (a.imageUrl ? 1 : 0);
+      return (b.articleTotalStok || 0) - (a.articleTotalStok || 0);
+    });
+  }
   const workingTotalSkus = onlyPromo
     ? workingList.reduce((acc, item) => acc + (item.articleGroupCount || 1), 0)
     : totalSkus;
@@ -1822,9 +1863,10 @@ export async function queryLocalModelsInstant({
 
   const subBrandCounts = workingSubBrandCounts;
   const total = workingList.length;
+  const effectiveGroupSections = groupSections && priceSort === "DEFAULT";
 
   // Mode 1: Toko Multibrand Mu+Ku (tanpa merk spesifik): paginasi STRICT PER BRAND (8 brand/halaman, anti-dobel lintas page!)
-  if (brandGroup === "MUKU" && !subBrandUpper && groupSections && workingList.length > 0) {
+  if (brandGroup === "MUKU" && !subBrandUpper && effectiveGroupSections && workingList.length > 0) {
     const brandPages = paginateBrandSections(workingList, page, 8, 5);
     return {
       data: brandPages.sections.flatMap((s) => s.items),
@@ -1848,7 +1890,7 @@ export async function queryLocalModelsInstant({
     (brandGroup === "SUKO" || brandGroup === "ZES" || (brandGroup === "MUKU" && Boolean(subBrandUpper))) &&
     category === "ALL" &&
     !trimmed &&
-    groupSections &&
+    effectiveGroupSections &&
     workingList.length > 0
   ) {
     const catPages = paginateCategorySections(workingList, page, 5, 5);

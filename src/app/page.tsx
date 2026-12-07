@@ -425,6 +425,12 @@ export default function Home() {
   const [selectedSubBrand, setSelectedSubBrand] = useState<string>("");
   const [selectedCategory, setSelectedCategory] = useState<CategoryKey>("ALL");
   const [selectedGender, setSelectedGender] = useState<GenderKey>("ALL");
+  const [selectedMinPrice, setSelectedMinPrice] = useState<number>(0);
+  const [selectedMaxPrice, setSelectedMaxPrice] = useState<number>(0);
+  const [selectedPriceSort, setSelectedPriceSort] = useState<"DEFAULT" | "ASC" | "DESC">("DEFAULT");
+  const [showCustomPriceBox, setShowCustomPriceBox] = useState<boolean>(false);
+  const [customMinInput, setCustomMinInput] = useState<string>("");
+  const [customMaxInput, setCustomMaxInput] = useState<string>("");
   const [groupByCategory, setGroupByCategory] = useState<boolean>(true);
   const [taxonomyBrandCounts, setTaxonomyBrandCounts] = useState<Record<string, number> | null>(null);
   const [taxonomyCategoryCounts, setTaxonomyCategoryCounts] = useState<Record<string, number> | null>(null);
@@ -1867,7 +1873,14 @@ export default function Home() {
     }
 
     // 3. Tanpa snapshot (mis. hasil scan): muat ulang katalog sesuai filter, BUKAN mencari SKU produk tadi lagi
-    const hasFilter = selectedBrandGroup !== "ALL" || selectedCategory !== "ALL" || Boolean(selectedSubBrand) || selectedGender !== "ALL";
+    const hasFilter =
+      selectedBrandGroup !== "ALL" ||
+      selectedCategory !== "ALL" ||
+      Boolean(selectedSubBrand) ||
+      selectedGender !== "ALL" ||
+      selectedMinPrice > 0 ||
+      selectedMaxPrice > 0 ||
+      selectedPriceSort !== "DEFAULT";
     setSearchInputValue("");
     if (hasFilter) {
       searchProduct("", 1, true);
@@ -1892,7 +1905,20 @@ export default function Home() {
   const handlePageChange = (nextPage: number) => {
     if (nextPage < 1 || nextPage > totalPages || loading) return;
     scrollPageToTop();
-    searchProduct(manualInput, nextPage, true, selectedBrandGroup, selectedCategory, selectedSubBrand, groupByCategory, resultFilter, selectedGender);
+    searchProduct(
+      manualInput,
+      nextPage,
+      true,
+      selectedBrandGroup,
+      selectedCategory,
+      selectedSubBrand,
+      groupByCategory,
+      resultFilter,
+      selectedGender,
+      selectedMinPrice,
+      selectedMaxPrice,
+      selectedPriceSort
+    );
   };
 
   const buildSearchEndpointUrl = (
@@ -1903,7 +1929,10 @@ export default function Home() {
     subBrand: string = "",
     useGroupSections: boolean = groupByCategory,
     onlyPromo: boolean = false,
-    gender: GenderKey = "ALL"
+    gender: GenderKey = "ALL",
+    minPrice: number = 0,
+    maxPrice: number = 0,
+    priceSort: "DEFAULT" | "ASC" | "DESC" = "DEFAULT"
   ) => {
     if (!trimmedQuery) {
       const params = new URLSearchParams({
@@ -1915,6 +1944,9 @@ export default function Home() {
       if (subBrand) params.set("subBrand", subBrand);
       if (gender !== "ALL") params.set("gender", gender);
       if (onlyPromo) params.set("onlyPromo", "1");
+      if (minPrice > 0) params.set("minPrice", String(minPrice));
+      if (maxPrice > 0) params.set("maxPrice", String(maxPrice));
+      if (priceSort !== "DEFAULT") params.set("priceSort", priceSort);
       return `/api/catalog?${params.toString()}`;
     }
     const params = new URLSearchParams({
@@ -1926,6 +1958,9 @@ export default function Home() {
     if (subBrand) params.set("subBrand", subBrand);
     if (gender !== "ALL") params.set("gender", gender);
     if (onlyPromo) params.set("onlyPromo", "1");
+    if (minPrice > 0) params.set("minPrice", String(minPrice));
+    if (maxPrice > 0) params.set("maxPrice", String(maxPrice));
+    if (priceSort !== "DEFAULT") params.set("priceSort", priceSort);
     return `/api/product/${encodeURIComponent(trimmedQuery)}?${params.toString()}`;
   };
 
@@ -1956,6 +1991,30 @@ export default function Home() {
       });
   };
 
+  const PRICE_FILTER_PRESETS = [
+    { id: "ALL", label: "Semua Harga", min: 0, max: 0 },
+    { id: "UNDER_100K", label: "≤ Rp 100rb", min: 0, max: 100000 },
+    { id: "100K_200K", label: "100rb – 200rb", min: 100001, max: 200000 },
+    { id: "200K_300K", label: "200rb – 300rb", min: 200001, max: 300000 },
+    { id: "OVER_300K", label: "> Rp 300rb", min: 300001, max: 0 },
+  ] as const;
+
+  const formatShortPriceFilterLabel = (minP: number, maxP: number, sortP: "DEFAULT" | "ASC" | "DESC") => {
+    const parts: string[] = [];
+    if (minP > 0 && maxP > 0) {
+      parts.push(`Rp ${minP.toLocaleString("id-ID")} – Rp ${maxP.toLocaleString("id-ID")}`);
+    } else if (minP > 0) {
+      parts.push(`≥ Rp ${minP.toLocaleString("id-ID")}`);
+    } else if (maxP > 0) {
+      parts.push(`≤ Rp ${maxP.toLocaleString("id-ID")}`);
+    }
+    if (sortP === "ASC") parts.push("Termurah ↑");
+    else if (sortP === "DESC") parts.push("Termahal ↓");
+    return parts.join(" • ");
+  };
+
+  const hasActivePriceFilter = selectedMinPrice > 0 || selectedMaxPrice > 0 || selectedPriceSort !== "DEFAULT";
+
   const handleBrandFilterChange = (nextBrand: BrandGroupKey) => {
     const resolvedBrand: BrandGroupKey = selectedBrandGroup === nextBrand && nextBrand !== "ALL" ? "ALL" : nextBrand;
     const nextSub = resolvedBrand === "MUKU" ? selectedSubBrand : "";
@@ -1965,43 +2024,205 @@ export default function Home() {
     if (nextGroup !== groupByCategory) setGroupByCategory(nextGroup);
     if (resolvedBrand !== "MUKU" || nextSub) setBrandShowcaseSections(null);
     if (resolvedBrand === "MUKU" && !nextSub) setCategoryShowcaseSections(null);
-    if (!manualInput.trim() && resolvedBrand === "ALL" && selectedCategory === "ALL" && selectedGender === "ALL") {
+    if (!manualInput.trim() && resolvedBrand === "ALL" && selectedCategory === "ALL" && selectedGender === "ALL" && !hasActivePriceFilter) {
       clearListToIdle();
       return;
     }
-    searchProduct(manualInput, 1, true, resolvedBrand, selectedCategory, nextSub, nextGroup, resultFilter, selectedGender);
+    searchProduct(
+      manualInput,
+      1,
+      true,
+      resolvedBrand,
+      selectedCategory,
+      nextSub,
+      nextGroup,
+      resultFilter,
+      selectedGender,
+      selectedMinPrice,
+      selectedMaxPrice,
+      selectedPriceSort
+    );
   };
 
   const handleSubBrandFilterChange = (nextSubBrand: string) => {
-    const resolvedSub = selectedSubBrand === nextSubBrand ? "" : nextSubBrand;
-    const nextGroup = !resolvedSub ? true : groupByCategory;
-    setSelectedBrandGroup("MUKU");
+    const norm = nextSubBrand.trim().toUpperCase();
+    // Jika memilih Monostore SUKO atau ZES dari dropdown Merk pada tab Semua Toko:
+    if (norm === "SUKO" || norm === "ZES") {
+      setSelectedBrandGroup(norm);
+      setSelectedSubBrand("");
+      setBrandShowcaseSections(null);
+      searchProduct(
+        manualInput,
+        1,
+        true,
+        norm,
+        selectedCategory,
+        "",
+        groupByCategory,
+        resultFilter,
+        selectedGender,
+        selectedMinPrice,
+        selectedMaxPrice,
+        selectedPriceSort
+      );
+      return;
+    }
+    const resolvedSub = selectedSubBrand === norm ? "" : norm;
+    const targetBrand: BrandGroupKey = resolvedSub ? "MUKU" : selectedBrandGroup === "MUKU" ? "MUKU" : "ALL";
+    const nextGroup = targetBrand === "MUKU" && !resolvedSub ? true : groupByCategory;
+    setSelectedBrandGroup(targetBrand);
     setSelectedSubBrand(resolvedSub);
     if (nextGroup !== groupByCategory) setGroupByCategory(nextGroup);
     if (resolvedSub) setBrandShowcaseSections(null);
     else setCategoryShowcaseSections(null);
-    searchProduct(manualInput, 1, true, "MUKU", selectedCategory, resolvedSub, nextGroup, resultFilter, selectedGender);
+    if (!manualInput.trim() && targetBrand === "ALL" && !resolvedSub && selectedCategory === "ALL" && selectedGender === "ALL" && !hasActivePriceFilter) {
+      clearListToIdle();
+      return;
+    }
+    searchProduct(
+      manualInput,
+      1,
+      true,
+      targetBrand,
+      selectedCategory,
+      resolvedSub,
+      nextGroup,
+      resultFilter,
+      selectedGender,
+      selectedMinPrice,
+      selectedMaxPrice,
+      selectedPriceSort
+    );
   };
 
   const handleCategoryFilterChange = (nextCategory: CategoryKey) => {
     const resolvedCat: CategoryKey = selectedCategory === nextCategory && nextCategory !== "ALL" ? "ALL" : nextCategory;
     setSelectedCategory(resolvedCat);
     if (resolvedCat !== "ALL") setCategoryShowcaseSections(null);
-    if (!manualInput.trim() && selectedBrandGroup === "ALL" && resolvedCat === "ALL" && selectedGender === "ALL") {
+    if (!manualInput.trim() && selectedBrandGroup === "ALL" && !selectedSubBrand && resolvedCat === "ALL" && selectedGender === "ALL" && !hasActivePriceFilter) {
       clearListToIdle();
       return;
     }
-    searchProduct(manualInput, 1, true, selectedBrandGroup, resolvedCat, selectedSubBrand, groupByCategory, resultFilter, selectedGender);
+    searchProduct(
+      manualInput,
+      1,
+      true,
+      selectedBrandGroup,
+      resolvedCat,
+      selectedSubBrand,
+      groupByCategory,
+      resultFilter,
+      selectedGender,
+      selectedMinPrice,
+      selectedMaxPrice,
+      selectedPriceSort
+    );
   };
 
   const handleGenderFilterChange = (nextGender: GenderKey) => {
     const resolvedGender: GenderKey = selectedGender === nextGender && nextGender !== "ALL" ? "ALL" : nextGender;
     setSelectedGender(resolvedGender);
-    if (!manualInput.trim() && selectedBrandGroup === "ALL" && selectedCategory === "ALL" && resolvedGender === "ALL") {
+    if (!manualInput.trim() && selectedBrandGroup === "ALL" && !selectedSubBrand && selectedCategory === "ALL" && resolvedGender === "ALL" && !hasActivePriceFilter) {
       clearListToIdle();
       return;
     }
-    searchProduct(manualInput, 1, true, selectedBrandGroup, selectedCategory, selectedSubBrand, groupByCategory, resultFilter, resolvedGender);
+    searchProduct(
+      manualInput,
+      1,
+      true,
+      selectedBrandGroup,
+      selectedCategory,
+      selectedSubBrand,
+      groupByCategory,
+      resultFilter,
+      resolvedGender,
+      selectedMinPrice,
+      selectedMaxPrice,
+      selectedPriceSort
+    );
+  };
+
+  const handlePricePresetChange = (minP: number, maxP: number) => {
+    const isSame = selectedMinPrice === minP && selectedMaxPrice === maxP;
+    const nextMin = isSame ? 0 : minP;
+    const nextMax = isSame ? 0 : maxP;
+    setSelectedMinPrice(nextMin);
+    setSelectedMaxPrice(nextMax);
+    setCustomMinInput(nextMin > 0 ? String(nextMin) : "");
+    setCustomMaxInput(nextMax > 0 ? String(nextMax) : "");
+    setShowCustomPriceBox(false);
+    const nextHasPrice = nextMin > 0 || nextMax > 0 || selectedPriceSort !== "DEFAULT";
+    if (!manualInput.trim() && selectedBrandGroup === "ALL" && !selectedSubBrand && selectedCategory === "ALL" && selectedGender === "ALL" && !nextHasPrice) {
+      clearListToIdle();
+      return;
+    }
+    searchProduct(
+      manualInput,
+      1,
+      true,
+      selectedBrandGroup,
+      selectedCategory,
+      selectedSubBrand,
+      groupByCategory,
+      resultFilter,
+      selectedGender,
+      nextMin,
+      nextMax,
+      selectedPriceSort
+    );
+  };
+
+  const handleCustomPriceApply = () => {
+    const parsedMin = Math.max(0, parseInt(customMinInput.replace(/[^0-9]/g, ""), 10) || 0);
+    const parsedMax = Math.max(0, parseInt(customMaxInput.replace(/[^0-9]/g, ""), 10) || 0);
+    const finalMin = parsedMax > 0 && parsedMin > parsedMax ? parsedMax : parsedMin;
+    const finalMax = parsedMax > 0 && parsedMin > parsedMax ? parsedMin : parsedMax;
+    setSelectedMinPrice(finalMin);
+    setSelectedMaxPrice(finalMax);
+    setShowCustomPriceBox(false);
+    const nextHasPrice = finalMin > 0 || finalMax > 0 || selectedPriceSort !== "DEFAULT";
+    if (!manualInput.trim() && selectedBrandGroup === "ALL" && !selectedSubBrand && selectedCategory === "ALL" && selectedGender === "ALL" && !nextHasPrice) {
+      clearListToIdle();
+      return;
+    }
+    searchProduct(
+      manualInput,
+      1,
+      true,
+      selectedBrandGroup,
+      selectedCategory,
+      selectedSubBrand,
+      groupByCategory,
+      resultFilter,
+      selectedGender,
+      finalMin,
+      finalMax,
+      selectedPriceSort
+    );
+  };
+
+  const handlePriceSortChange = (nextSort: "DEFAULT" | "ASC" | "DESC") => {
+    const resolvedSort: "DEFAULT" | "ASC" | "DESC" = selectedPriceSort === nextSort ? "DEFAULT" : nextSort;
+    setSelectedPriceSort(resolvedSort);
+    const nextHasPrice = selectedMinPrice > 0 || selectedMaxPrice > 0 || resolvedSort !== "DEFAULT";
+    if (!manualInput.trim() && selectedBrandGroup === "ALL" && !selectedSubBrand && selectedCategory === "ALL" && selectedGender === "ALL" && !nextHasPrice) {
+      clearListToIdle();
+      return;
+    }
+    searchProduct(
+      manualInput,
+      1,
+      true,
+      selectedBrandGroup,
+      selectedCategory,
+      selectedSubBrand,
+      groupByCategory,
+      resultFilter,
+      selectedGender,
+      selectedMinPrice,
+      selectedMaxPrice,
+      resolvedSort
+    );
   };
 
   const handleResetTaxonomyFilters = () => {
@@ -2009,19 +2230,38 @@ export default function Home() {
     setSelectedSubBrand("");
     setSelectedCategory("ALL");
     setSelectedGender("ALL");
+    setSelectedMinPrice(0);
+    setSelectedMaxPrice(0);
+    setSelectedPriceSort("DEFAULT");
+    setCustomMinInput("");
+    setCustomMaxInput("");
+    setShowCustomPriceBox(false);
     setBrandShowcaseSections(null);
     setCategoryShowcaseSections(null);
     if (!manualInput.trim()) {
       clearListToIdle();
       return;
     }
-    searchProduct(manualInput, 1, true, "ALL", "ALL", "", groupByCategory, "ALL", "ALL");
+    searchProduct(manualInput, 1, true, "ALL", "ALL", "", groupByCategory, "ALL", "ALL", 0, 0, "DEFAULT");
   };
 
   const handleToggleSectionGrouping = () => {
     const nextGroup = !groupByCategory;
     setGroupByCategory(nextGroup);
-    searchProduct(manualInput, 1, false, selectedBrandGroup, selectedCategory, selectedSubBrand, nextGroup, resultFilter, selectedGender);
+    searchProduct(
+      manualInput,
+      1,
+      false,
+      selectedBrandGroup,
+      selectedCategory,
+      selectedSubBrand,
+      nextGroup,
+      resultFilter,
+      selectedGender,
+      selectedMinPrice,
+      selectedMaxPrice,
+      selectedPriceSort
+    );
   };
 
   const isNormalPriceText = (val?: string | null): boolean => {
@@ -2102,17 +2342,29 @@ export default function Home() {
     overrideSubBrand?: string,
     overrideGroupSections?: boolean,
     overrideResultFilter?: "ALL" | "STOCK" | "PROMO",
-    overrideGender?: GenderKey
+    overrideGender?: GenderKey,
+    overrideMinPrice?: number,
+    overrideMaxPrice?: number,
+    overridePriceSort?: "DEFAULT" | "ASC" | "DESC"
   ) => {
     const trimmed = identifier.trim();
     const activeBrand = overrideBrandGroup ?? selectedBrandGroup;
     const activeCategory = overrideCategory ?? selectedCategory;
     const activeSubBrand = overrideSubBrand ?? (activeBrand === "MUKU" ? selectedSubBrand : "");
     const activeGender = overrideGender ?? selectedGender;
+    const activeMinPrice = overrideMinPrice ?? selectedMinPrice;
+    const activeMaxPrice = overrideMaxPrice ?? selectedMaxPrice;
+    const activePriceSort = overridePriceSort ?? selectedPriceSort;
     const activeGroupSections = overrideGroupSections ?? groupByCategory;
     const activeResultFilter = overrideResultFilter ?? "ALL";
     const onlyPromo = activeResultFilter === "PROMO";
-    const hasTaxonomyFilter = activeBrand !== "ALL" || activeCategory !== "ALL" || Boolean(activeSubBrand) || activeGender !== "ALL";
+    const hasPriceFilterNow = activeMinPrice > 0 || activeMaxPrice > 0 || activePriceSort !== "DEFAULT";
+    const hasTaxonomyFilter =
+      activeBrand !== "ALL" ||
+      activeCategory !== "ALL" ||
+      Boolean(activeSubBrand) ||
+      activeGender !== "ALL" ||
+      hasPriceFilterNow;
 
     if (!trimmed && !hasTaxonomyFilter) {
       activeSearchAbortRef.current?.abort();
@@ -2171,7 +2423,7 @@ export default function Home() {
       return;
     }
 
-    const listCacheKey = `${trimmed ? trimmed.toLowerCase() : "CATALOG"}::b=${activeBrand}::s=${activeSubBrand}::c=${activeCategory}::gn=${activeGender}::g=${activeGroupSections ? 1 : 0}::pr=${onlyPromo ? 1 : 0}::p${page}`;
+    const listCacheKey = `${trimmed ? trimmed.toLowerCase() : "CATALOG"}::b=${activeBrand}::s=${activeSubBrand}::c=${activeCategory}::gn=${activeGender}::min=${activeMinPrice}::max=${activeMaxPrice}::ps=${activePriceSort}::g=${activeGroupSections ? 1 : 0}::pr=${onlyPromo ? 1 : 0}::p${page}`;
 
     const prefetchNextPage = (
       currentPageNum: number,
@@ -2183,9 +2435,24 @@ export default function Home() {
       fallbackGenders?: Record<string, number> | null
     ) => {
       const nextPageNum = currentPageNum + 1;
-      const nextCacheKey = `${trimmed ? trimmed.toLowerCase() : "CATALOG"}::b=${activeBrand}::s=${activeSubBrand}::c=${activeCategory}::gn=${activeGender}::g=${activeGroupSections ? 1 : 0}::pr=${onlyPromo ? 1 : 0}::p${nextPageNum}`;
+      const nextCacheKey = `${trimmed ? trimmed.toLowerCase() : "CATALOG"}::b=${activeBrand}::s=${activeSubBrand}::c=${activeCategory}::gn=${activeGender}::min=${activeMinPrice}::max=${activeMaxPrice}::ps=${activePriceSort}::g=${activeGroupSections ? 1 : 0}::pr=${onlyPromo ? 1 : 0}::p${nextPageNum}`;
       if (currentPageNum < maxPages && !listCacheRef.current.has(nextCacheKey)) {
-        fetch(buildSearchEndpointUrl(trimmed, nextPageNum, activeBrand, activeCategory, activeSubBrand, activeGroupSections, onlyPromo, activeGender), { cache: 'no-store' })
+        fetch(
+          buildSearchEndpointUrl(
+            trimmed,
+            nextPageNum,
+            activeBrand,
+            activeCategory,
+            activeSubBrand,
+            activeGroupSections,
+            onlyPromo,
+            activeGender,
+            activeMinPrice,
+            activeMaxPrice,
+            activePriceSort
+          ),
+          { cache: 'no-store' }
+        )
           .then((r) => (r.ok ? r.json() : null))
           .then((nextJson) => {
             if (nextJson && Array.isArray(nextJson.data) && nextJson.data.length > 0) {
@@ -2312,7 +2579,10 @@ export default function Home() {
       activeSubBrand,
       activeGroupSections,
       onlyPromo,
-      activeGender
+      activeGender,
+      activeMinPrice,
+      activeMaxPrice,
+      activePriceSort
     );
 
     const presentLocalProductAndRefreshBg = async (localItem: LocalOfflineCandidate) => {
@@ -2438,6 +2708,9 @@ export default function Home() {
             limit: 20,
             groupSections: activeGroupSections,
             onlyPromo,
+            minPrice: activeMinPrice,
+            maxPrice: activeMaxPrice,
+            priceSort: activePriceSort,
           })
         : null;
       if (searchCounterRef.current !== currentSearch) return;
@@ -3695,12 +3968,99 @@ export default function Home() {
                   })}
                 </div>
 
-                {/* Bar Sub-Brand Khusus Mu+Ku (Tema Hangat Terracotta) */}
-                {selectedBrandGroup === "MUKU" && (
+                {/* Bar 1: Filter Merk — Monostore (1 Merk: SUKO / ZES) vs Multibrand (Dropdown Semua Merk + Quick Chips) */}
+                {(selectedBrandGroup === "SUKO" || selectedBrandGroup === "ZES") ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/80 px-2.5 py-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-[10px] font-black text-slate-400 uppercase tracking-wider shrink-0">
+                        Merk:
+                      </span>
+                      <span
+                        className={`inline-flex items-center gap-1.5 text-[11px] font-black px-2.5 py-1 rounded-full border ${
+                          selectedBrandGroup === "SUKO"
+                            ? "bg-[#0E3A5D] text-white border-[#092740]"
+                            : "bg-purple-700 text-white border-purple-800"
+                        }`}
+                      >
+                        <span>{selectedBrandGroup}</span>
+                        <span className="text-[9px] font-bold opacity-85 bg-white/15 px-1.5 py-0.2 rounded-full">
+                          Monostore • 1 Merk
+                        </span>
+                      </span>
+                    </div>
+                    {selectedBrandGroup === "SUKO" && (
+                      <div className="flex items-center gap-1 overflow-x-auto max-w-full">
+                        <span className="text-[9px] font-extrabold text-[#0E3A5D]/70 uppercase tracking-wider shrink-0 mr-0.5">
+                          Kain:
+                        </span>
+                        {[
+                          { label: "SUKO GO", query: "SUKO GO" },
+                          { label: "SOFT TOUCH", query: "SOFT TOUCH" },
+                          { label: "SUPIMA", query: "SUPIMA" },
+                          { label: "CLIMAFLEX", query: "CLIMAFLEX" },
+                          { label: "QUICKDRY", query: "QUICKDRY" },
+                          { label: "COOL TOUCH", query: "COOL TOUCH" },
+                          { label: "FLEX", query: "FLEX" },
+                        ].map((tech) => {
+                          const isTechActive = manualInput.trim().toUpperCase() === tech.query.toUpperCase();
+                          return (
+                            <button
+                              key={tech.label}
+                              type="button"
+                              onClick={() => {
+                                if (isTechActive) {
+                                  setSearchInputValue("");
+                                  searchProduct("", 1, false, "SUKO", selectedCategory, "", groupByCategory, resultFilter, selectedGender, selectedMinPrice, selectedMaxPrice, selectedPriceSort);
+                                } else {
+                                  setSearchInputValue(tech.query);
+                                  searchProduct(tech.query, 1, false, "SUKO", "ALL", "", false, resultFilter, selectedGender, selectedMinPrice, selectedMaxPrice, selectedPriceSort);
+                                }
+                              }}
+                              className={`text-[10px] font-bold px-2 py-0.5 rounded-full border transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                                isTechActive
+                                  ? "bg-[#0E3A5D] text-white border-[#092740] shadow-2xs"
+                                  : "bg-white text-[#0E3A5D] border-[#0E3A5D]/25 hover:bg-[#0E3A5D]/10"
+                              }`}
+                            >
+                              {tech.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                ) : (
                   <div className="flex items-center gap-1.5 overflow-x-auto rounded-xl border border-[#A54F2C]/20 bg-[#A54F2C]/5 px-2.5 py-2">
                     <span className="text-[10px] font-black text-[#A54F2C] uppercase tracking-wider shrink-0 mr-0.5">
-                      Merk Mu+Ku:
+                      Merk:
                     </span>
+                    {/* Dropdown Lengkap Seluruh Merk (488+ Brand) */}
+                    <select
+                      aria-label="Pilih Merk Produk"
+                      value={selectedSubBrand || ""}
+                      onChange={(e) => handleSubBrandFilterChange(e.target.value)}
+                      className="text-[11px] font-bold px-2.5 py-1 rounded-lg border border-[#A54F2C]/35 bg-white text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#A54F2C]/30 shrink-0 max-w-[165px] cursor-pointer"
+                    >
+                      <option value="">
+                        {selectedBrandGroup === "MUKU"
+                          ? `Semua Merk Mu+Ku (${(taxonomySubBrandCounts?.length || MUKU_SUB_BRANDS.length).toLocaleString("id-ID")})`
+                          : "Pilih Semua Merk..."}
+                      </option>
+                      {selectedBrandGroup === "ALL" && (
+                        <>
+                          <option value="SUKO">SUKO (Monostore)</option>
+                          <option value="ZES">ZES (Monostore)</option>
+                        </>
+                      )}
+                      {(taxonomySubBrandCounts && taxonomySubBrandCounts.length > 0
+                        ? taxonomySubBrandCounts
+                        : MUKU_SUB_BRANDS.map((name) => ({ name, count: 0, photoCount: 0 }))
+                      ).map((sbItem) => (
+                        <option key={sbItem.name} value={sbItem.name}>
+                          {sbItem.name}{sbItem.count > 0 ? ` (${sbItem.count.toLocaleString("id-ID")})` : ""}
+                        </option>
+                      ))}
+                    </select>
                     <button
                       type="button"
                       onClick={() => handleSubBrandFilterChange("")}
@@ -3710,15 +4070,10 @@ export default function Home() {
                           : "bg-white text-[#A54F2C] border-[#A54F2C]/25 hover:bg-[#A54F2C]/10"
                       }`}
                     >
-                      <span>Semua Merk</span>
-                      {taxonomyBrandCounts?.MUKU !== undefined && (
-                        <span className={`text-[9px] tabular-nums ${!selectedSubBrand ? "text-amber-100" : "text-[#A54F2C]/75"}`}>
-                          ({taxonomyBrandCounts.MUKU.toLocaleString("id-ID")})
-                        </span>
-                      )}
+                      <span>Semua</span>
                     </button>
                     {(taxonomySubBrandCounts && taxonomySubBrandCounts.length > 0
-                      ? taxonomySubBrandCounts.slice(0, 22)
+                      ? taxonomySubBrandCounts.slice(0, 18)
                       : MUKU_SUB_BRANDS.map((name) => ({ name, count: 0, photoCount: 0 }))
                     ).map((sbItem) => {
                       const sb = sbItem.name;
@@ -3746,49 +4101,7 @@ export default function Home() {
                   </div>
                 )}
 
-                {/* Bar Teknologi Kain Khusus SUKO (Tema Navy SUKO #0E3A5D) */}
-                {selectedBrandGroup === "SUKO" && (
-                  <div className="flex items-center gap-1.5 overflow-x-auto rounded-xl border border-[#0E3A5D]/20 bg-[#0E3A5D]/5 px-2.5 py-2">
-                    <span className="text-[10px] font-black text-[#0E3A5D] uppercase tracking-wider shrink-0 mr-0.5">
-                      Teknologi Kain:
-                    </span>
-                    {[
-                      { label: "SUKO GO", query: "SUKO GO" },
-                      { label: "SOFT TOUCH", query: "SOFT TOUCH" },
-                      { label: "SUPIMA", query: "SUPIMA" },
-                      { label: "CLIMAFLEX", query: "CLIMAFLEX" },
-                      { label: "QUICKDRY", query: "QUICKDRY" },
-                      { label: "COOL TOUCH", query: "COOL TOUCH" },
-                      { label: "FLEX / STRETCH", query: "FLEX" },
-                    ].map((tech) => {
-                      const isTechActive = manualInput.trim().toUpperCase() === tech.query.toUpperCase();
-                      return (
-                        <button
-                          key={tech.label}
-                          type="button"
-                          onClick={() => {
-                            if (isTechActive) {
-                              setSearchInputValue("");
-                              searchProduct("", 1, false, "SUKO", selectedCategory, "", groupByCategory);
-                            } else {
-                              setSearchInputValue(tech.query);
-                              searchProduct(tech.query, 1, false, "SUKO", "ALL", "", false);
-                            }
-                          }}
-                          className={`text-[10px] font-bold px-2.5 py-1 rounded-full border transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                            isTechActive
-                              ? "bg-[#0E3A5D] text-white border-[#092740] shadow-2xs"
-                              : "bg-white text-[#0E3A5D] border-[#0E3A5D]/25 hover:bg-[#0E3A5D]/10"
-                          }`}
-                        >
-                          {tech.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-
-                {/* Bar 2: Pengelompokan Kategori Produk (Ikon Vektor SVG Modern) */}
+                {/* Bar 2: Pengelompokan Kategori Produk (Atasan, Celana/Bawahan, Jaket, Dress, Sepatu, dll.) */}
                 <div className="flex items-center gap-1.5 overflow-x-auto pt-1.5 border-t border-slate-100">
                   <span className="text-[10px] font-extrabold text-slate-400 uppercase tracking-wider shrink-0 mr-0.5">
                     Kategori:
@@ -3822,7 +4135,118 @@ export default function Home() {
                   })}
                 </div>
 
-                {/* Bar 3: Filter Segmen Gender (Men • Ladies • Boys • Girls) untuk SUKO, Mu+Ku, & ZES */}
+                {/* Bar 3: Filter Rentang Harga Efektif & Urutkan Termurah/Termahal */}
+                <div className="flex flex-col gap-1.5 pt-1.5 border-t border-slate-100">
+                  <div className="flex items-center gap-1.5 overflow-x-auto">
+                    <span className="text-[10px] font-extrabold text-slate-400 uppercase tracking-wider shrink-0 mr-0.5">
+                      Harga:
+                    </span>
+                    {PRICE_FILTER_PRESETS.map((preset) => {
+                      const isPresetActive =
+                        preset.id === "ALL"
+                          ? selectedMinPrice === 0 && selectedMaxPrice === 0
+                          : selectedMinPrice === preset.min && selectedMaxPrice === preset.max;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => handlePricePresetChange(preset.min, preset.max)}
+                          className={`text-[11px] font-bold px-2.5 py-1 rounded-xl border transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                            isPresetActive
+                              ? "bg-emerald-600 text-white border-emerald-700 shadow-2xs"
+                              : "bg-emerald-50/50 text-emerald-900 border-emerald-200/80 hover:bg-emerald-100/70"
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      onClick={() => setShowCustomPriceBox((v) => !v)}
+                      className={`text-[11px] font-bold px-2.5 py-1 rounded-xl border transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                        showCustomPriceBox ||
+                        ((selectedMinPrice > 0 || selectedMaxPrice > 0) &&
+                          !PRICE_FILTER_PRESETS.some((p) => p.min === selectedMinPrice && p.max === selectedMaxPrice))
+                          ? "bg-teal-700 text-white border-teal-800 shadow-2xs"
+                          : "bg-white text-slate-700 border-slate-200 hover:bg-slate-100"
+                      }`}
+                    >
+                      Min–Max Rp
+                    </button>
+                    <span className="text-slate-300 text-xs shrink-0">|</span>
+                    <button
+                      type="button"
+                      onClick={() => handlePriceSortChange("ASC")}
+                      className={`text-[11px] font-bold px-2.5 py-1 rounded-xl border transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                        selectedPriceSort === "ASC"
+                          ? "bg-blue-600 text-white border-blue-700 shadow-2xs"
+                          : "bg-white text-slate-700 border-slate-200 hover:bg-blue-50 hover:text-blue-700"
+                      }`}
+                    >
+                      Termurah ↑
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handlePriceSortChange("DESC")}
+                      className={`text-[11px] font-bold px-2.5 py-1 rounded-xl border transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                        selectedPriceSort === "DESC"
+                          ? "bg-blue-600 text-white border-blue-700 shadow-2xs"
+                          : "bg-white text-slate-700 border-slate-200 hover:bg-blue-50 hover:text-blue-700"
+                      }`}
+                    >
+                      Termahal ↓
+                    </button>
+                  </div>
+
+                  {showCustomPriceBox && (
+                    <div className="flex flex-wrap items-center gap-2 rounded-xl bg-emerald-50/70 border border-emerald-200 p-2">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[10px] font-bold text-emerald-800">Min Rp</span>
+                        <input
+                          type="number"
+                          inputMode="numeric"
+                          placeholder="0"
+                          value={customMinInput}
+                          onChange={(e) => setCustomMinInput(e.target.value)}
+                          onKeyDown={(e) => { if (e.key === "Enter") handleCustomPriceApply(); }}
+                          className="w-24 text-xs font-bold px-2 py-1 rounded-lg border border-emerald-300 bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-400"
+                        />
+                      </div>
+                      <span className="text-xs font-bold text-slate-400">–</span>
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[10px] font-bold text-emerald-800">Max Rp</span>
+                        <input
+                          type="number"
+                          inputMode="numeric"
+                          placeholder="150000"
+                          value={customMaxInput}
+                          onChange={(e) => setCustomMaxInput(e.target.value)}
+                          onKeyDown={(e) => { if (e.key === "Enter") handleCustomPriceApply(); }}
+                          className="w-24 text-xs font-bold px-2 py-1 rounded-lg border border-emerald-300 bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-400"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleCustomPriceApply}
+                        className="text-[11px] font-black px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer transition-colors"
+                      >
+                        Terapkan
+                      </button>
+                      {(selectedMinPrice > 0 || selectedMaxPrice > 0) && (
+                        <button
+                          type="button"
+                          onClick={() => handlePricePresetChange(0, 0)}
+                          className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-600 hover:bg-slate-100 cursor-pointer"
+                        >
+                          Reset Harga
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Bar 4: Filter Segmen Gender (Men • Ladies • Boys • Girls) untuk SUKO, Mu+Ku, & ZES */}
                 <div className="flex items-center gap-1.5 overflow-x-auto pt-1.5 border-t border-slate-100">
                   <span className="text-[10px] font-extrabold text-slate-400 uppercase tracking-wider shrink-0 mr-0.5">
                     Segmen:
@@ -3854,7 +4278,7 @@ export default function Home() {
             )}
 
             {/* Idle Quick Recent Chips & 2-Column Shortcut Banners */}
-            {!product && productsList.length === 0 && !loading && selectedBrandGroup === "ALL" && selectedCategory === "ALL" && selectedGender === "ALL" && (
+            {!product && productsList.length === 0 && !loading && selectedBrandGroup === "ALL" && !selectedSubBrand && selectedCategory === "ALL" && selectedGender === "ALL" && !hasActivePriceFilter && (
               <div className="flex flex-col gap-2.5 pt-0.5">
                 {recentSearches.length > 0 && (
                   <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
@@ -4011,8 +4435,8 @@ export default function Home() {
         </div>
       )}
 
-      {/* Konsep 3: Hasil Pencarian / Katalog Brand & Kategori */}
-      {(productsList.length > 0 || resultFilter === "PROMO" || selectedBrandGroup !== "ALL" || selectedCategory !== "ALL" || selectedGender !== "ALL") && !product && !loading && (() => {
+      {/* Konsep 3: Hasil Pencarian / Katalog Brand, Merk, Kategori, & Harga */}
+      {(productsList.length > 0 || resultFilter === "PROMO" || selectedBrandGroup !== "ALL" || Boolean(selectedSubBrand) || selectedCategory !== "ALL" || selectedGender !== "ALL" || hasActivePriceFilter) && !product && !loading && (() => {
         const isProductOnPromo = (item: ProductData) => isCatalogPromoActiveClient(item);
         const getTotalStock = (item: ProductData) => item.articleTotalStok ?? item.stok ?? 0;
 
@@ -4346,6 +4770,20 @@ export default function Home() {
                     <span className="text-[10px] font-black bg-sky-50 text-sky-700 border border-sky-200 px-2 py-0.5 rounded-full">
                       {activeGenderLabel}
                     </span>
+                  )}
+                  {hasActivePriceFilter && (
+                    <span className="text-[10px] font-black bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded-full">
+                      {formatShortPriceFilterLabel(selectedMinPrice, selectedMaxPrice, selectedPriceSort)}
+                    </span>
+                  )}
+                  {(selectedBrandGroup !== "ALL" || Boolean(selectedSubBrand) || selectedCategory !== "ALL" || selectedGender !== "ALL" || hasActivePriceFilter) && (
+                    <button
+                      type="button"
+                      onClick={handleResetTaxonomyFilters}
+                      className="text-[10px] font-bold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 px-2 py-0.5 rounded-full cursor-pointer transition-colors"
+                    >
+                      ✕ Reset Filter
+                    </button>
                   )}
                   {totalSkusCount > modelCount && (
                     <span className="text-[10px] font-bold bg-slate-100 text-slate-600 px-2 py-0.5 rounded-full border border-slate-200">
@@ -5655,7 +6093,7 @@ export default function Home() {
 
       {/* Sleek Empty State / Active Filter No-Match */}
       {!product && productsList.length === 0 && !loading && !error && (
-        selectedBrandGroup !== "ALL" || selectedCategory !== "ALL" ? (
+        selectedBrandGroup !== "ALL" || Boolean(selectedSubBrand) || selectedCategory !== "ALL" || selectedGender !== "ALL" || hasActivePriceFilter ? (
           <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center flex flex-col items-center gap-3 shadow-xs">
             <Package2 className="w-10 h-10 text-slate-300" />
             <div>
@@ -5667,6 +6105,7 @@ export default function Home() {
                   selectedBrandGroup !== "ALL" ? `Toko: ${getBrandGroupMeta(selectedBrandGroup).shortLabel}` : null,
                   selectedSubBrand ? `Merk: ${selectedSubBrand}` : null,
                   selectedCategory !== "ALL" ? `Kategori: ${CATEGORY_LABELS[selectedCategory]}` : null,
+                  hasActivePriceFilter ? `Harga: ${formatShortPriceFilterLabel(selectedMinPrice, selectedMaxPrice, selectedPriceSort)}` : null,
                 ].filter(Boolean).join(" • ")}
               </p>
             </div>

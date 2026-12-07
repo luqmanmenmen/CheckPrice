@@ -124,6 +124,11 @@ export async function GET(
     const limit = Math.min(50, Math.max(1, parseInt(searchParams.get('limit') || '20', 10)));
     const groupSections = searchParams.get('groupSections') !== '0';
     const onlyPromo = searchParams.get('onlyPromo') === '1';
+    const minPrice = Math.max(0, parseInt(searchParams.get('minPrice') || '0', 10) || 0);
+    const maxPrice = Math.max(0, parseInt(searchParams.get('maxPrice') || '0', 10) || 0);
+    const rawPriceSort = (searchParams.get('priceSort') || 'DEFAULT').toUpperCase();
+    const priceSort: "DEFAULT" | "ASC" | "DESC" =
+      rawPriceSort === 'ASC' || rawPriceSort === 'DESC' ? rawPriceSort : 'DEFAULT';
 
     const rawBrand = (searchParams.get('brandGroup') || 'ALL').toUpperCase() as BrandGroupKey;
     const rawCategory = (searchParams.get('category') || 'ALL').toUpperCase() as CategoryKey;
@@ -132,7 +137,14 @@ export async function GET(
     const brandGroup: BrandGroupKey = VALID_BRANDS.has(rawBrand) ? rawBrand : 'ALL';
     const category: CategoryKey = VALID_CATEGORIES.has(rawCategory) ? rawCategory : 'ALL';
     const gender: GenderKey = VALID_GENDERS.has(rawGender) ? rawGender : 'ALL';
-    const hasTaxonomyFilter = brandGroup !== 'ALL' || category !== 'ALL' || Boolean(subBrand) || gender !== 'ALL';
+    const hasTaxonomyFilter =
+      brandGroup !== 'ALL' ||
+      category !== 'ALL' ||
+      Boolean(subBrand) ||
+      gender !== 'ALL' ||
+      minPrice > 0 ||
+      maxPrice > 0 ||
+      priceSort !== 'DEFAULT';
 
     // ─────────────────────────────────────────────────────────────
     //  TAHAP 1: EXACT & FLEXIBLE CODE MATCH (SKU / Barcode / BarcodeAlias)
@@ -361,6 +373,9 @@ export async function GET(
         categoryCounts: cachedList.categoryCounts,
         genderCounts: cachedList.genderCounts,
         onlyPromo,
+        minPrice,
+        maxPrice,
+        priceSort,
       });
       return NextResponse.json({
         data: payload.data,
@@ -577,6 +592,9 @@ export async function GET(
       categoryCounts,
       genderCounts,
       onlyPromo,
+      minPrice,
+      maxPrice,
+      priceSort,
     });
 
     return NextResponse.json({

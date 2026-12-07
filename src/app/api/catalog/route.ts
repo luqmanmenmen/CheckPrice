@@ -211,8 +211,14 @@ export async function GET(request: NextRequest) {
     const limit = Math.min(50, Math.max(1, parseInt(searchParams.get("limit") || "20", 10)));
     const groupSections = searchParams.get("groupSections") !== "0";
     const onlyPromo = searchParams.get("onlyPromo") === "1";
+    const minPrice = Math.max(0, parseInt(searchParams.get("minPrice") || "0", 10) || 0);
+    const maxPrice = Math.max(0, parseInt(searchParams.get("maxPrice") || "0", 10) || 0);
+    const rawPriceSort = (searchParams.get("priceSort") || "DEFAULT").toUpperCase();
+    const priceSort: "DEFAULT" | "ASC" | "DESC" =
+      rawPriceSort === "ASC" || rawPriceSort === "DESC" ? rawPriceSort : "DEFAULT";
+    const hasPriceConstraint = minPrice > 0 || maxPrice > 0 || priceSort !== "DEFAULT";
 
-    const cacheKey = `b=${brandGroup}::c=${category}::s=${subBrand}::gn=${gender}::p=${page}::l=${limit}::g=${groupSections ? 1 : 0}::pr=${onlyPromo ? 1 : 0}`;
+    const cacheKey = `b=${brandGroup}::c=${category}::s=${subBrand}::gn=${gender}::p=${page}::l=${limit}::g=${groupSections ? 1 : 0}::pr=${onlyPromo ? 1 : 0}::min=${minPrice}::max=${maxPrice}::ps=${priceSort}`;
     const cached = catalogCache.get(cacheKey);
     if (cached && Date.now() <= cached.expiresAt) {
       return NextResponse.json({
@@ -242,15 +248,38 @@ export async function GET(request: NextRequest) {
       if (category !== "ALL") baseWhere.categoryKey = category;
       if (subBrand) baseWhere.subBrand = subBrand;
 
-      // Jalur Presisi Segmen Gender (Men / Ladies / Boys / Girls):
-      // Aktif saat user memilih filter gender ATAU saat ruang lingkup kecil (<= 6.500 artikel, mis. SUKO, ZES, SPORT, CELANA)
-      // agar badge jumlah Men / Ladies / Boys / Girls selalu akurat 100%!
-      const shouldComputeGenderScoped = gender !== "ALL" || (totalArticles > 0 && totalArticles <= 6500);
+      // Jalur Presisi Segmen Gender & Filter/Sort Harga:
+      const shouldComputeGenderScoped =
+        gender !== "ALL" ||
+        hasPriceConstraint ||
+        (totalArticles > 0 && totalArticles <= 6500);
       if (shouldComputeGenderScoped) {
+        const scopedWhere: any = { ...baseWhere };
+        if (minPrice > 0 || maxPrice > 0) {
+          const priceCondNormal: any = {};
+          const priceCondPromo: any = {};
+          if (minPrice > 0) {
+            priceCondNormal.gte = minPrice;
+            priceCondPromo.gte = minPrice;
+          }
+          if (maxPrice > 0) {
+            priceCondNormal.lte = maxPrice;
+            priceCondPromo.lte = maxPrice;
+          }
+          scopedWhere.OR = [
+            { hargaPromo: { gt: 0, ...priceCondPromo } },
+            { hargaNormal: { gt: 0, ...priceCondNormal } },
+          ];
+        }
         const scopedRows = await db.catalogArticle.findMany({
-          where: baseWhere,
-          orderBy: { sortRank: "asc" },
-          take: gender !== "ALL" ? 12000 : 6500,
+          where: scopedWhere,
+          orderBy:
+            priceSort === "ASC"
+              ? { hargaNormal: "asc" }
+              : priceSort === "DESC"
+              ? { hargaNormal: "desc" }
+              : { sortRank: "asc" },
+          take: gender !== "ALL" || hasPriceConstraint ? 12000 : 6500,
         });
 
         const genderCounts: Record<GenderKey, number> = {
@@ -291,6 +320,9 @@ export async function GET(request: NextRequest) {
           categoryCounts,
           genderCounts,
           onlyPromo,
+          minPrice,
+          maxPrice,
+          priceSort,
         });
         cacheCatalogPayload(cacheKey, scopedPayload);
         return NextResponse.json(scopedPayload);
