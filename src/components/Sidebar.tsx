@@ -303,7 +303,7 @@ export default function Sidebar({ user: propUser }: { user?: any }) {
               </Link>
               */}
 
-              {(activeUser?.jobTitle === 'Gudang Stock' || activeUser?.role === 'SUPERVISOR') && (
+              {activeUser && (
                 <Link 
                   href="/warehouse" 
                   onClick={() => setIsOpen(false)} 
@@ -312,7 +312,10 @@ export default function Sidebar({ user: propUser }: { user?: any }) {
                   <div className="w-9 h-9 bg-indigo-100 text-indigo-600 rounded-lg flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
                     <Package2 className="w-4 h-4" />
                   </div>
-                  <span className="text-sm">Gudang & Stok</span>
+                  <div className="flex flex-col">
+                    <span className="text-sm">Gudang & Stok</span>
+                    <span className="text-[10px] text-indigo-600 font-semibold">Antrean Ambil & Cek Stok</span>
+                  </div>
                 </Link>
               )}
               

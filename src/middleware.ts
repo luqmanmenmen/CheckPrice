@@ -97,10 +97,7 @@ export async function middleware(request: NextRequest) {
     }
   } else {
     // 3. RBAC: Role-Based Access Control
-    // Gudang Stock should be able to access both /warehouse and /
-    if (userRole === 'CREW_STORE' && !isSuperOrDev && userJobTitle !== 'Gudang Stock' && pathname.startsWith('/warehouse')) {
-      return NextResponse.redirect(new URL('/', request.url));
-    }
+    // Seluruh akun CREW_STORE (Cashier, Fitter, Runner, Gudang Stock) & SUPERVISOR bebas mengakses /warehouse dan /
     // CREW_STORE biasa tidak boleh akses super-admin (Kecuali Supervisor / NIK Developer 22054178)
     if (userRole === 'CREW_STORE' && !isSuperOrDev && pathname.startsWith('/super-admin')) {
       return NextResponse.redirect(new URL('/', request.url));

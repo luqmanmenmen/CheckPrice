@@ -140,8 +140,8 @@ export default function WarehouseDashboard() {
     sku: string;
   } | null>(null);
 
-  // Fetch tickets setiap 10 detik
-  const { data, mutate } = useSWR("/api/tickets", fetcher, {
+  // Fetch seluruh antrean gudang aktif (scope=warehouse agar semua role crew bisa melihat & membantu proses stok)
+  const { data, mutate } = useSWR("/api/tickets?scope=warehouse", fetcher, {
     refreshInterval: 10000,
   });
   const tickets: Ticket[] = data?.tickets || [];

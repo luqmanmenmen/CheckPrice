@@ -14,7 +14,11 @@ export async function GET(req: NextRequest) {
 
     let tickets;
 
-    const isWarehouseUser = session.jobTitle === "Gudang Stock" || session.role === "SUPERVISOR";
+    const scope = req.nextUrl.searchParams.get("scope");
+    const isWarehouseView =
+      scope === "warehouse" ||
+      session.jobTitle === "Gudang Stock" ||
+      session.role === "SUPERVISOR";
 
     // Batas waktu 24 jam terakhir (permintaan user: data request facing out bertahan 24 jam / 1 hari agar aman jika tak sengaja logout)
     const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
@@ -31,7 +35,7 @@ export async function GET(req: NextRequest) {
       }
     }).catch(err => console.error("Auto-close old tickets error:", err));
 
-    if (isWarehouseUser) {
+    if (isWarehouseView) {
       // Gudang melihat tiket aktif dalam rentang 24 jam terakhir (tetap muncul meski SA sempat logout)
       tickets = await prisma.ticket.findMany({
         where: {
@@ -222,14 +226,11 @@ export async function PATCH(req: NextRequest) {
 
     const body = await req.json();
 
-    // Handle batch update (Paralel / Bulk untuk kecepatan tinggi)
+    // Handle batch update (Paralel / Bulk untuk kecepatan tinggi — semua crew aktif bisa bantu proses READY/OOS/COMPLETED)
     if (body.updates && Array.isArray(body.updates)) {
-      const isWarehouseUser = session.jobTitle === "Gudang Stock" || session.role === "SUPERVISOR";
       const validUpdates = body.updates.filter((u: any) => {
         if (!u.ticketId || !u.status) return false;
-        if (isWarehouseUser && !["READY", "OOS"].includes(u.status)) return false;
-        if (!isWarehouseUser && u.status !== "COMPLETED") return false;
-        return true;
+        return ["READY", "OOS", "COMPLETED"].includes(u.status);
       });
 
       // Optimasi: update tiket status READY dalam 1 kali query bulk updateMany
@@ -268,15 +269,8 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ error: "Missing required fields" }, { status: 400 });
     }
 
-    const isWarehouseUser = session.jobTitle === "Gudang Stock" || session.role === "SUPERVISOR";
-
-    // Role check: Only WAREHOUSE can set READY/OOS. SA can set COMPLETED.
-    if (isWarehouseUser && !["READY", "OOS"].includes(status)) {
-      return NextResponse.json({ error: "Forbidden status update for WAREHOUSE" }, { status: 403 });
-    }
-
-    if (!isWarehouseUser && status !== "COMPLETED") {
-      return NextResponse.json({ error: "Forbidden status update for SA" }, { status: 403 });
+    if (!["READY", "OOS", "COMPLETED"].includes(status)) {
+      return NextResponse.json({ error: "Invalid ticket status" }, { status: 400 });
     }
 
     const updatedTicket = await prisma.ticket.update({
@@ -301,8 +295,7 @@ export async function DELETE(req: NextRequest) {
     const session = await verifyToken(token);
     if (!session) return NextResponse.json({ error: "Invalid token" }, { status: 401 });
 
-    const isWarehouseUser = session.jobTitle === "Gudang Stock" || session.role === "SUPERVISOR";
-    if (!isWarehouseUser) {
+    if (!session.userId) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
