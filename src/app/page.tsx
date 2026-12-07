@@ -798,12 +798,14 @@ export default function Home() {
           const liveDiskon = data.data?.diskon ?? data.livePromo?.diskon ?? null;
           const liveHargaNormal = data.data?.hargaNormal ?? data.hargaNormal ?? 0;
           const accLabel = data.ownerAccountLabel ? ` [${data.ownerAccountLabel}]` : "";
+          const fmtPromoRp = liveHargaPromo ? `Rp ${Number(liveHargaPromo).toLocaleString("id-ID")}` : "";
+          const diskonHasSameRp = Boolean(fmtPromoRp && liveDiskon && String(liveDiskon).includes(Number(liveHargaPromo).toLocaleString("id-ID")));
           const promoText = liveHargaPromo
-            ? `Promo Rp ${Number(liveHargaPromo).toLocaleString("id-ID")}${liveDiskon ? ` (${liveDiskon})` : ""}`
+            ? `Promo ${fmtPromoRp}${liveDiskon && !diskonHasSameRp ? ` (${liveDiskon})` : ""}`
             : liveDiskon
             ? `Promo ${liveDiskon}`
             : liveHargaNormal > 0
-            ? `Normal Rp ${Number(liveHargaNormal).toLocaleString("id-ID")}`
+            ? `Harga Rp ${Number(liveHargaNormal).toLocaleString("id-ID")}`
             : "";
           setLiveStockVerified(`Sinkron${accLabel}: ${resolvedStok} pcs${countText}${promoText ? ` • ${promoText}` : ""}`);
           const priceChanged =
@@ -2025,7 +2027,7 @@ export default function Home() {
   const isNormalPriceText = (val?: string | null): boolean => {
     if (!val) return false;
     const s = String(val).trim().toUpperCase();
-    return s.includes("NORMAL") || s === "REGULAR" || s === "HARGA NORMAL";
+    return /^(NORMAL|NORMAL\s*PRICE|HARGA\s*NORMAL|REGULAR|REGULAR\s*PRICE|HARGA\s*REGULER|-|0|0%)$/.test(s);
   };
 
   /**
@@ -3086,25 +3088,47 @@ export default function Home() {
     }
   }
 
-  const isBogoPromo = product && product.discountType && (/B\dG\d|B\dD\d+|B\dX\d+/i.test(product.discountType) || /BELI \d+ (GRATIS|DISKON) \d+/i.test(product.discountType)) && !isPromoExpired;
-  const isPercentPromo = product && product.discountType && product.discountType.includes('%') && !isPromoExpired;
+  const hasHargaPromo = Boolean(
+    product &&
+    !isPromoExpired &&
+    product.hargaPromo &&
+    product.hargaPromo > 0 &&
+    (product.hargaNormal <= 0 || product.hargaPromo < product.hargaNormal)
+  );
+  const promoRuleCombined = `${product?.discountType || ""} ${product?.diskon || ""}`;
+  const isBogoPromo = Boolean(
+    product &&
+    !isPromoExpired &&
+    !hasHargaPromo &&
+    (/B\d+\s*G\d+|BUY\s*\d+\s*GET\s*\d+|BELI\s*\d+\s*GRATIS\s*\d+|BOGO/i.test(promoRuleCombined))
+  );
+  const isMultiBuyBundlePromo = Boolean(
+    product &&
+    !isPromoExpired &&
+    !hasHargaPromo &&
+    !isBogoPromo &&
+    (/PAKET\s*BELI|BELI\s*[2-9]|BUY\s*[2-9]|B\d+\s*D\d+|BUNDL|SYARAT/i.test(promoRuleCombined))
+  );
+  const isPercentPromo = Boolean(product && !isPromoExpired && promoRuleCombined.includes("%"));
+  // PENTING: PWP HANYA aktif bila produk ini TIDAK punya harga promo satuan langsung (`!hasHargaPromo`)!
   const isPwpPromo = Boolean(
     product &&
     !isPromoExpired &&
-    (/PWP|TEBUS\s*MURAH|GWP|FREE\s*GIFT|VOUCHER/i.test(String(product.discountType || "")) ||
-      /PWP|TEBUS\s*MURAH/i.test(String(product.diskon || "")))
+    !hasHargaPromo &&
+    !isBogoPromo &&
+    !isMultiBuyBundlePromo &&
+    (/PWP|TEBUS\s*MURAH|GWP|FREE\s*GIFT/i.test(promoRuleCombined))
   );
   const isBundleOrOtherPromo = Boolean(
     product &&
     !isPromoExpired &&
     (
-      (product.discountType && !/^(NORMAL|REGULAR|NORMAL\s*PRICE|-)$/i.test(product.discountType.trim()) && /BUNDL|PWP|TEBUS|PROMO|DISKON|DISC|SPECIAL|GRATIS|BUY|BELI|GIFT/i.test(product.discountType)) ||
-      (product.diskon && !/^(0|0%|NORMAL|REGULAR|-)$/i.test(product.diskon.trim())) ||
-      (product.acara && !/^(NORMAL|REGULAR|NORMAL\s*PRICE|-)$/i.test(product.acara.trim()))
+      (product.discountType && !isNormalPriceText(product.discountType) && /BUNDL|PWP|TEBUS|PROMO|DISKON|DISC|SPECIAL|SPESIAL|POTONGAN|PAKET|GRATIS|BUY|BELI|GIFT|SYARAT/i.test(product.discountType)) ||
+      (product.diskon && !isNormalPriceText(product.diskon)) ||
+      (product.acara && !isNormalPriceText(product.acara))
     )
   );
-  const hasHargaPromo = product && product.hargaPromo && product.hargaPromo > 0 && product.hargaPromo !== product.hargaNormal;
-  const isOnPromo = (hasHargaPromo || isBogoPromo || isPercentPromo || isPwpPromo || isBundleOrOtherPromo) && !isPromoExpired;
+  const isOnPromo = (hasHargaPromo || isBogoPromo || isMultiBuyBundlePromo || isPercentPromo || isPwpPromo || isBundleOrOtherPromo) && !isPromoExpired;
   
   const discountPct = (hasHargaPromo && product)
     ? Math.round(((product.hargaNormal - product.hargaPromo!) / product.hargaNormal) * 100)
@@ -3138,14 +3162,19 @@ export default function Home() {
         doc.text(nameLines, 35, 12, { align: "center" });
 
         doc.setFont("helvetica", "bold");
-        if (isOnPromo) {
+        if (isOnPromo && hasHargaPromo && product.hargaPromo) {
            doc.setFontSize(9);
-           doc.text(`Normal: ${formatRupiah(product.hargaNormal)}`, 35, 20, { align: "center" });
-           doc.line(25, 19, 45, 19); 
+           doc.text(`Asli: ${formatRupiah(product.hargaNormal)}`, 35, 20, { align: "center" });
+           doc.line(23, 19, 47, 19);
            doc.setFontSize(14);
-           doc.text(formatRupiah(product.hargaPromo!), 35, 26, { align: "center" });
+           doc.text(formatRupiah(product.hargaPromo), 35, 26, { align: "center" });
            doc.setFontSize(6);
-           doc.text("PROMO", 35, 29, { align: "center" });
+           doc.text((product.diskon || "HARGA SPESIAL").substring(0, 32), 35, 29, { align: "center" });
+        } else if (isOnPromo) {
+           doc.setFontSize(13);
+           doc.text(formatRupiah(product.hargaNormal), 35, 22, { align: "center" });
+           doc.setFontSize(7);
+           doc.text((product.diskon || product.discountType || "PROMO BERSYARAT").substring(0, 34), 35, 28, { align: "center" });
         } else {
            doc.setFontSize(14);
            doc.text(formatRupiah(product.hargaNormal), 35, 24, { align: "center" });
@@ -4852,24 +4881,34 @@ export default function Home() {
               </div>
             </div>
 
-            {/* Discount Badge Header saat Promo Aktif (SP / Diskon % / Bundling / PWP Tebus Murah) */}
+            {/* Discount Badge Header saat Promo Aktif (Dibedakan Jelas: Harga Promo Satuan vs Paket Bersyarat vs PWP Tebus Murah) */}
             {isOnPromo && (
               <div
                 className={`px-4 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-white ${
-                  isPwpPromo
+                  hasHargaPromo
+                    ? "bg-gradient-to-r from-emerald-600 via-teal-600 to-indigo-600"
+                    : isPwpPromo
                     ? "bg-gradient-to-r from-amber-600 via-orange-600 to-rose-600"
-                    : "bg-gradient-to-r from-purple-600 via-indigo-600 to-rose-600"
+                    : "bg-gradient-to-r from-indigo-600 via-purple-600 to-rose-600"
                 }`}
               >
                 <div className="flex items-center gap-2 font-bold text-xs sm:text-sm min-w-0">
                   <Tag className="w-4 h-4 shrink-0 text-amber-200" />
                   <span className="whitespace-normal break-words">
-                    {product.discountType ? product.discountType : product.diskon ? product.diskon : "PROMO SPESIAL"}
+                    {hasHargaPromo
+                      ? (product.discountType || product.diskon || "HARGA SPESIAL SATUAN")
+                      : isPwpPromo
+                      ? "PROGRAM HAK TEBUS MURAH (PWP)"
+                      : (product.discountType || product.diskon || "PROMO PAKET / BERSYARAT")}
                   </span>
                 </div>
                 {hasHargaPromo ? (
-                  <span className="bg-white text-red-600 font-extrabold text-xs px-3 py-0.5 rounded-full shadow-sm shrink-0">
+                  <span className="bg-white text-emerald-700 font-extrabold text-xs px-3 py-0.5 rounded-full shadow-sm shrink-0">
                     HEMAT {formatRupiah(product.hargaNormal - product.hargaPromo!)}
+                  </span>
+                ) : isBogoPromo || isMultiBuyBundlePromo ? (
+                  <span className="bg-white text-indigo-700 font-extrabold text-xs px-3 py-0.5 rounded-full shadow-sm shrink-0">
+                    {product.diskon || "SYARAT PAKET"}
                   </span>
                 ) : product.diskon ? (
                   <span className="bg-white text-orange-700 font-extrabold text-xs px-3 py-0.5 rounded-full shadow-sm shrink-0">
@@ -4990,71 +5029,52 @@ export default function Home() {
                   )}
                 </div>
 
-                {/* Box Harga + Sisa Stok EOH + Live Stok + Info Varian Aktif & Cetak Label */}
+                {/* Box Harga + Syarat & Ketentuan (S&K) + Sisa Stok EOH + Live Stok + Cetak Label */}
                 <div className="bg-slate-50/90 rounded-2xl p-4 border border-slate-200/80 flex flex-col gap-3.5">
-                  {isOnPromo && (product.acara || (!hasHargaPromo && (product.diskon || product.discountType))) && (
-                    <div
-                      className={`rounded-xl p-3 border text-xs space-y-1 ${
-                        isPwpPromo
-                          ? "bg-amber-50 border-amber-300 text-amber-950"
-                          : "bg-rose-50/80 border-rose-200 text-rose-950"
-                      }`}
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-1.5">
-                        <span className="font-black uppercase tracking-wide text-[11px] flex items-center gap-1.5">
-                          <Tag className="w-3.5 h-3.5 shrink-0" />
-                          <span>{isPwpPromo ? "Detail Promo PWP / Tebus Murah" : "Detail Promo Resmi Server"}</span>
-                        </span>
-                        {product.diskon && (
-                          <span
-                            className={`text-[10px] font-black px-2 py-0.5 rounded-full ${
-                              isPwpPromo ? "bg-amber-600 text-white" : "bg-rose-600 text-white"
-                            }`}
-                          >
-                            {product.diskon}
-                          </span>
-                        )}
-                      </div>
-                      {product.acara && (
-                        <p className="text-[11px] sm:text-xs font-bold leading-snug whitespace-normal break-words">
-                          {product.acara}
-                        </p>
-                      )}
-                      {!hasHargaPromo && (
-                        <p className="text-[10px] font-semibold opacity-80">
-                          * Harga satuan produk ini tetap normal ({formatRupiah(product.hargaNormal)}) — promo berlaku sesuai syarat di kasir.
-                        </p>
-                      )}
-                    </div>
-                  )}
                   <div className="flex flex-wrap items-end justify-between gap-3">
                     <div>
-                      <p className="text-[11px] text-slate-500 uppercase font-bold tracking-wider">
-                        {isOnPromo && hasHargaPromo
-                          ? "Harga Promo Spesial"
+                      <p
+                        className={`text-[11px] uppercase font-extrabold tracking-wider ${
+                          hasHargaPromo
+                            ? "text-emerald-700"
+                            : isPwpPromo
+                            ? "text-amber-700"
+                            : isOnPromo
+                            ? "text-indigo-700"
+                            : "text-slate-500"
+                        }`}
+                      >
+                        {hasHargaPromo
+                          ? "Harga Promo Satuan (Beli 1 pcs Langsung Harga Ini)"
                           : isPwpPromo
-                          ? "Harga Normal (+ Promo Tebus Murah)"
+                          ? "Harga Satuan Produk Ini (Bukan Harga Tebus Murah)"
+                          : isBogoPromo || isMultiBuyBundlePromo
+                          ? "Harga Satuan (Jika Beli 1 pcs)"
                           : isOnPromo
-                          ? "Harga Normal Satuan (+ Promo)"
-                          : "Harga Normal"}
+                          ? "Harga Satuan (+ Promo Bersyarat)"
+                          : "Harga Resmi Satuan"}
                       </p>
-                      <div className="flex items-baseline gap-2.5 mt-0.5">
-                        <p className={`text-3xl sm:text-4xl font-black tabular-nums leading-none ${isOnPromo && hasHargaPromo ? "text-red-600" : "text-slate-900"}`}>
-                          {formatRupiah(isOnPromo && product.hargaPromo && product.hargaPromo > 0 ? product.hargaPromo : product.hargaNormal)}
+                      <div className="flex flex-wrap items-baseline gap-2.5 mt-0.5">
+                        <p className={`text-3xl sm:text-4xl font-black tabular-nums leading-none ${hasHargaPromo ? "text-red-600" : "text-slate-900"}`}>
+                          {formatRupiah(hasHargaPromo && product.hargaPromo ? product.hargaPromo : product.hargaNormal)}
                         </p>
-                        {isOnPromo && hasHargaPromo && (
+                        {hasHargaPromo && (
                           <p className="text-sm sm:text-base text-slate-400 line-through font-semibold tabular-nums">
                             {formatRupiah(product.hargaNormal)}
                           </p>
                         )}
-                        {isOnPromo && hasHargaPromo && discountPct > 0 && (
+                        {hasHargaPromo && discountPct > 0 && (
                           <span className="bg-red-600 text-white text-[11px] font-black px-2 py-0.5 rounded-md">
                             -{discountPct}%
                           </span>
                         )}
-                        {isOnPromo && !hasHargaPromo && product.diskon && (
-                          <span className="bg-orange-600 text-white text-[11px] font-black px-2.5 py-0.5 rounded-md">
-                            {product.diskon}
+                        {isOnPromo && !hasHargaPromo && (product.diskon || product.discountType) && (
+                          <span
+                            className={`text-white text-[11px] font-black px-2.5 py-0.5 rounded-md ${
+                              isPwpPromo ? "bg-amber-600" : "bg-indigo-600"
+                            }`}
+                          >
+                            {product.diskon || product.discountType}
                           </span>
                         )}
                       </div>
@@ -5065,7 +5085,7 @@ export default function Home() {
                         type="button"
                         onClick={() => handleCheckLiveStock({ silent: false })}
                         disabled={checkingLiveStock}
-                        title="Sinkronkan langsung semua data live dari server luqman.org: Stok seluruh warna & size, Harga Normal, Promo/Diskon SP, Barcode, & Detail Produk"
+                        title="Sinkronkan langsung semua data live dari server luqman.org: Stok seluruh warna & size, Harga, Promo & Syarat Ketentuan, Barcode, & Detail Produk"
                         className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all disabled:opacity-50 active:scale-95 cursor-pointer border ${
                           !heroImages.length || sourceSiblings.length <= 1
                             ? "bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 text-white border-indigo-700 shadow-sm"
@@ -5131,12 +5151,51 @@ export default function Home() {
                     </div>
                   </div>
 
-                  {isOnPromo && !hasHargaPromo && (
-                    <div className="bg-purple-100/90 border border-purple-200 rounded-xl px-3 py-2 flex items-center gap-2 text-purple-950">
-                      <Tag className="w-4 h-4 text-purple-700 shrink-0" />
-                      <span className="text-xs font-black tracking-wide break-words">
-                        {product.discountType || product.diskon || "PROMO SPESIAL KASIR"}
-                      </span>
+                  {/* Kotak Syarat & Ketentuan (S&K) Resmi — 100% Jelas Tanpa Kerancuan */}
+                  {isOnPromo && (
+                    <div
+                      className={`rounded-xl p-3 border text-xs space-y-1.5 ${
+                        hasHargaPromo
+                          ? "bg-emerald-50/90 border-emerald-300 text-emerald-950"
+                          : isPwpPromo
+                          ? "bg-amber-50 border-amber-300 text-amber-950"
+                          : "bg-indigo-50/90 border-indigo-200 text-indigo-950"
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <span className="font-black uppercase tracking-wide text-[11px] flex items-center gap-1.5">
+                          <Tag className="w-3.5 h-3.5 shrink-0" />
+                          <span>
+                            {hasHargaPromo
+                              ? "Ketentuan Harga Promo Satuan (Langsung Berlaku)"
+                              : isPwpPromo
+                              ? "Syarat & Ketentuan Program Tebus Murah (PWP)"
+                              : "Syarat & Ketentuan Promo Paket / Kasir"}
+                          </span>
+                        </span>
+                        {(product.diskon || product.discountType) && (
+                          <span
+                            className={`text-[10px] font-black px-2.5 py-0.5 rounded-full text-white ${
+                              hasHargaPromo
+                                ? "bg-emerald-600"
+                                : isPwpPromo
+                                ? "bg-amber-600"
+                                : "bg-indigo-600"
+                            }`}
+                          >
+                            {product.diskon || product.discountType}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] sm:text-xs font-bold leading-relaxed whitespace-normal break-words">
+                        {product.acara
+                          ? product.acara
+                          : hasHargaPromo
+                          ? `Harga promo satuan langsung ${formatRupiah(product.hargaPromo!)}/pcs — berlaku pembelian 1 pcs tanpa syarat minimal belanja.`
+                          : isPwpPromo
+                          ? `Harga produk ini tetap ${formatRupiah(product.hargaNormal)} (bukan harga tebus murah). Pembelian produk ini berhak mengikuti program Tebus Murah (PWP) sesuai ketentuan di kasir.`
+                          : `Promo ${product.discountType || product.diskon || "khusus"} berlaku jika memenuhi syarat jumlah/transaksi di kasir. Pembelian 1 pcs saja mengikuti harga satuan ${formatRupiah(product.hargaNormal)}.`}
+                      </p>
                     </div>
                   )}
 

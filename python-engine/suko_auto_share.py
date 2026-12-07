@@ -54,6 +54,7 @@ from storehub_live_engine import (
     _norm_color_key,
     _parse_suko_id_product_galleries,
     _verify_image_not_grey_logo,
+    classify_mds_promotion_rows,
     get_storehub_cookie,
     is_valid_article_code,
     match_matrix_qty,
@@ -897,6 +898,9 @@ def _verify_and_enrich_single_article(
         promo_label = _format_promo_label_clean(None, cand_row)
 
     live_verified = False
+    promo_checked_live = False
+    promo_dtype: Optional[str] = str(cand_row.get("discountType") or "").strip() or None
+    promo_acara: Optional[str] = str(cand_row.get("acara") or "").strip() or None
     matrix_rows: List[Dict[str, Any]] = []
     det_stok_rep: Optional[int] = None
     now_iso = utc_iso_now()
@@ -923,17 +927,23 @@ def _verify_and_enrich_single_article(
                     live_verified = True
                 if matrix_rows:
                     live_verified = True
-                # Jika harga normal berubah drastis dari hint awal, cek ulang promo persen bila perlu
+                # Jika promo berhasil dicek live, sinkronkan KEEMPAT kolom promo secara atomik!
                 if p_res.get("checked"):
-                    live_p = p_res.get("promo")
+                    promo_checked_live = True
+                    raw_pr_rows = p_res.get("rawPromos") or []
+                    live_p = classify_mds_promotion_rows(raw_pr_rows, harga_normal) if raw_pr_rows else p_res.get("promo")
                     if live_p:
                         hp_live = parse_retail_price(live_p.get("hargaPromo"))
                         harga_promo = hp_live if (hp_live and hp_live < harga_normal) else None
                         promo_label = _format_promo_label_clean(live_p, {})
+                        promo_dtype = str(live_p.get("discountType") or "").strip() or None
+                        promo_acara = str(live_p.get("acara") or "").strip() or None
                     else:
-                        # PENTING: Bila di server kasir promo sudah TIDAK AKTIF, hapus harga promo basi!
+                        # PENTING: Bila di server kasir promo sudah TIDAK AKTIF, bersihkan SEMUA kolom promo basi!
                         harga_promo = None
                         promo_label = ""
+                        promo_dtype = None
+                        promo_acara = None
                     live_verified = True
         except Exception:
             pass
@@ -961,12 +971,20 @@ def _verify_and_enrich_single_article(
             if v_sku == rep_sku and det_stok_rep is not None and not matrix_rows:
                 cur_q = det_stok_rep
             if v_sku:
-                db_stmts_out.append(
-                    (
-                        'UPDATE "Product" SET stok = ?, "hargaNormal" = ?, "hargaPromo" = ?, diskon = ?, "updatedAt" = ? WHERE sku = ?',
-                        (cur_q, harga_normal, harga_promo, promo_label or None, now_iso, v_sku),
+                if promo_checked_live:
+                    db_stmts_out.append(
+                        (
+                            'UPDATE "Product" SET stok = ?, "hargaNormal" = ?, "hargaPromo" = ?, diskon = ?, "discountType" = ?, acara = ?, "fromDate" = NULL, "toDate" = NULL, "updatedAt" = ? WHERE sku = ?',
+                            (cur_q, harga_normal, harga_promo, promo_label or None, promo_dtype, promo_acara, now_iso, v_sku),
+                        )
                     )
-                )
+                else:
+                    db_stmts_out.append(
+                        (
+                            'UPDATE "Product" SET stok = ?, "hargaNormal" = ?, "updatedAt" = ? WHERE sku = ?',
+                            (cur_q, harga_normal, now_iso, v_sku),
+                        )
+                    )
 
         col_key = v_col if (v_col and v_col not in ("-", "NONE", "NULL")) else "DEFAULT"
         if v_sku:

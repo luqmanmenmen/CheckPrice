@@ -928,95 +928,13 @@ def query_storehub_promotion(category: str, identifier: str, cookie: str) -> Lis
 
 def parse_storehub_promotion_rows(promos: List[Dict[str, Any]], normal_price: int) -> Optional[Dict[str, Any]]:
     """
-    Mengonversi output `checkItemPromotion` (`DiscountType`, `DiscountPercentage`, `DiscountAmount`,
-    `Message`, `BusinessRuleName`, `EventDesc`) menjadi field promo siap simpan ke Turso.
+    Mengonversi output `checkItemPromotion` menjadi field promo siap simpan ke Turso
+    menggunakan mesin tunggal kanonik `classify_mds_promotion_rows` (100% konsisten dengan Live Engine).
     """
     if not promos:
         return None
-    best: Optional[Dict[str, Any]] = None
-    best_price: Optional[int] = None
-
-    for pr in promos:
-        dtype = str(pr.get("DiscountType") or "").strip()
-        msg = str(pr.get("Message") or "").strip()
-        br_name = str(pr.get("BusinessRuleName") or "").strip()
-        ev_desc = str(pr.get("EventDesc") or "").strip()
-        acara = ev_desc or br_name or msg or f"Promo Live {CREDENTIALS['label']}"
-
-        try:
-            pct = float(pr.get("DiscountPercentage") or 0)
-        except Exception:
-            pct = 0.0
-        try:
-            amt = float(pr.get("DiscountAmount") or 0)
-        except Exception:
-            amt = 0.0
-
-        has_pct = pct > 0
-        has_amt = amt > 0
-        kind = "none"
-        if re.search(r"percent", dtype, re.I) and has_pct:
-            kind = "percentage"
-        elif re.search(r"amount|price|rupiah", dtype, re.I) and has_amt:
-            kind = "amount"
-        elif has_pct:
-            kind = "percentage"
-        elif has_amt:
-            kind = "amount"
-
-        cand: Optional[Dict[str, Any]] = None
-        if kind == "percentage" and normal_price > 0 and 1 <= pct <= 95:
-            hp = int(round(normal_price * (100.0 - pct) / 100.0))
-            if 0 < hp < normal_price:
-                pct_str = f"{int(pct)}%" if float(pct).is_integer() else f"{pct:g}%"
-                cand = {
-                    "hargaPromo": hp,
-                    "diskon": pct_str,
-                    "discountType": "PERCENT",
-                    "acara": acara[:120],
-                }
-        elif kind == "amount" and amt > 0:
-            amt_int = int(round(amt))
-            is_special_price = bool(
-                re.search(r"special|fixed|nett|price", dtype, re.I)
-                or re.search(r"\b(sp|special\s*price|harga\s*spesial)\b", f"{msg} {br_name}", re.I)
-            )
-            if normal_price > 0:
-                hp = amt_int if is_special_price else (normal_price - amt_int)
-                if hp <= 0 and amt_int < normal_price:
-                    hp = amt_int
-                if 0 < hp < normal_price:
-                    cand = {
-                        "hargaPromo": hp,
-                        "diskon": "SP" if is_special_price else f"POT Rp {amt_int:,}".replace(",", "."),
-                        "discountType": "SPECIAL_PRICE",
-                        "acara": acara[:120],
-                    }
-            else:
-                cand = {
-                    "hargaPromo": amt_int,
-                    "diskon": "SP",
-                    "discountType": "SPECIAL_PRICE",
-                    "acara": acara[:120],
-                }
-        elif msg and re.search(r"(buy|beli|get|gratis|disc|diskon|promo|sp\b|off|%)", f"{msg} {br_name}", re.I):
-            cand = {
-                "hargaPromo": None,
-                "diskon": (msg or br_name)[:40],
-                "discountType": "BUNDLING",
-                "acara": acara[:120],
-            }
-
-        if cand:
-            cp = cand.get("hargaPromo")
-            if best is None:
-                best = cand
-                best_price = cp
-            elif cp is not None and (best_price is None or cp < best_price):
-                best = cand
-                best_price = cp
-
-    return best
+    from storehub_live_engine import classify_mds_promotion_rows
+    return classify_mds_promotion_rows(promos, normal_price)
 
 
 def sweep_muku_promotions_for_catalog(
@@ -1093,15 +1011,20 @@ def sweep_muku_promotions_for_catalog(
                     s_sku = str(r.get("sku") or "").strip()
                     if not s_sku:
                         continue
-                    # Hitung ulang hargaPromo per varian jika hargaNormal varian berbeda sedikit
+                    # Hitung ulang hargaPromo per varian jika hargaNormal varian berbeda sedikit pada diskon %
                     row_hn = _parse_money_int(r.get("hargaNormal"))
                     hp_val = parsed.get("hargaPromo")
-                    if parsed.get("discountType") == "PERCENT" and row_hn > 0:
+                    pct_direct = float(parsed.get("pct") or 0)
+                    if pct_direct <= 0 and parsed.get("kind") == "direct_pct":
                         m_p = re.search(r"(\d+(?:\.\d+)?)", str(parsed.get("diskon") or ""))
                         if m_p:
-                            pct_v = float(m_p.group(1))
-                            if 1 <= pct_v <= 95:
-                                hp_val = int(round(row_hn * (100.0 - pct_v) / 100.0))
+                            pct_direct = float(m_p.group(1))
+                    if 1 <= pct_direct <= 95 and row_hn > 0:
+                        cand_hp = int(round(row_hn * (100.0 - pct_direct) / 100.0))
+                        if 0 < cand_hp < row_hn:
+                            hp_val = cand_hp
+                    elif hp_val is not None and row_hn > 0 and hp_val >= row_hn:
+                        hp_val = None
                     promo_updates.append((
                         float(hp_val) if hp_val is not None else None,
                         str(parsed.get("diskon") or ""),
@@ -1898,12 +1821,12 @@ def flush_buffer(
         for opt_k in ("brand", "dept", "color", "size"):
             clean_r.setdefault(opt_k, None)
         records.append(clean_r)
-        if r.get("_has_live_promo") and r.get("hargaPromo") and r.get("sku"):
+        if r.get("_has_live_promo") and (r.get("hargaPromo") or r.get("diskon")) and r.get("sku"):
             promo_live_updates.append((
                 str(r["sku"]),
-                float(r["hargaPromo"]),
+                float(r["hargaPromo"]) if r.get("hargaPromo") is not None else None,
                 str(r.get("diskon") or ""),
-                str(r.get("discountType") or "SPECIAL_PRICE"),
+                str(r.get("discountType") or "HARGA SPESIAL"),
                 str(r.get("acara") or ""),
                 str(r["toDate"]) if r.get("toDate") else None,
                 now_iso,

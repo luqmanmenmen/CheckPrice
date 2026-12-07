@@ -628,7 +628,7 @@ function isPromoActiveForProduct(p: any): boolean {
   const isNormalText = (val?: string | null) => {
     if (!val) return false;
     const s = String(val).trim().toUpperCase();
-    return s.includes("NORMAL") || s === "REGULAR" || s === "HARGA NORMAL";
+    return /^(NORMAL|NORMAL\s*PRICE|HARGA\s*NORMAL|REGULAR|REGULAR\s*PRICE|HARGA\s*REGULER|-|0|0%)$/.test(s);
   };
   const hasPrice = Boolean(
     p?.hargaPromo &&

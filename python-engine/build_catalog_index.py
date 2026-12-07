@@ -391,7 +391,9 @@ def is_promo_active(harga_normal: float, harga_promo: Optional[float], discount_
                 return False
         except Exception:
             pass
-    return bool((harga_promo and harga_promo > 0 and harga_promo < (harga_normal or 0)) or discount_type)
+    dt_clean = str(discount_type or "").strip().upper()
+    has_valid_dt = bool(dt_clean and dt_clean not in {"NORMAL", "NORMAL PRICE", "HARGA NORMAL", "REGULAR", "REGULAR PRICE", "-", "0", "0%"})
+    return bool((harga_promo and harga_promo > 0 and (not harga_normal or harga_promo < harga_normal)) or has_valid_dt)
 
 
 def sort_size_key(sz: str) -> Tuple[int, float, str]:
@@ -528,10 +530,10 @@ def build_and_verify_catalog(stock_only: bool = False, upload_snapshot: bool = T
             to_date = promo_rep[14] or to_date
             dt_str = str(d_type or "").strip()
             dsk_str = str(diskon or "").strip()
-            if dt_str:
-                promo_label = dt_str
-            elif dsk_str:
+            if dsk_str:
                 promo_label = dsk_str
+            elif dt_str:
+                promo_label = dt_str
             elif h_promo and h_norm and float(h_norm) > float(h_promo):
                 pct = round(((float(h_norm) - float(h_promo)) / float(h_norm)) * 100)
                 promo_label = f"DISKON {pct}%" if pct >= 5 else "PROMO"

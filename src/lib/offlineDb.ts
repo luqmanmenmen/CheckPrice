@@ -339,7 +339,7 @@ function isLocalPromoExpired(toDate: string | null | undefined): boolean {
 export function isNormalPriceTerm(val?: string | null): boolean {
   if (!val) return false;
   const s = String(val).trim().toUpperCase();
-  return s.includes("NORMAL") || s === "REGULAR" || s === "HARGA NORMAL";
+  return /^(NORMAL|NORMAL\s*PRICE|HARGA\s*NORMAL|REGULAR|REGULAR\s*PRICE|HARGA\s*REGULER|-|0|0%)$/.test(s);
 }
 
 function sanitizePriceValue(val: number | null | undefined): number {

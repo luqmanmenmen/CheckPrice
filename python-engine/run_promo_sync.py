@@ -566,17 +566,23 @@ def process_single_promo_file(
                 if item_dept == "DEPARTEMEN LAINNYA":
                     item_dept = None
 
+                def _is_normal_placeholder(val: Any) -> bool:
+                    if not val:
+                        return False
+                    up = str(val).strip().upper()
+                    return up in ("NORMAL", "NORMAL PRICE", "HARGA NORMAL", "REGULAR", "REGULAR PRICE", "-", "0", "0%")
+
                 is_row_promo = bool(item.get("is_promo"))
                 raw_acara = item.get("acara") or (item.get("sumber_sheet") if is_row_promo else None)
-                if raw_acara and any(k in str(raw_acara).upper() for k in ["NORMAL", "REGULAR"]):
+                if _is_normal_placeholder(raw_acara):
                     raw_acara = None
 
                 raw_tipe_diskon = item.get("tipe_diskon") if is_row_promo else None
-                if raw_tipe_diskon and any(k in str(raw_tipe_diskon).upper() for k in ["NORMAL", "REGULAR"]):
+                if _is_normal_placeholder(raw_tipe_diskon):
                     raw_tipe_diskon = None
 
                 raw_diskon = item.get("diskon") if is_row_promo else None
-                if raw_diskon and any(k in str(raw_diskon).upper() for k in ["NORMAL", "REGULAR"]):
+                if _is_normal_placeholder(raw_diskon):
                     raw_diskon = None
 
                 promo_price = item.get("harga_promo") if is_row_promo else None
@@ -584,8 +590,16 @@ def process_single_promo_file(
                 if promo_price is not None and normal_price > 0 and float(promo_price) >= normal_price:
                     promo_price = None
 
-                if not raw_diskon and is_row_promo and promo_price:
-                    raw_diskon = f"SP {promo_price}"
+                if is_row_promo and promo_price and float(promo_price) > 0:
+                    hp_int = int(round(float(promo_price)))
+                    hp_fmt = f"Rp {hp_int:,}".replace(",", ".")
+                    if not raw_diskon:
+                        raw_diskon = f"SP {hp_fmt}"
+                    if not raw_tipe_diskon:
+                        raw_tipe_diskon = f"HARGA SPESIAL {hp_fmt}"
+                    if not raw_acara or raw_acara == item.get("sumber_sheet"):
+                        sheet_note = f" ({item.get('sumber_sheet')})" if item.get("sumber_sheet") else ""
+                        raw_acara = f"Harga Spesial satuan langsung {hp_fmt}/pcs — berlaku pembelian 1 pcs tanpa syarat minimal belanja{sheet_note}."
 
                 has_real_promo = bool(promo_price or raw_diskon or raw_tipe_diskon or raw_acara)
 

@@ -984,20 +984,457 @@ def match_matrix_qty(matrix_rows: List[Dict[str, Any]], color: Any, size: Any) -
     return None
 
 
+def _fmt_rp_int(val: Any) -> str:
+    try:
+        n = int(round(float(val or 0)))
+    except Exception:
+        n = 0
+    return f"Rp {n:,}".replace(",", ".")
+
+
+def _parse_promo_idr_token(tok: Any) -> int:
+    s = str(tok or "").strip()
+    if not s:
+        return 0
+    s = re.sub(r"^(?:rp\.?|idr)\s*", "", s, flags=re.IGNORECASE).strip()
+    if not s:
+        return 0
+    try:
+        # Format desimal sen seperti "99000.00" atau "160000.00000"
+        if re.match(r"^\d+\.\d{1,5}$", s) and not re.match(r"^\d{1,3}\.\d{3}$", s):
+            return int(round(float(s)))
+        # Format ribuan "99,000" atau "160.000" atau "1.250.000"
+        if re.match(r"^\d{1,3}(?:[.,]\d{3})+$", s):
+            return int(re.sub(r"[.,]", "", s))
+        return int(round(float(s.replace(",", ""))))
+    except Exception:
+        return 0
+
+
+def _sanitize_public_promo_note(raw: Any) -> str:
+    """
+    Membersihkan catatan promo agar:
+    1. 100% BEBAS kebocoran nama vendor internal (0% MDS / StoreHub / Matahari / Shopify / akun).
+    2. Menghapus teks boilerplate mesin kasir yang membingungkan ("You Have got discount !!!", "Order End", kode BR internal).
+    3. Menghindari kata pemicu penghapusan promo palsu ("NORMAL" tunggal).
+    """
+    txt = html.unescape(html.unescape(str(raw or "").strip()))
+    if not txt:
+        return ""
+    # Hapus kode internal BR - 123456789 -
+    txt = re.sub(r"^BR\s*-\s*\d+\s*-\s*", "", txt, flags=re.IGNORECASE).strip()
+    # Hapus boilerplate mesin kasir
+    if re.match(r"^(?:you\s+have\s+got\s+discount\s*!*|order\s+end|scan\s+item|scan|item|-+)$", txt, flags=re.IGNORECASE):
+        return ""
+    if re.match(r"^SP\s*-\s*\d+\s*-\s*\d+(?:\.\d+)?$", txt, flags=re.IGNORECASE):
+        return ""
+    if re.match(r"^CV\s+Regular\s+Promotion\b.*$", txt, flags=re.IGNORECASE):
+        return ""
+    # Guard kerahasiaan mutlak (MEMORY_ANTIGRAVITY Section 2)
+    txt = re.sub(
+        r"\b(?:mds\s*retailing|mds\s*bisa|mds|storehub\.mdsretailing\.id|storehub|matahari|shopify|m223515|m223708)\b",
+        "",
+        txt,
+        flags=re.IGNORECASE,
+    )
+    txt = re.sub(r"\s{2,}", " ", txt).strip(" -—•|,;:")
+    return txt
+
+
+def classify_mds_promotion_rows(promos: List[Dict[str, Any]], normal_price: int) -> Optional[Dict[str, Any]]:
+    """
+    SATU-SATUNYA MESIN KLASIFIKASI PROMO TUNGGAL & AKURAT 100% SESUAI REAL KASIR:
+    1. Harga Spesial Satuan (`SP - 1 - 99000.00` atau `ActionID == 'Special Price'` / `'Others'`):
+       -> `hargaPromo = 99000`, `diskon = 'SP Rp 99.000'`, `discountType = 'HARGA SPESIAL Rp 99.000'`.
+       -> TIDAK PERNAH salah dianggap PWP hanya karena `EventDesc == 'Order End'`!
+       -> TIDAK PERNAH dikurangi ganda (`normal_price - amt`) saat `ActionID == 'Special Price'`!
+    2. Paket Harga Spesial Multi-Pcs (`SP - 2 - 160000.00` / `SP - N - TOTAL` dimana `N >= 2`):
+       -> `hargaPromo = None` (beli 1 pcs tetap harga satuan asli!), `diskon = 'BELI 2 Rp 160.000'`,
+          `discountType = 'PAKET BELI 2 JADI Rp 160.000'`, lengkap dengan S&K jelas per pcs.
+    3. Promo Beli X Gratis Y (`ActionID == 'Group Free Item'` / `Disc. Item` / `B1G1` / `B2G1`):
+       -> `hargaPromo = None`, `diskon = 'BELI 2 GRATIS 1'`, `discountType = 'BELI 2 GRATIS 1'`, lengkap dengan S&K jelas.
+    4. Diskon Persentase Langsung (`ActionID == 'Line Discount'` / `Disc. Percentage` tanpa syarat bundle):
+       -> `hargaPromo = round(normal * (100 - pct) / 100)`, `diskon = 'DISKON 30%'`, `discountType = 'DISKON 30%'`.
+    5. Potongan Nominal Langsung (`ActionID == 'Line Discount'` + `Disc. Amount` murni potongan, BUKAN Special Price):
+       -> `hargaPromo = normal - amt`, `diskon = 'POT Rp ...'`, `discountType = 'POTONGAN LANGSUNG'`.
+    6. Program Tebus Murah / PWP Sejati (`ActionID == 'Group Discounted Item'` atau eksplisit `PWP` / `TEBUS MURAH`):
+       -> Bila produk ini TIDAK punya promo harga satuan langsung: `hargaPromo = None`, `diskon = 'TEBUS MURAH Rp 99.000'`,
+          `discountType = 'PROMO PWP / TEBUS MURAH'`, S&K tegas bahwa harga produk utama tetap sesuai harga tertera.
+       -> Bila produk ini JUGA punya promo harga satuan langsung (contoh SAVRO Sepatu SP Rp 299.000 + Hak PWP Dompet Rp 99.000):
+          utamakan `hargaPromo = 299000` sebagai harga utama produk, dan gabungkan info bonus PWP ke kolom S&K (`acara`)!
+    """
+    if not promos:
+        return None
+
+    try:
+        norm_p = int(round(float(normal_price or 0)))
+    except Exception:
+        norm_p = 0
+
+    direct_cands: List[Dict[str, Any]] = []
+    conditional_cands: List[Tuple[int, Dict[str, Any], str]] = []  # (priority_rank, cand_dict, bonus_tnc)
+    all_rules_clean: List[Dict[str, Any]] = []
+
+    for pr in promos:
+        if not isinstance(pr, dict):
+            continue
+        brid = str(pr.get("BusinessRuleID") or pr.get("BusinessRuleId") or pr.get("BRID") or "").strip()
+        dtype = str(pr.get("DiscountType") or "").strip()
+        dtype_low = dtype.lower()
+        action_id = str(pr.get("ActionID") or pr.get("ActionId") or "").strip()
+        action_low = action_id.lower()
+        ev_desc = str(pr.get("EventDesc") or "").strip()
+
+        raw_br = html.unescape(html.unescape(str(pr.get("BusinessRuleName") or "").strip()))
+        raw_msg = html.unescape(html.unescape(str(pr.get("Message") or "").strip()))
+        combined_raw = f"{raw_br} {raw_msg}".strip()
+        combined_low = combined_raw.lower()
+
+        try:
+            pct = float(pr.get("DiscountPercentage") or 0)
+        except Exception:
+            pct = 0.0
+        try:
+            amt = float(pr.get("DiscountAmount") or 0)
+        except Exception:
+            amt = 0.0
+
+        clean_br = _sanitize_public_promo_note(raw_br)
+        clean_msg = _sanitize_public_promo_note(raw_msg)
+        if clean_br and clean_msg and clean_br.lower() not in clean_msg.lower() and clean_msg.lower() not in clean_br.lower():
+            extra_note = f"{clean_br} — {clean_msg}"
+        else:
+            extra_note = clean_msg or clean_br
+
+        promo_meta = {
+            "brid": brid,
+            "discType": dtype,
+            "discAmount": amt,
+            "discPercentage": pct,
+            "actionId": action_id,
+            "eventDesc": ev_desc,
+            "note": extra_note,
+        }
+        all_rules_clean.append(promo_meta)
+
+        # ── A. Deteksi PWP / Tebus Murah / Gift With Purchase SEJATI ──
+        # PENTING: EventDesc == 'Order End' BUKAN PWP! Hanya Group Discounted Item atau teks eksplisit PWP/Tebus Murah/GWP.
+        is_true_pwp = (action_low == "group discounted item") or bool(
+            re.search(r"\b(?:pwp|tebus\s*murah|purchase\s*with\s*purchase|gwp|free\s*gift|hadiah\s*langsung)\b", combined_low)
+        )
+        if is_true_pwp:
+            m_pwp_rp = re.search(
+                r"(?:pwp|tebus\s*murah|senilai)\s*(?:rp\.?\s*)?(\d{1,3}(?:[.,]\d{3})+|\d{4,7})",
+                combined_raw,
+                flags=re.IGNORECASE,
+            )
+            pwp_rp = _parse_promo_idr_token(m_pwp_rp.group(1)) if m_pwp_rp else 0
+            pwp_badge = f"TEBUS MURAH {_fmt_rp_int(pwp_rp)}" if pwp_rp > 0 else "PWP / TEBUS MURAH"
+            if re.search(r"tanpa\s+minimum|no\s+minimum", combined_low):
+                min_txt = "tanpa minimum pembelian"
+            else:
+                min_txt = "sesuai syarat transaksi di kasir"
+            unit_str = f" ({_fmt_rp_int(norm_p)})" if norm_p > 0 else ""
+            prog_detail = f" Detail program: {extra_note}." if extra_note else ""
+            pwp_price_txt = f" seharga {_fmt_rp_int(pwp_rp)}" if pwp_rp > 0 else ""
+            standalone_acara = (
+                f"Harga satuan produk ini tetap harga asli{unit_str} (bukan harga tebus murah). "
+                f"Syarat & Ketentuan PWP: Pembelian produk ini ({min_txt}) berhak Tebus Murah produk PWP terkait{pwp_price_txt} di kasir.{prog_detail}"
+            )[:320]
+            bonus_tnc = (
+                f"Bonus Program PWP: Pembelian produk ini ({min_txt}) juga berhak Tebus Murah produk PWP{pwp_price_txt} di kasir"
+                f"{f' ({extra_note})' if extra_note else ''}."
+            )[:220]
+            conditional_cands.append((
+                30,
+                {
+                    "kind": "pwp",
+                    "hargaPromo": None,
+                    "diskon": pwp_badge,
+                    "discountType": "PROMO PWP / TEBUS MURAH",
+                    "acara": standalone_acara,
+                    "promoDetail": promo_meta,
+                },
+                bonus_tnc,
+            ))
+            continue
+
+        # ── B. Pola Eksplisit `SP - <QTY> - <PRICE>` (contoh: `BR - 489236322 - SP - 1 - 99000.00` atau `SP - 2 - 160000.00`) ──
+        m_sp_qty = re.search(r"\bSP\s*-\s*(\d+)\s*-\s*(\d+(?:\.\d+)?)", combined_raw, flags=re.IGNORECASE)
+        if m_sp_qty:
+            sp_qty = int(m_sp_qty.group(1))
+            sp_val = _parse_promo_idr_token(m_sp_qty.group(2))
+            if sp_val <= 0 and amt > 0:
+                sp_val = int(round(amt))
+            if sp_qty <= 1 and sp_val > 0:
+                if norm_p <= 0 or sp_val < norm_p:
+                    note_sfx = f" ({extra_note})" if extra_note else ""
+                    direct_cands.append({
+                        "kind": "direct_sp",
+                        "hargaPromo": sp_val,
+                        "diskon": f"SP {_fmt_rp_int(sp_val)}",
+                        "discountType": f"HARGA SPESIAL {_fmt_rp_int(sp_val)}",
+                        "acara": (
+                            f"Harga Spesial satuan langsung {_fmt_rp_int(sp_val)}/pcs — "
+                            f"berlaku pembelian 1 pcs tanpa syarat minimal belanja{note_sfx}."
+                        )[:300],
+                        "promoDetail": promo_meta,
+                    })
+                continue
+            elif sp_qty >= 2 and sp_val > 0:
+                per_pc = int(round(sp_val / sp_qty))
+                unit_ref = f" ({_fmt_rp_int(norm_p)}/pcs)" if norm_p > 0 else ""
+                note_sfx = f" Info: {extra_note}." if extra_note else ""
+                badge_b = f"BELI {sp_qty} {_fmt_rp_int(sp_val)}"
+                conditional_cands.append((
+                    10,
+                    {
+                        "kind": "bundle_sp",
+                        "hargaPromo": None,
+                        "diskon": badge_b,
+                        "discountType": f"PAKET BELI {sp_qty} JADI {_fmt_rp_int(sp_val)}",
+                        "acara": (
+                            f"Syarat & Ketentuan: Wajib beli {sp_qty} pcs untuk mendapat harga paket {_fmt_rp_int(sp_val)} "
+                            f"(setara {_fmt_rp_int(per_pc)}/pcs). Pembelian 1 pcs saja berlaku harga satuan asli{unit_ref}.{note_sfx}"
+                        )[:320],
+                        "promoDetail": promo_meta,
+                    },
+                    f"Tersedia juga Paket Beli {sp_qty} pcs jadi {_fmt_rp_int(sp_val)} (@ {_fmt_rp_int(per_pc)}/pcs).",
+                ))
+                continue
+
+        # ── C. Promo Beli X Gratis Y (`ActionID == 'Group Free Item'` / `Disc. Item` / `B1G1` / `B2G1`) ──
+        m_bogo = re.search(
+            r"\b(?:b(\d+)\s*g(\d+)|buy\s*(\d+)\s*get\s*(\d+)(?!\s*%)|beli\s*(\d+)\s*gratis\s*(\d+))\b",
+            combined_low,
+        )
+        is_free_item_rule = (action_low == "group free item") or ("disc. item" in dtype_low) or bool(m_bogo) or ("bogo" in combined_low)
+        if is_free_item_rule:
+            if m_bogo:
+                nums = [int(g) for g in m_bogo.groups() if g is not None]
+                buy_n, free_n = (nums[0], nums[1]) if len(nums) >= 2 else (1, 1)
+            else:
+                buy_n, free_n = (1, 1)
+            total_take = buy_n + free_n
+            badge_bg = f"BELI {buy_n} GRATIS {free_n}"
+            unit_ref = f" ({_fmt_rp_int(norm_p)}/pcs)" if norm_p > 0 else ""
+            note_sfx = f" Program: {extra_note}." if extra_note else ""
+            conditional_cands.append((
+                12,
+                {
+                    "kind": "bogo",
+                    "hargaPromo": None,
+                    "diskon": badge_bg,
+                    "discountType": badge_bg,
+                    "acara": (
+                        f"Syarat & Ketentuan: Promo {badge_bg} — ambil {total_take} pcs produk bertanda promo ini, "
+                        f"cukup bayar {buy_n} pcs di kasir. Pembelian 1 pcs saja berlaku harga satuan asli{unit_ref}.{note_sfx}"
+                    )[:320],
+                    "promoDetail": promo_meta,
+                },
+                f"Tersedia juga Promo {badge_bg} (ambil {total_take} pcs bayar {buy_n} pcs).",
+            ))
+            continue
+
+        # ── D. Promo Paket / Multi-Buy / Minimum Transaksi Lainnya ──
+        m_multibuy_price = re.search(
+            r"\b(?:buy|beli)\s*([2-9])\s*(?:pcs\s*)?(?:for|jadi|harga|@|=)\s*(?:rp\.?\s*)?(\d{1,3}(?:[.,]\d{3})+|\d{5,7})\b",
+            combined_raw,
+            flags=re.IGNORECASE,
+        )
+        if m_multibuy_price:
+            mb_qty = int(m_multibuy_price.group(1))
+            mb_val = _parse_promo_idr_token(m_multibuy_price.group(2))
+            if mb_val > 0:
+                per_pc = int(round(mb_val / mb_qty))
+                unit_ref = f" ({_fmt_rp_int(norm_p)}/pcs)" if norm_p > 0 else ""
+                conditional_cands.append((
+                    11,
+                    {
+                        "kind": "bundle_sp",
+                        "hargaPromo": None,
+                        "diskon": f"BELI {mb_qty} {_fmt_rp_int(mb_val)}",
+                        "discountType": f"PAKET BELI {mb_qty} JADI {_fmt_rp_int(mb_val)}",
+                        "acara": (
+                            f"Syarat & Ketentuan: Wajib beli {mb_qty} pcs untuk harga paket {_fmt_rp_int(mb_val)} "
+                            f"(setara {_fmt_rp_int(per_pc)}/pcs). Pembelian 1 pcs berlaku harga satuan asli{unit_ref}."
+                        )[:320],
+                        "promoDetail": promo_meta,
+                    },
+                    f"Tersedia juga Paket Beli {mb_qty} pcs jadi {_fmt_rp_int(mb_val)}.",
+                ))
+                continue
+
+        m_multibuy_disc = re.search(
+            r"\b(?:b([2-9])\s*d(\d{1,2})|(?:buy|beli)\s*([2-9])\s*(?:pcs\s*)?(?:disc|diskon|get)\s*(\d{1,2})\s*%)",
+            combined_low,
+        )
+        is_cond_other = bool(m_multibuy_disc) or ("transaction" in action_low) or bool(
+            re.search(
+                r"\b(?:buy\s*[2-9]|beli\s*[2-9]|min(?:imal)?\.?\s*(?:belanja|pembelian|trx|transaksi|\d+\s*pcs)|voucher|cashback|bundling)\b",
+                combined_low,
+            )
+        )
+        if is_cond_other:
+            if m_multibuy_disc:
+                nums = [int(g) for g in m_multibuy_disc.groups() if g is not None]
+                bx, dy = nums[0], nums[1]
+                badge_c = f"BELI {bx} DISKON {dy}%"
+                dtype_c = badge_c
+                acara_c = (
+                    f"Syarat & Ketentuan: Wajib beli minimal {bx} pcs untuk mendapat diskon {dy}% di kasir. "
+                    f"Pembelian 1 pcs saja berlaku harga satuan asli.{f' Info: {extra_note}.' if extra_note else ''}"
+                )
+            else:
+                badge_c = "PROMO BERSYARAT"
+                dtype_c = "PROMO SYARAT KASIR"
+                acara_c = (
+                    f"Syarat & Ketentuan: {extra_note or 'Promo berlaku sesuai syarat minimum pembelian/transaksi di kasir'}. "
+                    f"Pembelian satuan tanpa memenuhi syarat berlaku harga satuan asli."
+                )
+            conditional_cands.append((
+                20,
+                {
+                    "kind": "conditional",
+                    "hargaPromo": None,
+                    "diskon": badge_c,
+                    "discountType": dtype_c,
+                    "acara": acara_c[:320],
+                    "promoDetail": promo_meta,
+                },
+                f"Info Promo Bersyarat: {extra_note or badge_c}.",
+            ))
+            continue
+
+        # ── E. Diskon Persentase Satuan Langsung (`Line Discount` / `Disc. Percentage`) ──
+        is_pct = (("percent" in dtype_low) and pct > 0) or (pct > 0 and amt <= 0)
+        if is_pct and 1 <= pct <= 95:
+            pct_str = f"{int(pct)}%" if float(pct).is_integer() else f"{pct:g}%"
+            note_sfx = f" ({extra_note})" if extra_note else ""
+            if norm_p > 0:
+                hp = int(round((norm_p * (100.0 - pct)) / 100.0))
+                if 0 < hp < norm_p:
+                    direct_cands.append({
+                        "kind": "direct_pct",
+                        "pct": pct,
+                        "hargaPromo": hp,
+                        "diskon": f"DISKON {pct_str}",
+                        "discountType": f"DISKON {pct_str}",
+                        "acara": (
+                            f"Diskon langsung {pct_str} per pcs — "
+                            f"berlaku pembelian 1 pcs tanpa syarat minimal belanja{note_sfx}."
+                        )[:300],
+                        "promoDetail": promo_meta,
+                    })
+            else:
+                direct_cands.append({
+                    "kind": "direct_pct",
+                    "pct": pct,
+                    "hargaPromo": None,
+                    "diskon": f"DISKON {pct_str}",
+                    "discountType": f"DISKON {pct_str}",
+                    "acara": f"Diskon langsung {pct_str} per pcs (tanpa syarat minimal belanja){note_sfx}."[:300],
+                    "promoDetail": promo_meta,
+                })
+            continue
+
+        # ── F. Harga Spesial Satuan (`ActionID == 'Special Price'` / `'Others'`) atau Potongan Nominal (`Line Discount`) ──
+        is_amt = (any(k in dtype_low for k in ("amount", "price", "rupiah", "special", "nett")) and amt > 0) or (amt > 0 and not is_pct)
+        if is_amt and amt > 0:
+            amt_int = int(round(amt))
+            has_sp_word = any(k in dtype_low for k in ("special", "fixed", "nett", "price")) or bool(
+                re.search(r"(?:\b|-)(?:sp|spc\s*price|special\s*price|harga\s*spesial|nett)(?:\b|-|\d)", combined_low)
+            )
+            is_sp_action = (action_low in ("special price", "others", "other")) or has_sp_word
+            is_explicit_rebate = (action_low in ("line discount", "item discount")) and not has_sp_word and bool(
+                re.search(r"\b(?:potongan|rebate|off\s*rp|diskon\s*rp)\b", combined_low) or (norm_p > 0 and amt_int < norm_p * 0.5)
+            )
+
+            if is_sp_action and not is_explicit_rebate:
+                hp = amt_int
+                if hp > 0 and (norm_p <= 0 or hp < norm_p):
+                    note_sfx = f" ({extra_note})" if extra_note else ""
+                    direct_cands.append({
+                        "kind": "direct_sp",
+                        "hargaPromo": hp,
+                        "diskon": f"SP {_fmt_rp_int(hp)}",
+                        "discountType": f"HARGA SPESIAL {_fmt_rp_int(hp)}",
+                        "acara": (
+                            f"Harga Spesial satuan langsung {_fmt_rp_int(hp)}/pcs — "
+                            f"berlaku pembelian 1 pcs tanpa syarat minimal belanja{note_sfx}."
+                        )[:300],
+                        "promoDetail": promo_meta,
+                    })
+            elif norm_p > 0:
+                # Bila Line Discount dengan amt: cek apakah potongan nominal murni
+                hp_rebate = norm_p - amt_int
+                if 0 < hp_rebate < norm_p:
+                    note_sfx = f" ({extra_note})" if extra_note else ""
+                    direct_cands.append({
+                        "kind": "direct_rebate",
+                        "hargaPromo": hp_rebate,
+                        "diskon": f"POT {_fmt_rp_int(amt_int)}",
+                        "discountType": f"POTONGAN {_fmt_rp_int(amt_int)}",
+                        "acara": (
+                            f"Potongan harga langsung {_fmt_rp_int(amt_int)}/pcs menjadi {_fmt_rp_int(hp_rebate)} — "
+                            f"berlaku pembelian 1 pcs tanpa syarat minimal belanja{note_sfx}."
+                        )[:300],
+                        "promoDetail": promo_meta,
+                    })
+
+    # ── Pemilihan & Penggabungan Multi-Rule (Utamakan Harga Satuan Termurah + Lampirkan Bonus S&K!) ──
+    best_direct: Optional[Dict[str, Any]] = None
+    for dc in direct_cands:
+        if best_direct is None:
+            best_direct = dc
+        else:
+            hp_cur = dc.get("hargaPromo")
+            hp_best = best_direct.get("hargaPromo")
+            if hp_cur is not None and (hp_best is None or hp_cur < hp_best):
+                best_direct = dc
+
+    conditional_cands.sort(key=lambda t: t[0])
+
+    if best_direct is not None:
+        out = dict(best_direct)
+        if conditional_cands:
+            bonus_notes = []
+            for _, _, b_txt in conditional_cands:
+                if b_txt and b_txt not in bonus_notes:
+                    bonus_notes.append(b_txt)
+            if bonus_notes:
+                out["acara"] = f"{out['acara']} • {' '.join(bonus_notes)}"[:360]
+        out["allRules"] = all_rules_clean
+        return out
+
+    if conditional_cands:
+        best_cond = dict(conditional_cands[0][1])
+        if len(conditional_cands) > 1:
+            extra_conds = [c[2] for c in conditional_cands[1:] if c[2]]
+            if extra_conds:
+                best_cond["acara"] = f"{best_cond['acara']} • {' '.join(extra_conds)}"[:360]
+        best_cond["allRules"] = all_rules_clean
+        return best_cond
+
+    return None
+
+
 def query_promotion_checked(kind: str, code: str, cookie: str, account: str, normal_price: int, timeout: float = 3.0) -> Dict[str, Any]:
     """
-    Menarik Detail Promo Live dari StoreHub MDS Retailing (`checkItemPromotion`).
-    Mengembalikan `{"checked": bool, "promo": dict | None, "rawCount": int}` agar pemanggil tahu
-    bedanya antara 'API gagal/offline' (`checked=False`) vs 'MDS mengonfirmasi TIDAK ADA PROMO / Harga Normal' (`checked=True, promo=None`).
-    Mendukung penuh:
-    - Line Discount (%) -> mis. MUKU SBY 30%
-    - Special Price (ActionId='Others' / 'Line Discount', DiscountType='Disc. Amount', BR-NAME 'BR - ... - SP - 1 - 129000.00')
-    - Potongan Nominal (Disc. Amount non-SP)
-    - Promo Bundling / Bersyarat (Buy 2, B1G1, B2G1, Min. Belanja)
+    Menarik Detail Promo Live (`checkItemPromotion`) dan mengklasifikasikannya secara presisi via `classify_mds_promotion_rows`.
+    Mengembalikan `{"checked": bool, "promo": dict | None, "rawCount": int, "rawPromos": list}`.
     """
     res = _storehub_action_post("promo", [kind, code], cookie, account, timeout=timeout)
     if not res.get("ok"):
-        return {"checked": False, "promo": None, "rawCount": 0, "offline": bool(res.get("offline")), "auth_failed": bool(res.get("auth_failed")), "action_expired": bool(res.get("action_expired"))}
+        return {
+            "checked": False,
+            "promo": None,
+            "rawCount": 0,
+            "rawPromos": [],
+            "offline": bool(res.get("offline")),
+            "auth_failed": bool(res.get("auth_failed")),
+            "action_expired": bool(res.get("action_expired")),
+        }
 
     promos: List[Dict[str, Any]] = []
     parsed_any = False
@@ -1021,139 +1458,10 @@ def query_promotion_checked(kind: str, code: str, cookie: str, account: str, nor
                 promos.extend([r for r in data if isinstance(r, dict)])
 
     if not promos:
-        return {"checked": parsed_any, "promo": None, "rawCount": 0}
+        return {"checked": parsed_any, "promo": None, "rawCount": 0, "rawPromos": []}
 
-    best: Optional[Dict[str, Any]] = None
-    for pr in promos:
-        brid = str(pr.get("BusinessRuleId") or pr.get("BRID") or "").strip()
-        dtype = str(pr.get("DiscountType") or "").strip()
-        msg = html.unescape(html.unescape(str(pr.get("Message") or "").strip()))
-        br_name = html.unescape(html.unescape(str(pr.get("BusinessRuleName") or "").strip()))
-        ev_desc = str(pr.get("EventDesc") or "").strip()
-        action_id = str(pr.get("ActionId") or pr.get("ActionID") or "").strip()
-        action_low = action_id.lower()
-        ev_low = ev_desc.lower()
-
-        clean_ev = "" if ev_low in ("scan item", "scan", "item", "order end") else ev_desc
-        if br_name and msg and br_name.lower() not in msg.lower():
-            acara = f"{br_name} — {msg}"[:260]
-        else:
-            acara = (br_name or msg or clean_ev or "Promo Live Store")[:260]
-
-        try:
-            pct = float(pr.get("DiscountPercentage") or 0)
-        except Exception:
-            pct = 0.0
-        try:
-            amt = float(pr.get("DiscountAmount") or 0)
-        except Exception:
-            amt = 0.0
-
-        rule_text = f"{br_name} {msg} {action_id} {dtype}".lower()
-
-        # 1. Deteksi Promo PWP / Tebus Murah / Group Discounted Item / Order End:
-        #    Contoh MDS: BR-NAME "2026 H1 SAVRO WALLET & BELT PWP 99,000", ACTION ID "Group Discounted Item", EVENT DESC "Order End".
-        #    HARGA BARANG UTAMA TETAP NORMAL (JANGAN DIPOTONG!), karena diskon Rp 100.900 berlaku untuk barang tebus murah!
-        is_pwp = bool(
-            re.search(r"\b(pwp|tebus\s*murah|purchase\s*with\s*purchase|gwp|free\s*gift|hadiah|voucher|cashback)\b", rule_text)
-            or ("group" in action_low)
-            or ("order end" in ev_low)
-        )
-
-        # 2. Deteksi Promo Bundling / Bersyarat (Buy 2, B1G1, B2G1, Min. Belanja, Transaction)
-        is_conditional_bundle = bool(
-            re.search(
-                r"\b(buy\s*[2-9]|beli\s*[2-9]|buy\s*1\s*get\s*1|b1g1|b2g1|get\s*\d|gratis\s*\d|"
-                r"min(?:imal)?\.?\s*(?:belanja|pembelian|trx|transaksi|\d+\s*pcs)|bundle|bundling|paket)\b",
-                rule_text,
-            )
-            or ("transaction" in action_low)
-        )
-
-        # 3. Promo langsung potong harga satuan barang: HANYA untuk Line Discount atau SP (Others) pada Scan Item (BUKAN Group/Order End/PWP!)
-        is_direct_item_discount = (not is_pwp) and (not is_conditional_bundle) and (
-            (not action_low)
-            or ("line" in action_low)
-            or (action_low in ("others", "other", "special price", "item discount"))
-        )
-
-        is_pct = ("percent" in dtype.lower() and pct > 0) or (pct > 0 and amt <= 0)
-        is_amt = (any(k in dtype.lower() for k in ("amount", "price", "rupiah", "special", "nett")) and amt > 0) or (amt > 0 and not is_pct)
-
-        promo_meta = {
-            "brid": brid,
-            "brName": br_name,
-            "message": msg,
-            "discType": dtype,
-            "discAmount": amt,
-            "discPercentage": pct,
-            "actionId": action_id,
-            "eventDesc": ev_desc,
-        }
-
-        cand: Optional[Dict[str, Any]] = None
-        if is_pwp:
-            # Ekstrak harga tebus murah bila tertulis di BR-NAME (mis. "PWP 99,000" -> "PWP Rp 99.000")
-            m_pwp_price = re.search(r"pwp\s*(?:rp\.?\s*)?(\d{2,3}[.,]\d{3})", br_name, re.IGNORECASE)
-            pwp_badge = f"PWP Rp {m_pwp_price.group(1).replace(',', '.')}" if m_pwp_price else "PWP / TEBUS MURAH"
-            cand = {
-                "hargaPromo": None,
-                "diskon": pwp_badge,
-                "discountType": "PWP / TEBUS MURAH",
-                "acara": acara,
-                "promoDetail": promo_meta,
-            }
-        elif is_conditional_bundle:
-            cand = {
-                "hargaPromo": None,
-                "diskon": (br_name or msg)[:40],
-                "discountType": "BUNDLING",
-                "acara": acara,
-                "promoDetail": promo_meta,
-            }
-        elif is_pct and is_direct_item_discount and normal_price > 0 and 1 <= pct <= 95:
-            hp = int(round((normal_price * (100 - pct)) / 100))
-            if 0 < hp < normal_price:
-                pct_str = f"{int(pct)}%" if pct == int(pct) else f"{pct:g}%"
-                cand = {
-                    "hargaPromo": hp,
-                    "diskon": pct_str,
-                    "discountType": "PERCENT",
-                    "acara": acara,
-                    "promoDetail": promo_meta,
-                }
-        elif is_amt and is_direct_item_discount and amt > 0:
-            # Deteksi apakah amt adalah HARGA JADI (Special Price / SP) atau POTONGAN NOMINAL!
-            # Di MDS Retailing: BR-NAME "BR - 483233872 - SP - 1 - 129000.00" atau ActionId="Others" dengan amt Rp 129.000 adalah HARGA SPESIAL!
-            has_sp_marker = any(k in dtype.lower() for k in ("special", "fixed", "nett", "price")) or bool(
-                re.search(r"(?:\b|-)(?:sp|special\s*price|harga\s*spesial)(?:\b|-|\d)", f"{msg} {br_name}", re.IGNORECASE)
-            )
-            is_others_sp = ("other" in action_id.lower()) and (normal_price <= 0 or (amt >= normal_price * 0.2 and amt < normal_price))
-            is_sp = has_sp_marker or is_others_sp
-            hp = int(round(amt)) if (is_sp or normal_price <= 0) else int(round(normal_price - amt))
-            if hp > 0 and (normal_price <= 0 or hp < normal_price):
-                cand = {
-                    "hargaPromo": hp,
-                    "diskon": f"SP {hp}" if is_sp else f"POT Rp {int(round(amt)):,}".replace(",", "."),
-                    "discountType": f"HARGA SPESIAL {hp}" if is_sp else "SPECIAL_PRICE",
-                    "acara": acara,
-                    "promoDetail": promo_meta,
-                }
-        elif (msg or br_name) and re.search(r"(buy|beli|get|gratis|disc|diskon|promo|off|%)", f"{msg} {br_name}", re.IGNORECASE):
-            cand = {
-                "hargaPromo": None,
-                "diskon": (br_name or msg)[:40],
-                "discountType": "BUNDLING",
-                "acara": acara,
-                "promoDetail": promo_meta,
-            }
-
-        if cand:
-            if not best:
-                best = cand
-            elif cand["hargaPromo"] is not None and (best["hargaPromo"] is None or cand["hargaPromo"] < best["hargaPromo"]):
-                best = cand
-    return {"checked": True, "promo": best, "rawCount": len(promos)}
+    best = classify_mds_promotion_rows(promos, normal_price)
+    return {"checked": True, "promo": best, "rawCount": len(promos), "rawPromos": promos}
 
 
 def query_promotion(kind: str, code: str, cookie: str, account: str, normal_price: int, timeout: float = 3.0) -> Optional[Dict[str, Any]]:
@@ -2781,16 +3089,19 @@ def run_fast_stock(
 
     live_normal = (_extract_item_price(primary_raw) if primary_raw else None) or normal_hint
 
-    # Jika harga normal live berbeda dari hint awal (atau hint awal 0), re-query promo bila persen / UPC fallback
+    # Jika harga normal live berbeda dari hint awal, hitung ulang promo langsung di memori dari rawPromos (0ms!)
+    raw_promos_list = p_res.get("rawPromos") or []
+    if raw_promos_list and live_normal > 0 and live_normal != normal_hint:
+        live_promo = classify_mds_promotion_rows(raw_promos_list, live_normal)
+
+    # Jika SKU belum mengembalikan promo sama sekali dan ada barcode UPC, coba fallback UPC 1x
     live_bc = str((primary_raw or {}).get("VendorBarcode") or existing_bc or "").strip()
-    if (not live_promo and live_bc) or (live_normal > 0 and live_normal != normal_hint):
+    if not raw_promos_list and live_bc:
         try:
-            probe_kind = "upc" if (not live_promo and live_bc) else "sku"
-            probe_code = live_bc if probe_kind == "upc" else clean_sku
-            p_retry = query_promotion_checked(probe_kind, probe_code, cookie, owner_acc, live_normal, timeout=2.5)
+            p_retry = query_promotion_checked("upc", live_bc, cookie, owner_acc, live_normal, timeout=2.5)
             if p_retry.get("checked"):
                 promo_checked = True
-                if p_retry.get("promo") or probe_kind == "sku":
+                if p_retry.get("promo"):
                     live_promo = p_retry.get("promo")
         except Exception:
             pass

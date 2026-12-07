@@ -811,9 +811,9 @@ export default function CekHargaPage() {
                     {/* ── AREA HARGA (Besar, Jelas, & Kontras Tinggi) ── */}
                     <div className="flex flex-col items-center w-full">
                       {hasHargaPromo ? (
-                        <div className="flex flex-col items-center gap-1">
-                          <p className="text-[11px] font-black text-slate-400 tracking-widest uppercase mb-0.5">
-                            HARGA PROMO RESMI
+                        <div className="flex flex-col items-center gap-1 w-full max-w-sm">
+                          <p className="text-[11px] font-black text-emerald-700 tracking-widest uppercase mb-0.5">
+                            HARGA PROMO SATUAN (BELI 1 PCS)
                           </p>
                           <span className="text-lg sm:text-xl font-bold text-slate-400 line-through decoration-rose-500/60 decoration-2">
                             {formatRupiah(product.hargaNormal)}
@@ -831,6 +831,11 @@ export default function CekHargaPage() {
                               </span>
                             )}
                           </div>
+                          {product.acara && (
+                            <p className="mt-3 w-full rounded-xl bg-emerald-50/90 border border-emerald-200 px-3.5 py-2 text-xs font-bold text-emerald-950 text-center leading-relaxed">
+                              {product.acara}
+                            </p>
+                          )}
                         </div>
                       ) : isOnPromo ? (
                         <div className="flex flex-col items-center gap-3 w-full max-w-sm">
@@ -848,10 +853,10 @@ export default function CekHargaPage() {
                               {product.discountType || product.diskon || "PROMO SPESIAL"}
                             </div>
                             <p className="text-purple-950 font-black text-base sm:text-lg text-center leading-tight">
-                              {product.discountType || (isBogoPromo ? "Promo Beli X Gratis Y" : "Promo Diskon Khusus")}
+                              {product.discountType || (isBogoPromo ? "Promo Beli X Gratis Y" : "Promo Bersyarat Kasir")}
                             </p>
-                            <p className="text-xs text-purple-700 font-bold text-center mt-1.5">
-                              🎉 Promo otomatis terhitung di kasir saat pembayaran
+                            <p className="text-xs text-purple-800 font-bold text-center mt-1.5 leading-relaxed">
+                              {product.acara || "Promo berlaku sesuai syarat & ketentuan di kasir saat pembayaran."}
                             </p>
                           </div>
                         </div>

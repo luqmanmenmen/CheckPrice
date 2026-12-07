@@ -2166,3 +2166,37 @@ Semua aksi dipicu secara instan via GitHub Actions Cloud Runner tanpa membebani 
   2. Pesan JSON API yang ditampilkan ke layar pengguna.
   3. Caption / balasan otomatis bot WhatsApp.
 - **WAJIB GANTI DENGAN:** **`Server`** atau **`luqman.org`**.
+
+
+---
+
+## 38. Arsitektur Zero-Fail Live Stock, Harga, Promo & Image Healer (`a70e0b8`, `b8bd8e7`, `582d3ff`)
+
+- **Temuan Kritis Mekanisme Sesi & Build Server Toko:**
+  1. **JWT `mso_session` 2-Lapis:** `accessToken` di dalam `mso_session` hanya hidup **15 menit (`900 detik`)** saat idle, sedangkan `refreshToken` hidup **7 hari**.
+  2. **Perubahan Build Turbopack (16+ Chunk JS):** Action `checkItemDetail`, `checkItemStock`, dan `checkItemPromotion` berada di urutan chunk akhir (`[14]`), sehingga pemindaian lama `[:10]` tidak pernah menemukannya saat server toko deploy build baru.
+- **5 Lapis Pengaman Anti-Gagal yang Ditanamkan:**
+  1. **Proactive JWT Expiry Inspector (`_is_mso_cookie_usable` di `storehub_live_engine.py`):** Memeriksa struktur JSON & `exp` JWT `refreshToken` sebelum request ditembak; cookie rusak/kedaluwarsa langsung memicu login bersih tanpa membuang percobaan.
+  2. **Reverse Full-Chunk Auto-Resolver + Shared Turso Hash Registry (`secrets/storehub_action_hashes.json`):** Memindai chunk dari belakang (`reversed`), mendeteksi redirect `/login` lebih awal tanpa mengunduh chunk yang salah, tidak berhenti sebelum ke-3 hash ditemukan penuh, serta membagikan hash terbaru lintas Vercel (`storehub_live_engine.py`) ↔ GitHub Actions (`morning_full_sweep.py`).
+  3. **Anti Double-Expiry (`auth_failed` + `action_expired` Berurutan, Bukan `elif`):** Diterapkan seragam di `storehub_live_engine.py`, `morning_full_sweep.py` (`probe_store_online` memakai SKU canary sesuai akun aktif SUKO/Mu+Ku), `suko_auto_share.py`, dan `runner_guardian.py` (kini me-refresh kedua akun SUKO & Mu+Ku ke Turso Storage).
+  4. **Fallback `Next-Router-State-Tree` & Fix `NULLIF("imageUrl", '')`:** Otomatis retry tanpa header state tree bila format route server berubah (`HTTP 400/500`), serta mencegah string kosong `""` menghalangi penulisan foto baru di SQLite/Turso.
+  5. **Sinkronisasi Penuh `heal-image` & `live-stock` (`route.ts` & `page.tsx`):** Meneruskan `targetColor` + `force` ke `run_heal_image` (termasuk tarik `StyleCode`/`VendorBarcode` live untuk SKU baru), menaikkan batas timeout ke `14s` untuk kondisi pagi sehabis idle, dan memastikan `stok`, `hargaNormal`, serta `hargaPromo` di UI & IndexedDB selalu 100% identik dengan server toko.
+
+
+---
+
+## 39. Mesin Klasifikasi Promo Tunggal & S&K Real Kasir (`classify_mds_promotion_rows`) — Anti Rancu SP vs Paket vs PWP
+
+- **3 Akar Masalah Kritis yang Ditemukan & Dituntaskan Total:**
+  1. **`EventDesc == "Order End"` BUKAN PWP (`storehub_live_engine.py`):** Di sistem kasir toko, `"Order End"` hanya berarti aturan diskon dievaluasi saat subtotal transaksi (dipakai oleh mayoritas `Special Price`, mis. SKU `72148913` `JEG-HN3B` `BR - 489236322 - SP - 1 - 99000.00`). Sebelumnya aturan ini salah diklasifikasikan sebagai `PWP / TEBUS MURAH` dengan `hargaPromo = None`.
+  2. **`ActionID == "Special Price"` Tanpa Kata `"SP"` di Nama Rule (`morning_full_sweep.py`):** Sebelumnya `parse_storehub_promotion_rows()` tidak memeriksa `ActionID == "Special Price"`, sehingga rule seperti `CV Regular Promotion December` (`DiscountAmount = 159900` pada harga `199900`) salah dikurangi `199900 - 159900 = Rp 40.000` (`POT Rp 159.900`) alih-alih `Harga Spesial Rp 159.900`.
+  3. **Update Kolom Promo Parsial & Trap Substring `"NORMAL"` (`suko_auto_share.py` & `isNormalPriceTerm`):** `suko_auto_share.py` sebelumnya hanya memperbarui `hargaPromo` dan `diskon` tanpa `discountType` & `acara`, sedangkan `isNormalPriceTerm` memakai `.includes("NORMAL")` yang berisiko menghapus promo sah jika kalimat S&K memuat kata `"normal"`.
+- **Arsitektur Baru yang Wajib Dipertahankan:**
+  1. **Satu Mesin Kanonik (`classify_mds_promotion_rows` di `storehub_live_engine.py`, dipakai bersama oleh `morning_full_sweep.py` dan `suko_auto_share.py`):**
+     - `SP - 1 - <PRICE>` atau `ActionID == "Special Price"` / `"Others"` (1 pcs) -> **Harga Spesial Satuan Langsung** (`hargaPromo = <PRICE>`, `diskon = "SP Rp ..."`, `discountType = "HARGA SPESIAL Rp ..."`).
+     - `SP - <N>=2 - <TOTAL>` (mis. `SP - 2 - 160000.00`) -> **Paket Multi-Pcs Bersyarat** (`hargaPromo = None` untuk 1 pcs, `diskon = "BELI 2 Rp 160.000"`, `discountType = "PAKET BELI 2 JADI Rp 160.000"`, S&K jelas per pcs).
+     - `ActionID == "Group Free Item"` / `Disc. Item` / `B1G1` / `B2G1` -> **Promo Gratis Produk** (`hargaPromo = None`, `diskon = "BELI 2 GRATIS 1"`, lengkap S&K jumlah ambil vs bayar).
+     - `ActionID == "Line Discount"` + `Disc. Percentage` -> **Diskon Persen Satuan Langsung** (`hargaPromo = round(normal * (100 - pct) / 100)`, `diskon = "DISKON 30%"`).
+     - `ActionID == "Group Discounted Item"` atau eksplisit `PWP` / `TEBUS MURAH` -> **Program Tebus Murah (PWP) Sejati**. Bila produk memiliki **Dual Promo** (mis. Sepatu SAVRO punya `SP - 1 - 299000` SEKALIGUS hak `PWP Wallet/Belt 99,000`), harga utama produk wajib menampilkan **`Rp 299.000`** dan hak bonus PWP digabungkan secara jelas ke kotak S&K (`acara`).
+     - `_sanitize_public_promo_note()` membersihkan kode internal `BR - ...`, teks `"You Have got discount !!!"`, `"Order End"`, serta menjamin **0% kebocoran nama vendor internal**.
+  2. **Pembersihan Massal Database Turso (`2.322` SKU / `572` grup artikel):** Seluruh baris tercemar di `"Product"` dan `"CatalogArticle"` telah diverifikasi ulang 100% live (`0` gagal) terhadap server toko.
