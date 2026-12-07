@@ -30,6 +30,7 @@ import {
   SubBrandCount,
   getBrandGroupMeta,
 } from "@/lib/productTaxonomy";
+import { BrandLogoBadge } from "@/components/BrandLogoBadge";
 
 export type PriceSortValue = "DEFAULT" | "ASC" | "DESC";
 export type QuickResultFilter = "ALL" | "STOCK" | "PROMO";
@@ -609,19 +610,20 @@ export function ShopeeFilterDrawer({
 
             {isMonostoreDraft ? (
               <div className="rounded-xl border border-orange-200 bg-orange-50/60 px-3 py-2.5 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className="w-6 h-6 rounded-full bg-orange-600 text-white flex items-center justify-center shrink-0">
-                    <Check className="w-3.5 h-3.5 stroke-[3]" />
-                  </span>
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <BrandLogoBadge brandName={draft.brandGroup} size="md" />
                   <div className="min-w-0">
                     <div className="text-xs font-black text-slate-900">
-                      {draft.brandGroup} <span className="text-[10px] font-bold text-orange-700">(Monostore • 1 Merk)</span>
+                      Monostore <span className="text-[10px] font-bold text-orange-700">• 1 Merk Resmi</span>
                     </div>
                     <p className="text-[10px] text-slate-500 font-medium">
                       Toko {draft.brandGroup} hanya memiliki 1 merk resmi.
                     </p>
                   </div>
                 </div>
+                <span className="w-5 h-5 rounded-full bg-orange-600 text-white flex items-center justify-center shrink-0">
+                  <Check className="w-3 h-3 stroke-[3]" />
+                </span>
               </div>
             ) : (
               <div className="space-y-2.5">
@@ -678,16 +680,17 @@ export function ShopeeFilterDrawer({
                             };
                           })
                         }
-                        className={`relative rounded-lg border px-2 py-2 text-center transition-all cursor-pointer ${
+                        className={`relative rounded-lg border px-1.5 py-2 text-center transition-all cursor-pointer flex flex-col items-center justify-center gap-1 ${
                           isSelected
                             ? "border-orange-600 bg-orange-50/75 text-orange-950 font-black"
                             : "border-slate-200 bg-slate-50/70 text-slate-700 hover:bg-slate-100 font-bold"
                         }`}
                       >
                         {isSelected && <SelectedCornerCheck />}
-                        <div className="text-[10px] truncate leading-tight">{b.name}</div>
+                        <BrandLogoBadge brandName={b.name} size="xs" compact />
+                        <div className="text-[10px] truncate w-full leading-tight">{b.name}</div>
                         {b.count > 0 && (
-                          <div className="text-[9px] text-slate-400 font-semibold tabular-nums">
+                          <div className="text-[9px] text-slate-400 font-semibold tabular-nums leading-none">
                             {b.count.toLocaleString("id-ID")}
                           </div>
                         )}

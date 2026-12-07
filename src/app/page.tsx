@@ -21,6 +21,7 @@ import {
   ShopeeFilterDrawer,
   type CatalogFilterPayload,
 } from "@/components/ShopeeFilterDrawer";
+import { StoreAndBrandLogoPair } from "@/components/BrandLogoBadge";
 import { isValidRetailArticle, isIgnoredCatalogProduct } from "@/lib/smartSearchEngine";
 import { createPortal } from "react-dom";
 import {
@@ -4463,21 +4464,11 @@ export default function Home() {
                     <span className="text-[9px] sm:text-[10px] font-mono font-bold bg-slate-900 text-white px-1.5 py-0.5 rounded">
                       {cleanArticle || p.sku}
                     </span>
-                    <span className={`inline-flex items-center gap-1 text-[9px] font-black px-1.5 py-0.5 rounded border ${brandMeta.badgeClass}`}>
-                      {brandMeta.logoUrl && (
-                        <img
-                          src={brandMeta.logoUrl}
-                          alt={brandMeta.shortLabel}
-                          className="w-3.5 h-3.5 rounded-[3px] object-cover bg-white shrink-0"
-                        />
-                      )}
-                      <span>{brandMeta.shortLabel}</span>
-                    </span>
-                    {brandGroup === "MUKU" && subBrandLabel && subBrandLabel !== "MUKU" && (
-                      <span className="text-[9px] font-bold bg-[#A54F2C]/10 text-[#A54F2C] border border-[#A54F2C]/25 px-1.5 py-0.5 rounded whitespace-normal break-words">
-                        {subBrandLabel}
-                      </span>
-                    )}
+                    <StoreAndBrandLogoPair
+                      brandGroup={brandGroup}
+                      subBrand={subBrandLabel}
+                      size="xs"
+                    />
                     {variantCount > 1 && (
                       <span className="text-[9px] font-bold bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded">
                         {variantCount} var
@@ -4846,6 +4837,7 @@ export default function Home() {
         const activeColorUpper = (parsedInfo.color || "STANDAR").toUpperCase();
         const productBrandGroup = classifyBrandGroup(product);
         const productBrandMeta = getBrandGroupMeta(productBrandGroup);
+        const productSubBrand = getNormalizedSubBrand(product);
         const productCatKey = classifyProductCategory(product);
         const productCatLabel = CATEGORY_LABELS[productCatKey];
 
@@ -5065,20 +5057,17 @@ export default function Home() {
                   <ArrowLeft className="w-3.5 h-3.5" />
                   <span>Kembali</span>
                 </button>
-                <div className="flex items-center gap-1.5 text-xs text-slate-500 min-w-0">
-                  <span className={`inline-flex items-center gap-1 text-[10px] font-black px-2 py-0.5 rounded border shrink-0 ${productBrandMeta.badgeClass}`}>
-                    {productBrandMeta.logoUrl && (
-                      <img
-                        src={productBrandMeta.logoUrl}
-                        alt={productBrandMeta.shortLabel}
-                        className="w-3.5 h-3.5 rounded-[3px] object-cover bg-white shrink-0"
-                      />
-                    )}
-                    <span>{productBrandMeta.shortLabel}</span>
-                  </span>
-                    {product.dept && product.dept.toUpperCase() !== "MDS RETAIL" && (
-                      <span className="font-semibold text-slate-600 whitespace-normal break-words hidden sm:inline">
-                        {product.dept}
+                <div className="flex items-center gap-1.5 text-xs text-slate-500 min-w-0 flex-wrap">
+                  <StoreAndBrandLogoPair
+                    brandGroup={productBrandGroup}
+                    subBrand={productSubBrand}
+                    size="md"
+                  />
+                  {product.dept &&
+                    product.dept.toUpperCase() !== "MDS RETAIL" &&
+                    product.dept.toUpperCase() !== (productSubBrand || "").toUpperCase() && (
+                      <span className="font-semibold text-slate-500 whitespace-normal break-words hidden lg:inline text-[11px]">
+                        • {product.dept}
                       </span>
                     )}
                 </div>
@@ -5221,6 +5210,11 @@ export default function Home() {
                 {/* Judul & Ringkasan + Strip Review Warna Cepat Dekat Foto */}
                 <div className="space-y-2.5">
                   <div className="flex flex-wrap items-center gap-1.5">
+                    <StoreAndBrandLogoPair
+                      brandGroup={productBrandGroup}
+                      subBrand={productSubBrand}
+                      size="sm"
+                    />
                     <span className="text-[11px] font-bold bg-slate-100 text-slate-700 px-2.5 py-0.5 rounded-full">
                       {productCatLabel}
                     </span>

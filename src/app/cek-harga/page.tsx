@@ -5,6 +5,8 @@ import dynamic from "next/dynamic";
 import { Tag, Sparkles, AlertCircle, Camera, RefreshCw, Zap, Gift, Percent, Barcode, Loader2 } from "lucide-react";
 import ProductImageSlider from "@/components/ProductImageSlider";
 import { isValidRetailArticle } from "@/lib/smartSearchEngine";
+import { StoreAndBrandLogoPair } from "@/components/BrandLogoBadge";
+import { classifyBrandGroup, getBrandGroupMeta, getNormalizedSubBrand } from "@/lib/productTaxonomy";
 
 // Engine TextScanner — scan teks SKU 8 digit
 const TextScanner = dynamic(() => import("@/components/TextScanner"), { ssr: false });
@@ -694,6 +696,9 @@ export default function CekHargaPage() {
         product &&
         (() => {
           const { name, color, size } = parseProductInfo(product);
+          const kioskBrandGroup = classifyBrandGroup(product);
+          const kioskBrandMeta = getBrandGroupMeta(kioskBrandGroup);
+          const kioskSubBrand = getNormalizedSubBrand(product);
 
           // Kode artikel bersih untuk badge samping SKU
           let articleDisplay = product.article ? product.article.trim() : "";
@@ -727,10 +732,16 @@ export default function CekHargaPage() {
             <div className="fixed inset-0 z-[90] bg-gradient-to-b from-slate-50 via-white to-slate-100 flex flex-col items-center justify-between p-4 sm:p-6 overflow-y-auto">
               {/* Logo & Judul Toko */}
               <header className="w-full max-w-lg text-center pt-2 mb-3 flex flex-col items-center shrink-0">
-                <img src="/suko-logo.png" alt="SUKO" className="h-10 sm:h-11 object-contain drop-shadow-xs mb-1.5" />
+                <div className="mb-2 flex items-center justify-center">
+                  <StoreAndBrandLogoPair
+                    brandGroup={kioskBrandGroup}
+                    subBrand={kioskSubBrand}
+                    size="md"
+                  />
+                </div>
                 <div className="inline-flex items-center gap-1.5 bg-slate-900 text-white px-3.5 py-1 rounded-full text-[11px] font-black tracking-widest uppercase">
                   <Sparkles className="w-3.5 h-3.5 text-amber-300" />
-                  Cek Harga Resmi Toko
+                  Cek Harga Resmi {kioskBrandMeta.shortLabel}
                 </div>
               </header>
 
@@ -768,8 +779,12 @@ export default function CekHargaPage() {
                   )}
 
                   <div className="p-5 sm:p-7 flex flex-col items-center text-center">
-                    <div className="inline-block bg-slate-100 text-slate-600 px-3 py-1 rounded-full text-[11px] font-black tracking-widest uppercase mb-2">
-                      {product.brand || product.dept || "SUKO"}
+                    <div className="mb-2.5 flex items-center justify-center">
+                      <StoreAndBrandLogoPair
+                        brandGroup={kioskBrandGroup}
+                        subBrand={kioskSubBrand}
+                        size="md"
+                      />
                     </div>
 
                     {/* Judul Produk */}
