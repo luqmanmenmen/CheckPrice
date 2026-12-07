@@ -1219,6 +1219,22 @@ def classify_mds_promotion_rows(promos: List[Dict[str, Any]], normal_price: int)
             badge_bg = f"BELI {buy_n} GRATIS {free_n}"
             unit_ref = f" ({_fmt_rp_int(norm_p)}/pcs)" if norm_p > 0 else ""
             note_sfx = f" Program: {extra_note}." if extra_note else ""
+            # Deteksi aturan hybrid pilihan di kasir (mis. "B1 DISC 30% ATAU B1G1" atau "B1D20 B2G1")
+            m_hybrid_choice = re.search(
+                r"\b(?:b1\s*)?(?:disc|diskon|d)\s*(\d{1,2})\s*%?\s*(?:atau|or|/|\s+)\s*(?:b[1-9]\s*g[1-9]|buy\s*[1-9]\s*get\s*[1-9]|beli\s*[1-9]\s*gratis\s*[1-9])\b",
+                combined_low,
+            )
+            if m_hybrid_choice:
+                opt_pct = int(m_hybrid_choice.group(1))
+                acara_bg = (
+                    f"Syarat & Ketentuan: Pilihan Promo — Beli 1 pcs mendapat Diskon {opt_pct}% "
+                    f"ATAU Promo {badge_bg} (ambil {total_take} pcs cukup bayar {buy_n} pcs di kasir).{note_sfx}"
+                )[:320]
+            else:
+                acara_bg = (
+                    f"Syarat & Ketentuan: Promo {badge_bg} — ambil {total_take} pcs produk bertanda promo ini, "
+                    f"cukup bayar {buy_n} pcs di kasir. Pembelian 1 pcs saja berlaku harga satuan asli{unit_ref}.{note_sfx}"
+                )[:320]
             conditional_cands.append((
                 12,
                 {
@@ -1226,13 +1242,10 @@ def classify_mds_promotion_rows(promos: List[Dict[str, Any]], normal_price: int)
                     "hargaPromo": None,
                     "diskon": badge_bg,
                     "discountType": badge_bg,
-                    "acara": (
-                        f"Syarat & Ketentuan: Promo {badge_bg} — ambil {total_take} pcs produk bertanda promo ini, "
-                        f"cukup bayar {buy_n} pcs di kasir. Pembelian 1 pcs saja berlaku harga satuan asli{unit_ref}.{note_sfx}"
-                    )[:320],
+                    "acara": acara_bg,
                     "promoDetail": promo_meta,
                 },
-                f"Tersedia juga Promo {badge_bg} (ambil {total_take} pcs bayar {buy_n} pcs).",
+                f"Tersedia juga Promo {badge_bg} (ambil {total_take} pcs bayar {buy_n} pcs){f' [{extra_note}]' if extra_note else ''}.",
             ))
             continue
 
@@ -1266,7 +1279,7 @@ def classify_mds_promotion_rows(promos: List[Dict[str, Any]], normal_price: int)
                 continue
 
         m_multibuy_disc = re.search(
-            r"\b(?:b([2-9])\s*d(\d{1,2})|(?:buy|beli)\s*([2-9])\s*(?:pcs\s*)?(?:disc|diskon|get)\s*(\d{1,2})\s*%)",
+            r"\b(?:b([2-9])\s*d(\d{1,2})|(?:buy|beli)\s*([2-9])\s*(?:\+\s*|or\s+more\s+|ke\s*atas\s+)?(?:pcs\s*)?(?:disc|diskon|get)\s*(\d{1,2})\s*%)",
             combined_low,
         )
         is_cond_other = bool(m_multibuy_disc) or ("transaction" in action_low) or bool(
@@ -1410,7 +1423,20 @@ def classify_mds_promotion_rows(promos: List[Dict[str, Any]], normal_price: int)
     if conditional_cands:
         best_cond = dict(conditional_cands[0][1])
         if len(conditional_cands) > 1:
-            extra_conds = [c[2] for c in conditional_cands[1:] if c[2]]
+            extra_conds: List[str] = []
+            primary_sig = (best_cond.get("kind"), best_cond.get("diskon"))
+            primary_acara_low = str(best_cond.get("acara") or "").lower()
+            for _, c_dict, c_bonus in conditional_cands[1:]:
+                c_sig = (c_dict.get("kind"), c_dict.get("diskon"))
+                if c_sig == primary_sig:
+                    # Jangan ulangi "Tersedia juga BELI 1 GRATIS 1" jika promo utama sudah BELI 1 GRATIS 1;
+                    # cukup tambahkan catatan program unik jika belum tercakup
+                    c_note = str((c_dict.get("promoDetail") or {}).get("note") or "").strip()
+                    if c_note and c_note.lower() not in primary_acara_low:
+                        extra_conds.append(f"Detail tambahan: {c_note}.")
+                        primary_acara_low += " " + c_note.lower()
+                elif c_bonus and c_bonus not in extra_conds:
+                    extra_conds.append(c_bonus)
             if extra_conds:
                 best_cond["acara"] = f"{best_cond['acara']} • {' '.join(extra_conds)}"[:360]
         best_cond["allRules"] = all_rules_clean

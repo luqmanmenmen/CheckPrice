@@ -121,26 +121,32 @@ def set_active_account(account: str) -> str:
     return key
 
 
+def resolve_store_group_from_row(row: Optional[Dict[str, Any]]) -> str:
+    """Klasifikasi konsep toko 100% deterministik: SUKO | ZES | MUKU."""
+    if not row:
+        return "MUKU"
+    b_up = f"{row.get('brand') or ''} {row.get('dept') or ''}".upper()
+    if "SUKO" in b_up:
+        return "SUKO"
+    if "ZES" in b_up:
+        return "ZES"
+    if "SUKO" in str(row.get("description") or "").upper():
+        return "SUKO"
+    return "MUKU"
+
+
 def resolve_owner_account_from_row(row: Optional[Dict[str, Any]]) -> str:
     """
-    Penentuan pemilik toko 100% DETERMINISTIK (Pure Python) berdasarkan Brand/Dept:
-    - 'suko' : Brand/Dept mengandung SUKO -> akun role M223515
-    - 'zes'  : Brand/Dept mengandung ZES  -> slot akun role ZES
-    - 'muku' : Selain SUKO & ZES          -> akun role M223708
+    Penentuan akun server pemilik stok & promo fisik 100% deterministik:
+    - 'suko' : Produk Monostore SUKO -> akun role M223515
+    - 'muku' : Produk Multibrand Mu+Ku DAN Monostore ZES -> akun role M223708
+               (terbukti faktual di server kasir: stok fisik & promo ZES berada di akun Mu+Ku!).
     """
-    if not row:
-        return "muku"
-    b_up = str(row.get("brand") or "").upper()
-    d_up = str(row.get("dept") or "").upper()
-    if "SUKO" in b_up or "SUKO" in d_up:
-        return "suko"
-    if "ZES" in b_up or "ZES" in d_up:
-        return "zes"
-    return "muku"
+    return "suko" if resolve_store_group_from_row(row) == "SUKO" else "muku"
 
 
 def _is_muku_row(row: Optional[Dict[str, Any]]) -> bool:
-    """Mengembalikan True bila baris produk milik toko Multibrand Mu+Ku (di luar Monostore SUKO & ZES)."""
+    """Mengembalikan True bila baris produk dikelola oleh akun role Mu+Ku (termasuk Mu+Ku & ZES)."""
     return resolve_owner_account_from_row(row) == "muku"
 
 
@@ -879,6 +885,14 @@ def query_storehub_promotion(category: str, identifier: str, cookie: str) -> Lis
     untuk mengambil daftar promo live langsung dari server toko (dipakai khusus Mu+Ku yang tidak punya file Excel promo!).
     """
     global ACTION_PROMO
+def query_storehub_promotion_checked(category: str, identifier: str, cookie: str) -> Tuple[bool, List[Dict[str, Any]]]:
+    """
+    Memanggil Server Action `checkItemPromotion` dan mengembalikan `(checked_ok, promos_list)`.
+    `checked_ok=True` HANYA bila server merespons HTTP 200 dengan struktur RSC JSON `"result"` yang sah
+    (sehingga aman membedakan antara error jaringan vs konfirmasi resmi kasir bahwa promo sudah berakhir).
+    """
+    if not cookie or not identifier:
+        return (False, [])
     headers = {
         "Accept": "text/x-component",
         "Content-Type": "text/plain;charset=UTF-8",
@@ -892,7 +906,7 @@ def query_storehub_promotion(category: str, identifier: str, cookie: str) -> Lis
     try:
         res = http_session.post(ITEM_CHECKER_URL, headers=headers, data=payload, allow_redirects=False, timeout=10)
     except Exception:
-        return []
+        return (False, [])
 
     if res.status_code == 404:
         with action_lock:
@@ -901,29 +915,46 @@ def query_storehub_promotion(category: str, identifier: str, cookie: str) -> Lis
         try:
             res = http_session.post(ITEM_CHECKER_URL, headers=headers, data=payload, allow_redirects=False, timeout=10)
         except Exception:
-            return []
+            return (False, [])
 
     if res.status_code != 200:
-        return []
+        return (False, [])
 
     promos_out: List[Dict[str, Any]] = []
+    parsed_result_ok = False
     for line in res.text.split("\n"):
         colon_idx = line.find(":")
         if 0 < colon_idx <= 3:
             try:
                 parsed = json.loads(line[colon_idx + 1:])
-                if not isinstance(parsed, dict) or parsed.get("error"):
+                if not isinstance(parsed, dict):
                     continue
-                data = parsed.get("result", {}).get("data")
-                if isinstance(data, dict):
-                    for _, rows in data.items():
-                        if isinstance(rows, list):
-                            for r in rows:
-                                if isinstance(r, dict):
-                                    promos_out.append(r)
+                if parsed.get("error"):
+                    return (False, [])
+                if "result" in parsed:
+                    res_obj = parsed.get("result") or {}
+                    if isinstance(res_obj, dict) and res_obj.get("success") is False:
+                        return (False, [])
+                    parsed_result_ok = True
+                    data = res_obj.get("data") if isinstance(res_obj, dict) else None
+                    if isinstance(data, dict):
+                        for _, rows in data.items():
+                            if isinstance(rows, list):
+                                for r in rows:
+                                    if isinstance(r, dict):
+                                        promos_out.append(r)
+                    elif isinstance(data, list):
+                        for r in data:
+                            if isinstance(r, dict):
+                                promos_out.append(r)
             except Exception:
                 continue
-    return promos_out
+    return (parsed_result_ok, promos_out)
+
+
+def query_storehub_promotion(category: str, identifier: str, cookie: str) -> List[Dict[str, Any]]:
+    _, rows = query_storehub_promotion_checked(category, identifier, cookie)
+    return rows
 
 
 def parse_storehub_promotion_rows(promos: List[Dict[str, Any]], normal_price: int) -> Optional[Dict[str, Any]]:
@@ -941,64 +972,69 @@ def sweep_muku_promotions_for_catalog(
     catalog_by_sku: Dict[str, Dict[str, Any]],
     cookie: str,
     max_minutes: int = 8,
-    max_articles: int = 2500,
+    max_articles: int = 3800,
 ) -> int:
     """
-    Menyapu harga promo LIVE khusus produk Mu+Ku lewat Server Action `checkItemPromotion`
-    (1x cek per artikel unik -> otomatis diwariskan ke semua size/warna dalam artikel Mu+Ku tersebut!).
-    Sangat cepat (~25 detik untuk 1.500 artikel) dan 100% bebas file Excel promo.
+    Menyapu harga promo & S&K LIVE (`checkItemPromotion`) untuk KETIGA TOKO:
+    - Saat `ACTIVE_ACCOUNT == 'suko'`: menyapu 100% seluruh artikel SUKO (~1.254 artikel dalam ~25 detik).
+    - Saat `ACTIVE_ACCOUNT == 'muku'`: menyapu seluruh artikel ZES (~1.022 artikel) + seluruh artikel Mu+Ku
+      yang memiliki stok > 0 / sedang berstatus promo di DB + brand prioritas Mu+Ku.
+    Otomatis membersihkan promo basi di DB ke Harga Normal bila server kasir mengonfirmasi promo telah berakhir!
     """
-    if ACTIVE_ACCOUNT != "muku" or not cookie:
+    if not cookie:
         return 0
 
     t0 = datetime.now()
+    is_muku_acc = ACTIVE_ACCOUNT == "muku"
     INVALID_ARTS = {"", "0", "-", "PRODUK BARU", "N/A", "NONE", "NULL"}
     art_to_rows: Dict[str, List[Dict[str, Any]]] = {}
     for sku, row in catalog_by_sku.items():
-        if not _is_muku_row(row):
+        owner = resolve_owner_account_from_row(row)
+        if (is_muku_acc and owner != "muku") or ((not is_muku_acc) and owner != "suko"):
             continue
         art = str(row.get("article") or "").strip().upper()
         key = art if art not in INVALID_ARTS else f"SKU:{sku}"
         art_to_rows.setdefault(key, []).append(row)
 
-    # Prioritaskan artikel Mu+Ku yang punya stok > 0 dulu, lalu yang punya foto/harga normal
-    ordered_articles = sorted(
-        art_to_rows.items(),
-        key=lambda kv: (
-            0 if any(int(r.get("stok") or 0) > 0 for r in kv[1]) else 1,
-            -sum(max(0, int(r.get("stok") or 0)) for r in kv[1]),
-        ),
-    )[:max_articles]
+    def _promo_sweep_priority(kv: Tuple[str, List[Dict[str, Any]]]):
+        _, rows = kv
+        has_stok = 0 if any(int(r.get("stok") or 0) > 0 for r in rows) else 1
+        has_db_promo = 0 if any(r.get("hargaPromo") or r.get("diskon") or r.get("discountType") for r in rows) else 1
+        is_zes = 0 if resolve_store_group_from_row(rows[0]) == "ZES" else 1
+        tot_stok = sum(max(0, int(r.get("stok") or 0)) for r in rows)
+        return (has_stok, has_db_promo, is_zes, -tot_stok)
 
+    ordered_articles = sorted(art_to_rows.items(), key=_promo_sweep_priority)[:max_articles]
     if not ordered_articles:
         return 0
 
-    print(f"\n🏷️ [MU+KU LIVE PROMO ENGINE] Memindai promo live StoreHub (`checkItemPromotion`) untuk {len(ordered_articles):,} artikel Mu+Ku...")
+    scope_label = "Mu+Ku & ZES" if is_muku_acc else "SUKO"
+    print(f"\n🏷️ [{scope_label} LIVE PROMO ENGINE] Memindai promo & S&K live (`checkItemPromotion`) untuk {len(ordered_articles):,} artikel {scope_label}...")
 
     def check_one_article(item_pair: Tuple[str, List[Dict[str, Any]]]):
         art_key, rows = item_pair
-        # Pilih SKU perwakilan yang punya stok > 0 & harga normal > 0
         rep = next((r for r in rows if int(r.get("stok") or 0) > 0 and _parse_money_int(r.get("hargaNormal")) > 0), rows[0])
         rep_sku = str(rep.get("sku") or "").strip()
         if not rep_sku:
             return None
-        promos = query_storehub_promotion("sku", rep_sku, cookie)
-        if not promos:
+        checked_ok, promos = query_storehub_promotion_checked("sku", rep_sku, cookie)
+        if not checked_ok:
             return None
+        if not promos:
+            return (art_key, rows, None)
         normal_p = _parse_money_int(rep.get("hargaNormal"))
         parsed = parse_storehub_promotion_rows(promos, normal_p)
-        if not parsed:
-            return None
         return (art_key, rows, parsed)
 
     found_articles = 0
-    promo_updates: List[Tuple[Optional[float], str, str, str, str, str]] = []
+    cleared_articles = 0
+    promo_updates: List[Tuple[Optional[float], Optional[str], Optional[str], Optional[str], str, str]] = []
     now_iso = datetime.now(timezone.utc).isoformat()
     chunk_sz = 120
 
     for i in range(0, len(ordered_articles), chunk_sz):
         if (datetime.now() - t0).total_seconds() / 60.0 >= max_minutes:
-            print(f"   ⏱️ Batas waktu sapuan promo Mu+Ku ({max_minutes} menit) tercapai.")
+            print(f"   ⏱️ Batas waktu sapuan promo {scope_label} ({max_minutes} menit) tercapai.")
             break
         batch_arts = ordered_articles[i:i + chunk_sz]
         with ThreadPoolExecutor(max_workers=20) as ex:
@@ -1006,33 +1042,45 @@ def sweep_muku_promotions_for_catalog(
                 if not res:
                     continue
                 _, rows, parsed = res
-                found_articles += 1
-                for r in rows:
-                    s_sku = str(r.get("sku") or "").strip()
-                    if not s_sku:
-                        continue
-                    # Hitung ulang hargaPromo per varian jika hargaNormal varian berbeda sedikit pada diskon %
-                    row_hn = _parse_money_int(r.get("hargaNormal"))
-                    hp_val = parsed.get("hargaPromo")
-                    pct_direct = float(parsed.get("pct") or 0)
-                    if pct_direct <= 0 and parsed.get("kind") == "direct_pct":
-                        m_p = re.search(r"(\d+(?:\.\d+)?)", str(parsed.get("diskon") or ""))
-                        if m_p:
-                            pct_direct = float(m_p.group(1))
-                    if 1 <= pct_direct <= 95 and row_hn > 0:
-                        cand_hp = int(round(row_hn * (100.0 - pct_direct) / 100.0))
-                        if 0 < cand_hp < row_hn:
-                            hp_val = cand_hp
-                    elif hp_val is not None and row_hn > 0 and hp_val >= row_hn:
-                        hp_val = None
-                    promo_updates.append((
-                        float(hp_val) if hp_val is not None else None,
-                        str(parsed.get("diskon") or ""),
-                        str(parsed.get("discountType") or "SPECIAL_PRICE"),
-                        str(parsed.get("acara") or ""),
-                        now_iso,
-                        s_sku,
-                    ))
+                if parsed:
+                    found_articles += 1
+                    for r in rows:
+                        s_sku = str(r.get("sku") or "").strip()
+                        if not s_sku:
+                            continue
+                        row_hn = _parse_money_int(r.get("hargaNormal"))
+                        hp_val = parsed.get("hargaPromo")
+                        pct_direct = float(parsed.get("pct") or 0)
+                        if pct_direct <= 0 and parsed.get("kind") == "direct_pct":
+                            m_p = re.search(r"(\d+(?:\.\d+)?)", str(parsed.get("diskon") or ""))
+                            if m_p:
+                                pct_direct = float(m_p.group(1))
+                        if 1 <= pct_direct <= 95 and row_hn > 0:
+                            cand_hp = int(round(row_hn * (100.0 - pct_direct) / 100.0))
+                            if 0 < cand_hp < row_hn:
+                                hp_val = cand_hp
+                        elif hp_val is not None and row_hn > 0 and hp_val >= row_hn:
+                            hp_val = None
+                        promo_updates.append((
+                            float(hp_val) if hp_val is not None else None,
+                            str(parsed.get("diskon") or "") or None,
+                            str(parsed.get("discountType") or "HARGA SPESIAL") or None,
+                            str(parsed.get("acara") or "") or None,
+                            now_iso,
+                            s_sku,
+                        ))
+                else:
+                    # Server kasir mengonfirmasi TIDAK ADA promo aktif: bersihkan baris yang masih menyimpan promo lama!
+                    stale_rows = [
+                        r for r in rows
+                        if r.get("hargaPromo") is not None or r.get("diskon") or r.get("discountType") or r.get("acara")
+                    ]
+                    if stale_rows:
+                        cleared_articles += 1
+                        for r in stale_rows:
+                            s_sku = str(r.get("sku") or "").strip()
+                            if s_sku:
+                                promo_updates.append((None, None, None, None, now_iso, s_sku))
 
     if promo_updates:
         try:
@@ -1042,7 +1090,7 @@ def sweep_muku_promotions_for_catalog(
                     sub = promo_updates[j:j + 400]
                     stmts = [
                         (
-                            'UPDATE "Product" SET "hargaPromo" = ?, diskon = ?, "discountType" = ?, acara = ?, "updatedAt" = ? WHERE sku = ?',
+                            'UPDATE "Product" SET "hargaPromo" = ?, diskon = ?, "discountType" = ?, acara = ?, "fromDate" = NULL, "toDate" = NULL, "updatedAt" = ? WHERE sku = ?',
                             row_t,
                         )
                         for row_t in sub
@@ -1050,11 +1098,11 @@ def sweep_muku_promotions_for_catalog(
                     conn_p.execute_batch(stmts, transactional=True)
             conn_p.close()
         except Exception as e:
-            print(f"   ⚠️ Gagal simpan batch promo live Mu+Ku: {e}")
+            print(f"   ⚠️ Gagal simpan batch promo live {scope_label}: {e}")
 
     print(
-        f"   ✅ [MU+KU LIVE PROMO SELESAI] Ketemu {found_articles:,} artikel Mu+Ku sedang PROMO -> "
-        f"{len(promo_updates):,} varian SKU diperbarui langsung di Turso (0 Excel dibutuhkan)!"
+        f"   ✅ [{scope_label} LIVE PROMO SELESAI] Promo aktif: {found_articles:,} artikel | Promo berakhir dibersihkan: {cleared_articles:,} artikel -> "
+        f"{len(promo_updates):,} SKU disinkronkan di Turso!"
     )
     return len(promo_updates)
 
@@ -2247,8 +2295,8 @@ def execute_live_stock_sync(
         else:
             orphan_skus.append(sku)
 
-    # Urutkan artikel prioritas: stok > 0 dulu -> promo -> brand inti -> SKU angka terbesar (New Arrival dulu!)
-    MUKU_PRIORITY_BRANDS = ("MUKU", "NEVADA", "LITTLE M", "COLE", "CONNEXION", "ST YVES", "DISNEY", "CARDINAL", "EXIT", "MAXMURAH", "AERO", "T ZONE", "DETAILS", "VOLO", "LOIS", "BEAUTY")
+    # Urutkan artikel prioritas: stok > 0 dulu -> promo -> ZES & brand inti Mu+Ku -> SKU angka terbesar (New Arrival dulu!)
+    MUKU_PRIORITY_BRANDS = ("ZES", "MUKU", "NEVADA", "LITTLE M", "COLE", "CONNEXION", "ST YVES", "DISNEY", "CARDINAL", "EXIT", "MAXMURAH", "AERO", "T ZONE", "DETAILS", "VOLO", "LOIS", "BEAUTY")
 
     def _article_sort_key(item_pair: Tuple[str, List[Dict[str, Any]]]):
         art_k, rows = item_pair
@@ -2428,7 +2476,7 @@ def execute_live_stock_sync(
         flush_buffer(buffer_by_sku, write_md_report=False)
 
     muku_promo_skus = 0
-    if is_muku_mode:
+    if is_muku_mode or not suko_sales_only:
         muku_promo_skus = sweep_muku_promotions_for_catalog(catalog_by_sku, cookie, max_minutes=6)
 
     sold_skus, sold_qty, sold_omzet = (
@@ -2850,8 +2898,7 @@ def execute_morning_sweep(
         except Exception as e:
             print(f"⚠️ Lewati chain brutal_image_scraper: {e}")
 
-    if ACTIVE_ACCOUNT == "muku":
-        sweep_muku_promotions_for_catalog(catalog_by_sku, cookie, max_minutes=6)
+    sweep_muku_promotions_for_catalog(catalog_by_sku, cookie, max_minutes=6)
 
     if "--no-catalog" not in sys.argv:
         try:
