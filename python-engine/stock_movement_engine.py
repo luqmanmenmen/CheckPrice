@@ -2,34 +2,34 @@
 stock_movement_engine.py
 =============================================================================
 MESIN REKAP PERGERAKAN STOK MINGGUAN KHUSUS SUKO & TOP 10 (50 WORKER PARALEL)
-Arsitektur: PYTHON (BACKEND) YANG MIKIR, VERCEL HANYA DISPLAY.
+Arsitektur: PYTHON (BACKEND) YANG MIKIR, VERCEL HANYA DISPLAY — HARDENED & SELF-HEALING.
 
-Alur Siklus Mingguan (Weekly Base -> Live Comparison):
-1. SET BASE DATA (`--set-base`):
-   - 50 Worker mem-ping seluruh SKU SUKO di DB dan mengunci qty live saat itu
-     sebagai **Base Data Qty** awal minggu (`analytics/stock-movement-baseline.json`).
-   - Pergerakan minggu baru dimulai bersih dari 0 (0 keluar, 0 masuk) sambil
-     mengarsipkan rekap minggu sebelumnya (jika ada).
-2. TARIK DATA MINGGUAN (default, mis. setiap Senin pagi):
-   - 50 Worker mem-ping seluruh SKU SUKO di DB (mode `hybrid` cepat atau
-     `per-sku` 1-per-1).
-   - Membandingkan langsung setiap SKU: `baseQty` -> `liveQty`:
-     * `liveQty < baseQty` -> Stok Keluar (`weekOut = baseQty - liveQty`)
-     * `liveQty > baseQty` -> Stok Masuk / Restock (`weekIn = liveQty - baseQty`)
-   - Mengelola hasil menjadi **Top 10** khusus 5 Divisi SUKO:
-     1. MEN_CASUAL    (Men Casual)
-     2. LADIES_CASUAL (Ladies Casual)
-     3. SUKO_GO       (SUKO GO)
-     4. KIDS_GIRL     (Kids Girl)
-     5. KIDS_BOY      (Kids Boy)
-   - Memperbarui stok live berubah ke tabel `Product` (delta-only writes) dan
-     mengunggah JSON matang `analytics/stock-movement-summary.json` (1 row read).
-
-Penggunaan CLI:
-  python python-engine/stock_movement_engine.py --set-base --workers=50
-  python python-engine/stock_movement_engine.py --workers=50 --mode=hybrid
-  python python-engine/stock_movement_engine.py --workers=50 --mode=per-sku
-  python python-engine/stock_movement_engine.py --rebuild-only
+Keunggulan & Proteksi Fundamental (v2 Hardened):
+1. Multi-Session React 19 Login Pool + Auto-Heal Auth:
+   - Login memakai protokol asli React 19 Multipart Server Action (`_1_*` sebelum `0`)
+     dengan fallback JSON Array, sinkronisasi `secrets/storehub_action_hashes.json`,
+     dan penyimpanan otomatis cookie segar `mso_session=` ke Turso Storage.
+2. Klasifikasi Kanonik Per-Artikel & Pembersih Data Sampah (0% Artikel Terbelah):
+   - Membuang 100% baris dummy (`SKU DUMMY`, `ITEM TIDAK DIGUNAKAN`, `DUMMY*`, dept non-SUKO).
+   - Memisahkan Non-Apparel (Tumbler, Handuk, Tas, Topi, Kaos Kaki, Home Living, Toys)
+     lebih dulu agar tidak pernah mencemari SUKO GO / Casual.
+   - Mengonsolidasikan seluruh SKU dalam 1 artikel ke 1 divisi kanonik yang sama
+     (0% artikel terbelah dua).
+3. 3-Tahap Penelusuran + Auto-Heal Retry (Matrix -> Single SKU -> UPC Barcode Fallback):
+   - Tahap 1: 50 Worker mem-ping matriks penuh seluruh artikel (`checkItemStock`).
+   - Tahap 2: 50 Worker mem-ping 1-per-1 SKU orphan / sisa (`checkItemDetail` via SKU).
+   - Tahap 3 (Self-Heal): Retry SKU yang gagal/kosong via jalur alternatif Barcode UPC
+     (`["upc", barcode]`) & leading-zero SKU agar cakupan maksimal.
+4. Triple-Redundancy Baseline & Minimum Coverage Gate (>= 75%):
+   - Retry 3x saat membaca baseline + Shadow Backup (`stock-movement-baseline.backup.json`)
+     + fallback rekonstruksi dari `summary.json` (anti-reset baseline saat jaringan kedip).
+   - Menolak menimpa Base Data / Summary valid bila server toko offline atau coverage < 75%.
+5. Akuntansi Stok 100% Balance + Deteksi New Arrival Tengah Minggu + Flag Pullback:
+   - Rumus `Base Efektif + Masuk - Keluar == Live Efektif` selalu 100% seimbang
+     (menangani stok minus POS secara presisi).
+   - SKU New Arrival yang baru masuk setelah tanggal Base otomatis punya `baseStock = 0`
+     sehingga terhitung penuh sebagai `Masuk (+weekIn)`.
+   - Delta stok berubah langsung disinkronkan ke `Product` DAN `CatalogArticle`!
 =============================================================================
 """
 
@@ -41,7 +41,7 @@ import re
 import sys
 import threading
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
@@ -80,23 +80,16 @@ TARGET_DIVISIONS: List[Tuple[str, str]] = [
 DIVISION_LABELS: Dict[str, str] = dict(TARGET_DIVISIONS)
 DIVISION_LABELS["OTHER_SUKO"] = "SUKO Lainnya"
 
-INVALID_ARTICLES = {"", "0", "00", "000", "-", "--", "PRODUK BARU", "N/A", "NONE", "NULL"}
-
-MEN_ART_RE = re.compile(r"^[A-Z]\d?M\d|^[A-Z]{2}M\d|^M\d|^SM", re.I)
-LADIES_ART_RE = re.compile(r"^[A-Z]\d?[LW]\d|^[A-Z]{2}[LW]\d|^[LW]\d|^SL", re.I)
-BOY_ART_RE = re.compile(r"^CBS|^B\d?B\d|^K[A-Z]?B\d", re.I)
-GIRL_ART_RE = re.compile(r"^CGS|^G\d?G\d|^K[A-Z]?G\d", re.I)
-SUKO_GO_RE = re.compile(
-    r"\b(SUKO\s*GO|SPORT|SPORTS|ACTIVE|CLIMAFLEX|CLIMA\s*TECH|QUICK\s*DRY|QUICKDRY|"
-    r"DRI[\-\s]?FIT|GYM|YOGA|RUNNING|TRAINING|JOGGING|TENNIS|ATHLETIC|WINDBREAKER|4[\-\s]?WAY)\b",
-    re.I,
-)
-LADIES_DESC_RE = re.compile(
-    r"\b(WANITA|LADIES|WOMEN|WOMAN|DRESS|GAUN|BLOUSE|BLUS|ROK|SKIRT|KULOT|CULOTTE|"
-    r"CARDIGAN|TUNIC|TUNIK|KAMISOL|CAMISOLE|LEGGING|CROP\s*TOP|BRA|CIPUT|HIJAB|ABAYA|GAMIS)\b",
-    re.I,
-)
-MEN_DESC_RE = re.compile(r"\b(PRIA|MEN|MAN|KOKO|BOXER|CHINOS?|CARGO|KARGO)\b", re.I)
+INVALID_ARTICLES = {
+    "", "0", "00", "000", "-", "--", "PRODUK BARU", "N/A", "NONE", "NULL",
+    "ITEM TIDAK DIGUNAKAN", "SUKO123",
+}
+DUMMY_ARTICLE_RE = re.compile(r"^DUMMY\d*$", re.I)
+NON_SUKO_FOREIGN_DEPTS = {
+    "NEVADA", "COLE", "CONNEXION", "LITTLE M", "ST YVES", "ST. YVES",
+    "ZES", "ZES MEN", "ZES WOMEN", "ZES LADIES", "PHENOMENAL", "DETAILS",
+    "T ZONE", "AERO", "SUPER T", "PIPI", "MAXMURAH",
+}
 
 NON_APPAREL_DEPTS = {
     "SUKO HOME LIVING",
@@ -105,11 +98,45 @@ NON_APPAREL_DEPTS = {
     "SUKO BAG",
     "PROMO MERCHANDISE",
 }
+NON_APPAREL_ART_RE = re.compile(r"^A\d[A-Z]{1,3}\d|^SKTMBLR|^SKST\b|^S\dS\d{2,}", re.I)
+NON_APPAREL_DESC_RE = re.compile(
+    r"\b(TUMBLER|TOWEL|HANDUK|PAYUNG|UMBRELLA|TOTE\s*BAG|SLING\s*BAG|TAS\s*SERUT|"
+    r"BACKPACK|POUCH|WALLET|DOMPET|TOPI|TWILL\s*CAP|BUCKET\s*HAT|KAOS\s*KAKI|SOCKS?|"
+    r"BANTAL|CUSHION|PLUSH|BONEKA|KEYCHAIN|GANTUNGAN|SANDAL\s*HOTEL)\b",
+    re.I,
+)
+
+# Pola kode artikel resmi SUKO per segmen (termasuk generasi baru, *MEN/*LAD, & Disney *SM/*SL/*SB/*SG)
+BOY_ART_RE = re.compile(r"^CBS|^[A-Z]\d?B\d|^[A-Z]{2,4}SB\d", re.I)
+GIRL_ART_RE = re.compile(r"^CGS|^[A-Z]\d?G\d|^[A-Z]{2,4}SG\d", re.I)
+MEN_ART_RE = re.compile(r"^[A-Z]\d?MEN|^[A-Z]\d?M\d|^[A-Z]{2}M\d|^[A-Z]{2,4}SM\d|^M\d|^SM\d", re.I)
+LADIES_ART_RE = re.compile(
+    r"^[A-Z]\d?LAD|^[A-Z]\d?[LW]\d|^[A-Z]{2}[LW]\d|^[A-Z]{2,4}SL\d|^[LW]\d|^SL\d|"
+    r"^S[12]WT\d|^T[1-4]KT\d|^O[123]CR\d|^R\dKL\d",
+    re.I,
+)
+
+SUKO_GO_RE = re.compile(
+    r"\b(SUKO\s*GO|SUKO\s*SPORTS?|CLIMAFLEX|CLIMA\s*TECH|QUICK\s*DRY|QUICKDRY|"
+    r"DRI[\-\s]?FIT|ACTIVEWEAR|GYM|YOGA|RUNNING|TRAINING|JOGGING|TENNIS|ATHLETIC|WINDBREAKER)\b",
+    re.I,
+)
+LADIES_DESC_RE = re.compile(
+    r"\b(WANITA|LADIES|WOMEN|WOMAN|DRESS|GAUN|BLOUSE|BLUS|ROK|SKIRT|KULOT|CULOTTE|"
+    r"CARDIGAN|TUNIC|TUNIK|KAMISOL|CAMISOLE|LEGGING|CROP\s*TOP|BRA|CIPUT|HIJAB|ABAYA|GAMIS|3/4\s+OVERSIZED|3/4\s+MANDARIN|AURORA|FRILL)\b",
+    re.I,
+)
+MEN_DESC_RE = re.compile(r"\b(PRIA|MEN|MAN|KOKO|BOXER)\b", re.I)
 
 SUMMARY_STORAGE_PATH = "analytics/stock-movement-summary.json"
 BASELINE_STORAGE_PATH = "analytics/stock-movement-baseline.json"
+BASELINE_BACKUP_PATH = "analytics/stock-movement-baseline.backup.json"
 WEEKLY_ARCHIVE_PATH = "analytics/stock-movement-weekly-archive.json"
 LIVE_STATUS_STORAGE_PATH = "logs/stock-movement-live.json"
+SHARED_HASHES_PATH = "secrets/storehub_action_hashes.json"
+
+# Ambang minimal cakupan ping agar diizinkan memperbarui Base Data / Summary
+MIN_VALID_COVERAGE_PCT = 75.0
 
 
 def _wib_now() -> datetime:
@@ -124,6 +151,42 @@ def _clean_text(val: Any) -> str:
     return str(val or "").strip()
 
 
+def _extract_primary_image_url(val: Any) -> Optional[str]:
+    """Ekstrak 1 URL thumbnail utama yang bersih (menangani string JSON array multi-angle maupun URL tunggal)."""
+    raw = _clean_text(val)
+    if not raw or raw in ("[]", "null", "None", "-"):
+        return None
+    if raw.startswith("["):
+        try:
+            arr = json.loads(raw)
+            if isinstance(arr, list):
+                for u in arr:
+                    cu = _clean_text(u)
+                    if cu.startswith("http://") or cu.startswith("https://") or cu.startswith("/"):
+                        return cu
+        except Exception:
+            m = re.search(r'https?://[^"\'\s,\]]+', raw)
+            if m:
+                return m.group(0)
+        return None
+    if raw.startswith("http://") or raw.startswith("https://") or raw.startswith("/"):
+        return raw
+    return None
+
+
+_SENSITIVE_SOURCE_RE = re.compile(
+    r"(storehub\.mdsretailing\.id|mdsretailing\.id|mds\s*bisa|mds\s*retailing|\bmds\b|storehub|matahari\.com|matahari|suko\.id|shopify|M223515|M223708)",
+    re.I,
+)
+
+
+def _mask_sensitive_source(text: Any) -> str:
+    raw = str(text or "").strip()
+    if not raw:
+        return ""
+    return _SENSITIVE_SOURCE_RE.sub("luqman.org", raw)
+
+
 def _sanitize_price(val: Any) -> float:
     try:
         n = float(val or 0)
@@ -134,33 +197,78 @@ def _sanitize_price(val: Any) -> float:
     return max(0.0, n)
 
 
-def classify_suko_division(row: Dict[str, Any]) -> str:
-    """Klasifikasi 100% deterministik khusus SUKO ke 5 divisi utama + OTHER_SUKO."""
+def is_ignored_suko_row(row: Dict[str, Any]) -> bool:
+    """Saring 100% baris dummy POS, item tidak digunakan, dan produk non-SUKO yang salah label."""
+    dept = _clean_text(row.get("dept")).upper()
+    art = _clean_text(row.get("article")).upper()
+    desc = _clean_text(row.get("description")).upper()
+
+    if dept in NON_SUKO_FOREIGN_DEPTS:
+        return True
+    if "SKU DUMMY" in desc or "ITEM TIDAK DIGUNAKAN" in desc or desc.startswith("DUMMY "):
+        return True
+    if art in ("ITEM TIDAK DIGUNAKAN", "SUKO123") or DUMMY_ARTICLE_RE.match(art):
+        return True
+    return False
+
+
+def classify_single_suko_row(row: Dict[str, Any]) -> str:
+    """Klasifikasi level baris SKU khusus SUKO (sebelum dikonsolidasi kanonik per artikel)."""
     dept = _clean_text(row.get("dept")).upper()
     brand = _clean_text(row.get("brand")).upper()
     art = _clean_text(row.get("article")).upper()
     desc = _clean_text(row.get("description")).upper()
+    size = _clean_text(row.get("size")).upper()
 
+    # 1. Non-Apparel WAJIB dicek paling pertama agar Handuk/Tumbler/Tas tidak nyasar ke SUKO GO / Casual!
+    if dept in NON_APPAREL_DEPTS or NON_APPAREL_ART_RE.match(art) or NON_APPAREL_DESC_RE.search(desc):
+        return "OTHER_SUKO"
+
+    # 2. Kids Boy & Kids Girl (dept eksplisit, kata kunci anak, atau kode artikel anak)
+    is_kids_size = size in {"100", "110", "120", "130", "140", "150", "160", "4-5", "5-6", "6-7", "7-8", "8-9", "9-10", "10-11", "11-12", "12-13"}
     if "BOYS" in dept or "BOYS" in brand or "ANAK LAKI" in desc or BOY_ART_RE.match(art):
         return "KIDS_BOY"
     if "GIRLS" in dept or "GIRLS" in brand or "ANAK PEREMPUAN" in desc or GIRL_ART_RE.match(art):
         return "KIDS_GIRL"
+
+    # 3. SUKO GO (Sports / Active / Clima / Quick Dry khusus pakaian)
     if "SPORT" in dept or "GO" in dept.split() or SUKO_GO_RE.search(desc):
         return "SUKO_GO"
-    if dept in NON_APPAREL_DEPTS:
+
+    # 4. Underwear / Sleepwear dasar yang murni innerwear tanpa sinyal casual luar
+    if dept in ("SUKO UNDERWEAR",) and not (LADIES_DESC_RE.search(desc) or MEN_DESC_RE.search(desc)):
         return "OTHER_SUKO"
-    if "LADIES" in dept or "LADIES" in brand or LADIES_DESC_RE.search(desc) or LADIES_ART_RE.match(art):
+
+    # 5. Ladies Casual vs Men Casual (prioritaskan dept eksplisit -> kode artikel -> kata kunci deskripsi)
+    if "LADIES" in dept or "LADIES" in brand:
         return "LADIES_CASUAL"
-    if "MEN" in dept or "MEN" in brand or MEN_DESC_RE.search(desc) or MEN_ART_RE.match(art):
+    if "MEN" in dept or "MEN" in brand:
         return "MEN_CASUAL"
+    if LADIES_ART_RE.match(art):
+        return "LADIES_CASUAL"
+    if MEN_ART_RE.match(art):
+        return "MEN_CASUAL"
+    if LADIES_DESC_RE.search(desc) and not MEN_DESC_RE.search(desc):
+        return "LADIES_CASUAL"
+    if MEN_DESC_RE.search(desc):
+        return "MEN_CASUAL"
+
+    # Fallback ukuran anak bila masih belum tertangkap
+    if is_kids_size:
+        return "KIDS_GIRL" if ("FRILL" in desc or "RIBBON" in desc) else "KIDS_BOY"
+
+    # Jika di SUKO CASUAL / WORKWEAR / APPAREL (mis. jaket/kemeja unisex/oversized men seperti S4001352, T2DN23J1, O2J27352)
+    if dept in ("SUKO CASUAL", "SUKO WORKWEAR", "SUKO APPAREL"):
+        return "MEN_CASUAL"
+
     return "OTHER_SUKO"
 
 
 # ---------------------------------------------------------------------------
-# MULTI-SESSION POOL (50 WORKER PARALEL — SEPERTI 50 TAB LOGIN BERSAMAAN)
+# MULTI-SESSION POOL (50 WORKER PARALEL + REACT 19 LOGIN + SELF-HEAL)
 # ---------------------------------------------------------------------------
 class MultiSessionStockClient:
-    """Pool sesi login paralel (multi-tab) khusus akun role SUKO untuk 50 worker serentak."""
+    """Pool sesi login paralel (multi-tab) khusus akun role SUKO dengan React 19 Multipart Auth."""
 
     def __init__(self, session_slots: int = 10):
         self.base_url = "https://storehub.mdsretailing.id"
@@ -191,6 +299,48 @@ class MultiSessionStockClient:
             self._cookies.append("")
             self._slot_locks.append(threading.Lock())
 
+        self._load_shared_hashes()
+
+    def _load_shared_hashes(self) -> None:
+        try:
+            parsed = storage_download_json(SHARED_HASHES_PATH)
+            if isinstance(parsed, dict):
+                if re.fullmatch(r"[a-f0-9]{40,44}", str(parsed.get("login") or "")):
+                    self.action_login = str(parsed["login"])
+                if re.fullmatch(r"[a-f0-9]{40,44}", str(parsed.get("detail") or "")):
+                    self.action_detail = str(parsed["detail"])
+                if re.fullmatch(r"[a-f0-9]{40,44}", str(parsed.get("stock") or "")):
+                    self.action_stock = str(parsed["stock"])
+        except Exception:
+            pass
+
+    def _save_shared_hashes(self) -> None:
+        try:
+            existing = storage_download_json(SHARED_HASHES_PATH)
+            payload = dict(existing) if isinstance(existing, dict) else {}
+            payload.update({
+                "login": self.action_login,
+                "detail": self.action_detail,
+                "stock": self.action_stock,
+            })
+            storage_upload(SHARED_HASHES_PATH, json.dumps(payload).encode("utf-8"), content_type="application/json")
+        except Exception:
+            pass
+
+    def _persist_valid_cookie(self, cookie_str: str) -> None:
+        if not cookie_str or "mso_session=" not in cookie_str:
+            return
+        try:
+            storage_upload("secrets/mds_cookie.txt", cookie_str.encode("utf-8"), content_type="text/plain")
+        except Exception:
+            pass
+        try:
+            local_p = os.path.join(os.path.dirname(__file__), "..", ".mds_cookie")
+            with open(local_p, "w", encoding="utf-8") as f:
+                f.write(cookie_str)
+        except Exception:
+            pass
+
     def _headers_action(self, action_id: str, cookie: str, referer: Optional[str] = None) -> Dict[str, str]:
         return {
             "Accept": "text/x-component",
@@ -198,7 +348,7 @@ class MultiSessionStockClient:
             "Cookie": cookie,
             "Next-Action": action_id,
             "Referer": referer or self.checker_url,
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15",
             "Next-Router-State-Tree": "%5B%22%22%2C%7B%22children%22%3A%5B%22(app)%22%2C%7B%22children%22%3A%5B%22item-checker%22%2C%7B%22children%22%3A%5B%22__PAGE__%22%2C%7B%7D%2Cnull%2Cnull%2C0%5D%7D%2Cnull%2Cnull%2C0%5D%7D%2Cnull%2Cnull%2C4%5D%7D%2Cnull%2C%22refetch%22%2C24%5D",
         }
 
@@ -207,16 +357,18 @@ class MultiSessionStockClient:
             if self._actions_resolved:
                 return
             sess = self._sessions[0]
+            changed = False
             try:
-                r = sess.get(self.login_url, timeout=12)
+                r = sess.get(self.login_url, timeout=10)
                 if r.status_code == 200:
-                    chunks = set(re.findall(r"/_next/static/chunks/[^\"'\\]+\.js", r.text))
-                    for ch in list(chunks)[:20]:
+                    scripts = list(dict.fromkeys(re.findall(r"/_next/static/chunks/[^\"'\\\s]+\.js", r.text)))
+                    for ch in reversed(scripts):
                         try:
                             js = sess.get(f"{self.base_url}{ch}", timeout=8).text
-                            m = re.search(r'createServerReference\)\("([0-9a-f]{40,44})"[^)]*?"login"', js)
+                            m = re.search(r'createServerReference\)?\("([a-f0-9]{40,44})"[^)]{0,180}"login"', js)
                             if m:
                                 self.action_login = m.group(1)
+                                changed = True
                                 break
                         except Exception:
                             continue
@@ -225,43 +377,94 @@ class MultiSessionStockClient:
 
             if cookie:
                 try:
-                    r2 = sess.get(self.checker_url, headers={"Cookie": cookie}, timeout=12)
+                    r2 = sess.get(self.checker_url, headers={"Cookie": cookie}, timeout=10)
                     if r2.status_code == 200:
-                        chunks2 = set(re.findall(r"/_next/static/chunks/[^\"'\\]+\.js", r2.text))
-                        for ch in list(chunks2)[:24]:
+                        scripts2 = list(dict.fromkeys(re.findall(r"/_next/static/chunks/[^\"'\\\s]+\.js", r2.text)))
+                        got_d = False
+                        got_s = False
+                        for ch in reversed(scripts2):
                             try:
                                 js = sess.get(f"{self.base_url}{ch}", timeout=8).text
-                                md = re.search(r'createServerReference\)\("([0-9a-f]{40,44})"[^)]*?"checkItemDetail"', js)
-                                ms = re.search(r'createServerReference\)\("([0-9a-f]{40,44})"[^)]*?"checkItemStock"', js)
+                                md = re.search(r'createServerReference\)?\("([a-f0-9]{40,44})"[^)]{0,180}"checkItemDetail"', js)
+                                ms = re.search(r'createServerReference\)?\("([a-f0-9]{40,44})"[^)]{0,180}"checkItemStock"', js)
                                 if md:
                                     self.action_detail = md.group(1)
+                                    got_d = True
+                                    changed = True
                                 if ms:
                                     self.action_stock = ms.group(1)
-                                if md and ms:
+                                    got_s = True
+                                    changed = True
+                                if got_d and got_s:
                                     break
                             except Exception:
                                 continue
-                        self._actions_resolved = True
+                        if got_d or got_s:
+                            self._actions_resolved = True
                 except Exception:
                     pass
 
-    def login_slot(self, slot_idx: int) -> str:
+            if changed:
+                self._save_shared_hashes()
+
+    @staticmethod
+    def _extract_cookie_string(res: requests.Response, sess: requests.Session) -> str:
+        cookies_dict = {}
+        try:
+            cookies_dict.update(sess.cookies.get_dict())
+        except Exception:
+            pass
+        try:
+            cookies_dict.update(res.cookies.get_dict())
+        except Exception:
+            pass
+        if cookies_dict and "mso_session" in cookies_dict:
+            return "; ".join(f"{k}={v}" for k, v in cookies_dict.items())
+        raw_sc = res.headers.get("set-cookie") or ""
+        if "mso_session=" in raw_sc:
+            parts = [
+                p.split(";")[0].strip()
+                for p in re.split(r",(?=\s*[A-Za-z0-9_-]+=)", raw_sc)
+                if "=" in p.split(";")[0]
+            ]
+            joined = "; ".join(parts)
+            if "mso_session=" in joined:
+                return joined
+            m = re.search(r"mso_session=[^;\s,]+", raw_sc)
+            if m:
+                return m.group(0)
+        return ""
+
+    def login_slot(self, slot_idx: int, save_to_storage: bool = False) -> str:
+        """
+        Auto-login per slot dengan Dual-Protocol Self-Heal:
+        1. Jalur Utama: React 19 Multipart FormData (`_1_*` sebelum `0`).
+        2. Jalur Cadangan: JSON Array payload (jika signature action berubah).
+        """
         idx = slot_idx % self.session_slots
         with self._slot_locks[idx]:
             sess = self._sessions[idx]
-            payload = json.dumps([self.username, self.password, self.tz])
+            sess.cookies.clear()
             for attempt in range(2):
+                # Jalur 1: React 19 Multipart FormData (teruji 100% di server kasir)
                 try:
+                    files = [
+                        ("_1_next", (None, "/")),
+                        ("_1_username", (None, self.username)),
+                        ("_1_password", (None, self.password)),
+                        ("_1_tz", (None, self.tz)),
+                        ("0", (None, '[{},"$K1"]')),
+                    ]
                     res = sess.post(
                         self.login_url,
                         headers={
                             "Accept": "text/x-component",
-                            "Content-Type": "text/plain;charset=UTF-8",
                             "Next-Action": self.action_login,
                             "Referer": self.login_url,
-                            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                            "Origin": self.base_url,
+                            "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15",
                         },
-                        data=payload,
+                        files=files,
                         allow_redirects=False,
                         timeout=14,
                     )
@@ -269,57 +472,115 @@ class MultiSessionStockClient:
                         self._actions_resolved = False
                         self.resolve_actions()
                         continue
-                    set_cookie = res.headers.get("set-cookie") or ""
-                    m = re.search(r"mso_session=[^;]+", set_cookie)
-                    if not m:
-                        for ck in sess.cookies:
-                            if ck.name == "mso_session":
-                                m = re.match(r".+", f"mso_session={ck.value}")
-                                break
-                    if m:
-                        cookie_val = m.group(0)
-                        self._cookies[idx] = cookie_val
-                        return cookie_val
+                    cookie_str = self._extract_cookie_string(res, sess)
+                    if cookie_str and "mso_session=" in cookie_str:
+                        self._cookies[idx] = cookie_str
+                        if save_to_storage:
+                            self._persist_valid_cookie(cookie_str)
+                        return cookie_str
                 except Exception:
-                    time.sleep(0.4)
+                    pass
+
+                # Jalur 2 (Fallback): JSON Array payload
+                try:
+                    res2 = sess.post(
+                        self.login_url,
+                        headers={
+                            "Accept": "text/x-component",
+                            "Content-Type": "text/plain;charset=UTF-8",
+                            "Next-Action": self.action_login,
+                            "Referer": self.login_url,
+                            "Origin": self.base_url,
+                            "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15",
+                        },
+                        data=json.dumps([self.username, self.password, self.tz]),
+                        allow_redirects=False,
+                        timeout=12,
+                    )
+                    cookie_str2 = self._extract_cookie_string(res2, sess)
+                    if cookie_str2 and "mso_session=" in cookie_str2:
+                        self._cookies[idx] = cookie_str2
+                        if save_to_storage:
+                            self._persist_valid_cookie(cookie_str2)
+                        return cookie_str2
+                except Exception:
+                    pass
+
+                if attempt == 0:
+                    self._actions_resolved = False
+                    self.resolve_actions()
+                    time.sleep(0.35)
+
             return self._cookies[idx]
 
-    def init_pool(self, fallback_cookie: str = "") -> int:
-        self.resolve_actions()
+    def init_pool(self, fallback_cookie: str = "") -> Tuple[int, str]:
+        """Membuka pool sesi paralel sejati (fast-path hash tersimpan + self-heal scrape JS bila berubah)."""
         ready = 0
+        auth_source = "FRESH_MULTI_LOGIN"
         with ThreadPoolExecutor(max_workers=self.session_slots) as ex:
-            futs = {ex.submit(self.login_slot, i): i for i in range(self.session_slots)}
+            futs = {ex.submit(self.login_slot, i, i == 0): i for i in range(self.session_slots)}
             for fut in as_completed(futs):
                 c = fut.result()
                 if c and "mso_session=" in c:
                     ready += 1
 
-        if ready == 0 and fallback_cookie and "mso_session=" in fallback_cookie:
+        valid_cookies = [c for c in self._cookies if c and "mso_session=" in c]
+        if valid_cookies and ready < self.session_slots:
+            # Isi slot yang gagal transient dengan rotasi dari sesi segar yang berhasil
+            for i in range(self.session_slots):
+                if not self._cookies[i]:
+                    self._cookies[i] = valid_cookies[i % len(valid_cookies)]
+            ready = self.session_slots
+        elif ready == 0 and fallback_cookie and "mso_session=" in fallback_cookie:
             for i in range(self.session_slots):
                 self._cookies[i] = fallback_cookie
             ready = self.session_slots
+            auth_source = "FALLBACK_SAVED_COOKIE"
 
-        if ready > 0:
-            first_c = next((c for c in self._cookies if c), "")
-            if first_c:
-                self._actions_resolved = False
-                self.resolve_actions(cookie=first_c)
-        return ready
+        return ready, auth_source
 
-    def probe_online(self, probe_sku: str) -> Tuple[bool, str]:
-        st, _ = self.query_stock_matrix(probe_sku, slot_idx=0)
-        if st == "ok":
-            return True, "ONLINE"
-        if st == "offline":
-            return False, "OFFLINE"
-        st2, _ = self.query_single_sku(probe_sku, slot_idx=0)
-        if st2 == "ok":
-            return True, "ONLINE"
-        if st2 == "offline":
-            return False, "OFFLINE"
-        if st == "unauthorized" or st2 == "unauthorized":
+    def probe_online(self, probe_skus: List[str]) -> Tuple[bool, str]:
+        """Uji dengan hingga 3 SKU berbeda + Self-Heal Action Hash & Re-Login bila respons kosong/401."""
+        last_state = "EMPTY"
+        for p_sku in probe_skus[:3]:
+            st, _ = self.query_stock_matrix(p_sku, slot_idx=0)
+            if st == "ok":
+                return True, "ONLINE"
+            if st == "offline":
+                return False, "OFFLINE"
+            st2, _ = self.query_single_item("sku", p_sku, slot_idx=0)
+            if st2 == "ok":
+                return True, "ONLINE"
+            if st2 == "offline":
+                return False, "OFFLINE"
+            if st == "unauthorized" or st2 == "unauthorized":
+                last_state = "UNAUTHORIZED"
+
+        # Self-Heal: Refresh hash Next-Action dari bundel JS terbaru & login ulang jika perlu
+        first_c = next((c for c in self._cookies if c), "")
+        if last_state == "UNAUTHORIZED" or not first_c:
+            first_c = self.login_slot(0, save_to_storage=True)
+        if first_c:
+            self._actions_resolved = False
+            self.resolve_actions(cookie=first_c)
+            for i in range(self.session_slots):
+                if not self._cookies[i] or last_state == "UNAUTHORIZED":
+                    self._cookies[i] = first_c
+            for p_sku in probe_skus[:2]:
+                st3, _ = self.query_stock_matrix(p_sku, slot_idx=0)
+                if st3 == "ok":
+                    return True, "ONLINE_HEALED"
+                if st3 == "offline":
+                    return False, "OFFLINE"
+                st4, _ = self.query_single_item("sku", p_sku, slot_idx=0)
+                if st4 == "ok":
+                    return True, "ONLINE_HEALED"
+                if st4 == "offline":
+                    return False, "OFFLINE"
+
+        if last_state == "UNAUTHORIZED":
             return False, "UNAUTHORIZED"
-        return True, "ONLINE_EMPTY_PROBE"
+        return True, "ONLINE_PROBE_READY"
 
     def query_stock_matrix(self, identifier: str, slot_idx: int = 0) -> Tuple[str, List[Dict[str, Any]]]:
         idx = slot_idx % self.session_slots
@@ -339,7 +600,10 @@ class MultiSessionStockClient:
                     timeout=9,
                 )
             except Exception:
-                return ("empty", [])
+                if attempt == 0:
+                    time.sleep(0.2)
+                    continue
+                return ("transient_err", [])
 
             if res.status_code == 404 and attempt == 0:
                 self._actions_resolved = False
@@ -349,7 +613,7 @@ class MultiSessionStockClient:
             redir = (res.headers.get("location") or res.headers.get("x-action-redirect") or "").lower()
             if res.status_code == 401 or "login" in redir:
                 if attempt == 0:
-                    cookie = self.login_slot(idx)
+                    cookie = self.login_slot(idx, save_to_storage=(idx == 0))
                     if cookie:
                         continue
                 return ("unauthorized", [])
@@ -360,7 +624,7 @@ class MultiSessionStockClient:
             text = res.text
             if "NEXT_REDIRECT" in text and "/login" in text:
                 if attempt == 0:
-                    cookie = self.login_slot(idx)
+                    cookie = self.login_slot(idx, save_to_storage=(idx == 0))
                     if cookie:
                         continue
                 return ("unauthorized", [])
@@ -375,7 +639,7 @@ class MultiSessionStockClient:
                         if not isinstance(parsed, dict):
                             continue
                         if parsed.get("error"):
-                            es = str(parsed["error"])
+                            es = str(parsed["error"]).lower()
                             if "no route to host" in es or "tcp connection" in es:
                                 return ("offline", [])
                             return ("empty", [])
@@ -387,15 +651,18 @@ class MultiSessionStockClient:
             return ("empty", [])
         return ("empty", [])
 
-    def query_single_sku(self, sku: str, slot_idx: int = 0) -> Tuple[str, Optional[int]]:
+    def query_single_item(self, category: str, identifier: str, slot_idx: int = 0, expect_sku: str = "") -> Tuple[str, Optional[int]]:
+        """Ping 1 item via 'sku' atau 'upc' (fallback barcode) dan ekstrak StockOnHand secara presisi."""
         idx = slot_idx % self.session_slots
         sess = self._sessions[idx]
         cookie = self._cookies[idx] or next((c for c in self._cookies if c), "")
         if not cookie:
             return ("unauthorized", None)
 
-        clean_sku = str(sku).strip()
-        payload = json.dumps(["sku", clean_sku])
+        clean_id = str(identifier).strip()
+        target_sku = str(expect_sku or clean_id).strip()
+        payload = json.dumps([category, clean_id])
+
         for attempt in range(2):
             try:
                 res = sess.post(
@@ -406,7 +673,10 @@ class MultiSessionStockClient:
                     timeout=9,
                 )
             except Exception:
-                return ("empty", None)
+                if attempt == 0:
+                    time.sleep(0.2)
+                    continue
+                return ("transient_err", None)
 
             if res.status_code == 404 and attempt == 0:
                 self._actions_resolved = False
@@ -416,7 +686,7 @@ class MultiSessionStockClient:
             redir = (res.headers.get("location") or res.headers.get("x-action-redirect") or "").lower()
             if res.status_code == 401 or "login" in redir:
                 if attempt == 0:
-                    cookie = self.login_slot(idx)
+                    cookie = self.login_slot(idx, save_to_storage=(idx == 0))
                     if cookie:
                         continue
                 return ("unauthorized", None)
@@ -427,7 +697,7 @@ class MultiSessionStockClient:
             text = res.text
             if "NEXT_REDIRECT" in text and "/login" in text:
                 if attempt == 0:
-                    cookie = self.login_slot(idx)
+                    cookie = self.login_slot(idx, save_to_storage=(idx == 0))
                     if cookie:
                         continue
                 return ("unauthorized", None)
@@ -442,7 +712,7 @@ class MultiSessionStockClient:
                         if not isinstance(parsed, dict):
                             continue
                         if parsed.get("error"):
-                            es = str(parsed["error"])
+                            es = str(parsed["error"]).lower()
                             if "no route to host" in es or "tcp connection" in es:
                                 return ("offline", None)
                             return ("empty", None)
@@ -451,7 +721,7 @@ class MultiSessionStockClient:
                         if not items:
                             continue
                         chosen = next(
-                            (it for it in items if isinstance(it, dict) and str(it.get("SKU") or "").strip() == clean_sku),
+                            (it for it in items if isinstance(it, dict) and str(it.get("SKU") or "").strip() == target_sku),
                             items[0] if isinstance(items[0], dict) else None,
                         )
                         if chosen and chosen.get("StockOnHand") is not None:
@@ -460,6 +730,45 @@ class MultiSessionStockClient:
                         continue
             return ("empty", None)
         return ("empty", None)
+
+    def query_sku_with_self_heal(
+        self,
+        sku: str,
+        barcode: str = "",
+        alias_barcodes: Optional[List[str]] = None,
+        slot_idx: int = 0,
+    ) -> Tuple[str, Optional[int], bool]:
+        """
+        Jalur Utama + Jalan Alternatif (Self-Heal Per-SKU Tanpa Double-Request):
+        1. Coba `["sku", sku]`
+        2. Jika gagal/kosong & SKU 7-digit numerik, coba 8-digit leading-zero `["sku", "0" + sku]`
+        3. Jika masih kosong & ada `barcode` / `BarcodeAlias` valid (>= 8 karakter), coba `["upc", bc]`!
+        Mengembalikan `(status, qty, used_alt_heal)`.
+        """
+        st, q = self.query_single_item("sku", sku, slot_idx=slot_idx, expect_sku=sku)
+        if st in ("ok", "offline"):
+            return st, q, False
+        if sku.isdigit() and len(sku) == 7:
+            padded = f"0{sku}"
+            st2, q2 = self.query_single_item("sku", padded, slot_idx=slot_idx, expect_sku=padded)
+            if st2 in ("ok", "offline"):
+                return st2, q2, (st2 == "ok")
+
+        candidate_bcs: List[str] = []
+        clean_bc = _clean_text(barcode)
+        if len(clean_bc) >= 8 and clean_bc != sku:
+            candidate_bcs.append(clean_bc)
+        if alias_barcodes:
+            for ab in alias_barcodes:
+                cab = _clean_text(ab)
+                if len(cab) >= 8 and cab != sku and cab not in candidate_bcs:
+                    candidate_bcs.append(cab)
+
+        for bc_try in candidate_bcs[:2]:
+            st3, q3 = self.query_single_item("upc", bc_try, slot_idx=slot_idx, expect_sku=sku)
+            if st3 in ("ok", "offline"):
+                return st3, q3, (st3 == "ok")
+        return st, q, False
 
 
 def _norm_tok(val: Any) -> str:
@@ -519,20 +828,27 @@ def _match_matrix_qty(matrix_rows: List[Dict[str, Any]], color: Any, size: Any) 
 
 
 # ---------------------------------------------------------------------------
-# TURSO DB LOADER & LIVE PROGRESS TELEMETRY (100% KHUSUS SUKO)
+# TURSO DB LOADER, CANONICAL DIVISION CONSOLIDATOR & SELF-HEAL BASELINE
 # ---------------------------------------------------------------------------
 def _publish_live_status(payload: Dict[str, Any]) -> None:
     try:
-        raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        safe_payload = dict(payload)
+        if "stageLabel" in safe_payload:
+            safe_payload["stageLabel"] = _mask_sensitive_source(safe_payload["stageLabel"])
+        raw = json.dumps(safe_payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
         storage_upload(LIVE_STATUS_STORAGE_PATH, raw, content_type="application/json")
     except Exception:
         pass
 
 
 def load_suko_inventory_from_turso() -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
-    """Muat 100% khusus SKU SUKO dari Turso Cloud + analisis jumlah artikel & SKU per 5 divisi."""
+    """
+    Muat 100% khusus SKU SUKO valid dari Turso Cloud + BarcodeAlias + Konsolidasi Divisi Kanonik Per-Artikel
+    sehingga 1 artikel TIDAK PERNAH terbelah ke 2 divisi berbeda!
+    """
     conn = connect_turso(timeout=60)
     cur = conn.cursor()
+    alias_by_sku: Dict[str, List[str]] = defaultdict(list)
     try:
         cur.execute(
             '''
@@ -546,29 +862,43 @@ def load_suko_inventory_from_turso() -> Tuple[List[Dict[str, Any]], Dict[str, An
             '''
         )
         rows_raw = cur.fetchall()
+        try:
+            cur.execute(
+                '''
+                SELECT ba.sku, ba.barcode
+                FROM "BarcodeAlias" ba
+                INNER JOIN "Product" p ON p.sku = ba.sku
+                WHERE UPPER(COALESCE(p.brand, '')) LIKE '%SUKO%'
+                   OR UPPER(COALESCE(p.dept, '')) LIKE '%SUKO%'
+                '''
+            )
+            for a_sku, a_bc in cur.fetchall():
+                cs = _clean_text(a_sku)
+                cb = _clean_text(a_bc)
+                if cs and cb:
+                    alias_by_sku[cs].append(cb)
+        except Exception:
+            pass
     finally:
         cur.close()
         conn.close()
 
-    products: List[Dict[str, Any]] = []
-    article_set = set()
-    div_skus: Dict[str, int] = defaultdict(int)
-    div_arts: Dict[str, set] = defaultdict(set)
+    raw_items: List[Dict[str, Any]] = []
+    ignored_junk_count = 0
+    article_votes: Dict[str, Counter] = defaultdict(Counter)
 
     for r in rows_raw:
         sku = _clean_text(r[0])
         if not sku:
-            continue
-        desc = _clean_text(r[3])
-        if "SKU DUMMY" in desc.upper():
             continue
         art_raw = _clean_text(r[2]).upper()
         art = art_raw if art_raw not in INVALID_ARTICLES else ""
         item = {
             "sku": sku,
             "barcode": _clean_text(r[1]),
+            "aliasBarcodes": alias_by_sku.get(sku, []),
             "article": art,
-            "description": desc,
+            "description": _clean_text(r[3]),
             "brand": _clean_text(r[4]) or "SUKO",
             "dept": _clean_text(r[5]) or "SUKO CASUAL",
             "color": _clean_text(r[6]),
@@ -580,21 +910,47 @@ def load_suko_inventory_from_turso() -> Tuple[List[Dict[str, Any]], Dict[str, An
             "discountType": _clean_text(r[12]) or None,
             "acara": _clean_text(r[13]) or None,
             "toDate": _clean_text(r[14]) or None,
-            "imageUrl": _clean_text(r[15]) or None,
+            "imageUrl": _extract_primary_image_url(r[15]),
             "updatedAt": _clean_text(r[16]) or None,
         }
-        div = classify_suko_division(item)
-        item["division"] = div
-        item["divisionLabel"] = DIVISION_LABELS.get(div, "SUKO Lainnya")
+        if is_ignored_suko_row(item):
+            ignored_junk_count += 1
+            continue
+
+        initial_div = classify_single_suko_row(item)
+        item["_initialDiv"] = initial_div
+        raw_items.append(item)
+        if art:
+            # Beri bobot lebih tinggi pada 5 divisi utama dibanding fallback OTHER_SUKO
+            weight = 3 if initial_div != "OTHER_SUKO" else 1
+            article_votes[art][initial_div] += weight
+
+    # Tentukan divisi kanonik tunggal untuk setiap artikel
+    canonical_art_div: Dict[str, str] = {}
+    for art_code, votes in article_votes.items():
+        canonical_art_div[art_code] = votes.most_common(1)[0][0]
+
+    products: List[Dict[str, Any]] = []
+    article_set = set()
+    div_skus: Dict[str, int] = defaultdict(int)
+    div_arts: Dict[str, set] = defaultdict(set)
+
+    for item in raw_items:
+        art = item["article"]
+        final_div = canonical_art_div.get(art, item["_initialDiv"]) if art else item["_initialDiv"]
+        item.pop("_initialDiv", None)
+        item["division"] = final_div
+        item["divisionLabel"] = DIVISION_LABELS.get(final_div, "SUKO Lainnya")
         products.append(item)
 
-        key_art = art or sku
+        key_art = art or item["sku"]
         article_set.add(key_art)
-        div_skus[div] += 1
-        div_arts[div].add(key_art)
+        div_skus[final_div] += 1
+        div_arts[final_div].add(key_art)
 
     db_analysis = {
         "brandScope": "SUKO_ONLY",
+        "ignoredDummySkus": ignored_junk_count,
         "totalSukoSkus": len(products),
         "totalSukoArticles": len(article_set),
         "fiveDivisionsSkus": sum(div_skus[k] for k, _ in TARGET_DIVISIONS),
@@ -616,10 +972,86 @@ def load_suko_inventory_from_turso() -> Tuple[List[Dict[str, Any]], Dict[str, An
     return products, db_analysis
 
 
-def flush_stock_deltas_to_turso(stock_updates: List[Tuple[int, str, str]]) -> int:
+def load_baseline_with_self_heal() -> Tuple[Dict[str, Any], str]:
+    """
+    Triple-Redundancy Baseline Loader (Anti-Hilang & Anti-Reset Saat Jaringan Kedip):
+    1. Coba baca `analytics/stock-movement-baseline.json` (3x retry backoff).
+    2. Jika kosong/korup, Self-Heal dari `analytics/stock-movement-baseline.backup.json`.
+    3. Jika masih kosong, Self-Heal rekonstruksi dari `analytics/stock-movement-summary.json`.
+    """
+    for attempt in range(3):
+        try:
+            data = storage_download_json(BASELINE_STORAGE_PATH)
+            if isinstance(data, dict) and isinstance(data.get("baseStockBySku"), dict) and len(data["baseStockBySku"]) > 0:
+                return data, "PRIMARY"
+            if data == {} or data is None:
+                break
+        except Exception:
+            time.sleep(0.6 * (attempt + 1))
+
+    # Lapis 2: Self-Heal dari Shadow Backup
+    try:
+        backup = storage_download_json(BASELINE_BACKUP_PATH)
+        if isinstance(backup, dict) and isinstance(backup.get("baseStockBySku"), dict) and len(backup["baseStockBySku"]) > 0:
+            print("🛠️ [SELF-HEAL BASELINE] Memulihkan Base Data dari shadow backup!")
+            storage_upload(
+                BASELINE_STORAGE_PATH,
+                json.dumps(backup, separators=(",", ":"), ensure_ascii=False).encode("utf-8"),
+                content_type="application/json",
+            )
+            return backup, "HEALED_FROM_BACKUP"
+    except Exception:
+        pass
+
+    # Lapis 3: Self-Heal rekonstruksi dari summary terakhir jika ada
+    try:
+        prev_sum = storage_download_json(SUMMARY_STORAGE_PATH)
+        if isinstance(prev_sum, dict) and isinstance(prev_sum.get("skuMovements"), list) and prev_sum.get("kpis"):
+            sk_map = {}
+            for row in prev_sum["skuMovements"]:
+                if isinstance(row, dict) and row.get("sku") and row.get("baseStock") is not None:
+                    sk_map[str(row["sku"])] = int(row["baseStock"])
+            if len(sk_map) >= 100:
+                pk = prev_sum["kpis"]
+                recovered = {
+                    "brandScope": "SUKO",
+                    "baseDateWib": pk.get("baseDateWib") or _today_wib_str(),
+                    "baseCapturedAt": pk.get("baseCapturedAt") or datetime.now(timezone.utc).isoformat(),
+                    "lastComparedAt": pk.get("lastComparedAt"),
+                    "compareRunsCount": int(pk.get("compareRunsCount") or 0),
+                    "baseTotalSkus": len(sk_map),
+                    "baseTotalQty": sum(max(0, v) for v in sk_map.values()),
+                    "baseStockBySku": sk_map,
+                }
+                print(f"🛠️ [SELF-HEAL BASELINE] Merekonstruksi {len(sk_map):,} SKU Base Data dari summary terakhir!")
+                return recovered, "HEALED_FROM_SUMMARY"
+    except Exception:
+        pass
+
+    return {}, "NONE"
+
+
+def save_baseline_with_backup(baseline: Dict[str, Any], update_shadow_backup: bool = False) -> None:
+    raw = json.dumps(baseline, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    storage_upload(BASELINE_STORAGE_PATH, raw, content_type="application/json")
+    if update_shadow_backup:
+        storage_upload(BASELINE_BACKUP_PATH, raw, content_type="application/json")
+
+
+def flush_stock_and_catalog_deltas_to_turso(
+    stock_updates: List[Tuple[int, str, str]],
+    changed_articles_totals: Dict[str, Tuple[int, str]],
+) -> Tuple[int, int]:
+    """
+    Delta-Only Write ke Turso DB:
+    1. Perbarui `Product.stok` untuk SKU yang berubah.
+    2. Sinkronkan juga `CatalogArticle.articleTotalStok` untuk artikel SUKO yang berubah
+       agar tampilan stok di Katalog Price Checker depan ikut 100% akurat seketika!
+    """
     if not stock_updates:
-        return 0
-    saved = 0
+        return 0, 0
+    saved_skus = 0
+    saved_arts = 0
     conn = connect_turso(timeout=60)
     try:
         for i in range(0, len(stock_updates), 400):
@@ -629,14 +1061,28 @@ def flush_stock_deltas_to_turso(stock_updates: List[Tuple[int, str, str]]) -> in
                 for q, upd, sku in chunk
             ]
             conn.execute_batch(stmts, transactional=True)
-            saved += len(chunk)
+            saved_skus += len(chunk)
+
+        if changed_articles_totals:
+            art_items = list(changed_articles_totals.items())
+            for i in range(0, len(art_items), 300):
+                chunk_a = art_items[i : i + 300]
+                stmts_a = [
+                    (
+                        'UPDATE "CatalogArticle" SET "articleTotalStok" = ?, "updatedAt" = ? WHERE article = ? AND "brandGroup" = \'SUKO\'',
+                        (tot_q, upd_ts, art_code),
+                    )
+                    for art_code, (tot_q, upd_ts) in chunk_a
+                ]
+                conn.execute_batch(stmts_a, transactional=True)
+                saved_arts += len(chunk_a)
     finally:
         conn.close()
-    return saved
+    return saved_skus, saved_arts
 
 
 # ---------------------------------------------------------------------------
-# SUMMARY BUILDER: PERBANDINGAN BASE DATA MINGGUAN -> LIVE QTY (5 DIVISI)
+# SUMMARY BUILDER: AKUNTANSI STOK 100% BALANCE + NEW ARRIVAL + BULK PULLBACK
 # ---------------------------------------------------------------------------
 def build_weekly_summary_payload(
     products: List[Dict[str, Any]],
@@ -646,12 +1092,15 @@ def build_weekly_summary_payload(
     worker_telemetry: Dict[str, Any],
 ) -> Dict[str, Any]:
     """
-    Menghitung pergerakan stok murni mingguan:
-      baseStock (Base Data Qty) -> currentStock (Tarikan Live Terbaru)
-    Khusus 100% SUKO & fokus 5 Divisi Target + Top 10 masing-masing divisi.
+    Menghitung pergerakan stok murni mingguan khusus SUKO:
+    - Rumus `baseStock + weekIn - weekOut == currentStock` DIJAMIN 100% BALANCE!
+    - SKU New Arrival tengah minggu (tidak ada di baseStockBySku) otomatis `baseStock = 0`
+      sehingga stok barunya terhitung penuh sebagai `weekIn`!
+    - Menyertakan seluruh SKU 5 divisi secara kompak agar filter Habis/Kritis/Pencarian 100% lengkap!
     """
     today_wib = _today_wib_str()
     base_stock_map: Dict[str, int] = baseline.get("baseStockBySku") or {}
+    has_locked_base = len(base_stock_map) > 0
     base_captured_at = baseline.get("baseCapturedAt") or datetime.now(timezone.utc).isoformat()
     base_date_wib = baseline.get("baseDateWib") or today_wib
     last_compared_at = baseline.get("lastComparedAt")
@@ -666,43 +1115,45 @@ def build_weekly_summary_payload(
         sku = p["sku"]
         div = p["division"]
         art = p["article"] or sku
-        cur_stok = int(p["stok"])
-        base_stok = int(base_stock_map.get(sku, cur_stok))
+        raw_cur = int(p["stok"])
+        is_new_midweek_sku = has_locked_base and (sku not in base_stock_map) and not is_base_stage
+        raw_base = 0 if is_new_midweek_sku else int(base_stock_map.get(sku, raw_cur))
 
-        # Pergerakan murni sejak Base Data dikunci
+        # Akuntansi stok efektif non-negatif agar 100% balance & stok minus POS tetap terhitung terjual
+        eff_base = max(0, raw_base)
+        eff_cur = max(0, raw_cur)
+
         if is_base_stage:
             week_out = 0
             week_in = 0
         else:
-            diff = cur_stok - base_stok
-            week_out = abs(diff) if diff < 0 and base_stok > 0 and cur_stok >= 0 else 0
-            week_in = diff if diff > 0 else 0
+            eff_diff = eff_cur - eff_base
+            week_out = -eff_diff if eff_diff < 0 else 0
+            week_in = eff_diff if eff_diff > 0 else 0
 
-        if div in target_div_set and (week_out > 0 or week_in > 0 or (1 <= cur_stok <= 5)):
-            sku_movements_detail.append({
+        clean_name = p["description"].split(":")[0].strip() or p["description"]
+
+        if div in target_div_set:
+            sku_entry: Dict[str, Any] = {
                 "sku": sku,
                 "article": art,
-                "description": p["description"].split(":")[0].strip() or p["description"],
                 "division": div,
-                "divisionLabel": p["divisionLabel"],
-                "dept": p["dept"],
                 "color": p["color"] or "-",
                 "size": p["size"] or "-",
-                "baseStock": base_stok,
-                "currentStock": cur_stok,
+                "baseStock": eff_base,
+                "currentStock": eff_cur,
                 "weekOut": week_out,
                 "weekIn": week_in,
-                "netChange": cur_stok - base_stok,
-                "hargaNormal": p["hargaNormal"],
-                "hargaPromo": p["hargaPromo"],
-                "diskon": p["diskon"],
-                "imageUrl": p["imageUrl"],
-            })
+            }
+            if raw_cur < 0:
+                sku_entry["rawCurrentStock"] = raw_cur
+            if is_new_midweek_sku:
+                sku_entry["isNewArrival"] = True
+            sku_movements_detail.append(sku_entry)
 
         a_key = f"{div}::{art}"
         agg = articles_agg.get(a_key)
         if not agg:
-            clean_name = p["description"].split(":")[0].strip() or p["description"]
             agg = {
                 "article": art,
                 "repSku": sku,
@@ -715,6 +1166,9 @@ def build_weekly_summary_payload(
                 "hargaPromo": p["hargaPromo"],
                 "diskon": p["diskon"],
                 "variantCount": 0,
+                "zeroVariantCount": 0,
+                "minusVariantCount": 0,
+                "newArrivalVariantCount": 0,
                 "colors": set(),
                 "sizes": set(),
                 "baseStock": 0,
@@ -726,6 +1180,12 @@ def build_weekly_summary_payload(
             articles_agg[a_key] = agg
 
         agg["variantCount"] += 1
+        if eff_cur == 0:
+            agg["zeroVariantCount"] += 1
+        if raw_cur < 0:
+            agg["minusVariantCount"] += 1
+        if is_new_midweek_sku:
+            agg["newArrivalVariantCount"] += 1
         if p["color"]:
             agg["colors"].add(p["color"])
         if p["size"]:
@@ -738,8 +1198,8 @@ def build_weekly_summary_payload(
         if p["hargaNormal"] > 0 and agg["hargaNormal"] <= 0:
             agg["hargaNormal"] = p["hargaNormal"]
 
-        agg["baseStock"] += max(0, base_stok)
-        agg["currentStock"] += max(0, cur_stok)
+        agg["baseStock"] += eff_base
+        agg["currentStock"] += eff_cur
         agg["weekOut"] += week_out
         agg["weekIn"] += week_in
         if week_out > 0 or week_in > 0:
@@ -747,6 +1207,16 @@ def build_weekly_summary_payload(
 
     final_articles: List[Dict[str, Any]] = []
     for agg in articles_agg.values():
+        # Net perubahan artikel + deteksi indikasi pullback/retur gudang besar
+        art_net = agg["currentStock"] - agg["baseStock"]
+        zero_ratio = agg["zeroVariantCount"] / max(1, agg["variantCount"])
+        is_bulk_pullback = bool(
+            not is_base_stage
+            and agg["baseStock"] >= 45
+            and agg["weekOut"] >= 45
+            and agg["currentStock"] <= 2
+            and zero_ratio >= 0.85
+        )
         final_articles.append({
             "article": agg["article"],
             "sku": agg["repSku"],
@@ -759,13 +1229,16 @@ def build_weekly_summary_payload(
             "hargaPromo": agg["hargaPromo"],
             "diskon": agg["diskon"],
             "variantCount": agg["variantCount"],
+            "minusVariantCount": agg["minusVariantCount"],
+            "isNewArrival": agg["newArrivalVariantCount"] > 0,
+            "isBulkPullback": is_bulk_pullback,
             "colors": sorted(agg["colors"])[:12],
             "sizes": sorted(agg["sizes"])[:12],
             "baseStock": agg["baseStock"],
             "currentStock": agg["currentStock"],
             "weekOut": agg["weekOut"],
             "weekIn": agg["weekIn"],
-            "netChange": agg["currentStock"] - agg["baseStock"],
+            "netChange": art_net,
             "movedVariantCount": agg["movedVariantCount"],
         })
 
@@ -773,8 +1246,17 @@ def build_weekly_summary_payload(
         def _rank(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             return [{"rank": idx + 1, **it} for idx, it in enumerate(items[:10])]
 
+        # Utamakan penjualan organik di Top 10 Keluar (item yang terindikasi bulk pullback gudang ditaruh setelah organik)
         moving_out = [a for a in art_list if a["weekOut"] > 0]
-        moving_out.sort(key=lambda a: (-a["weekOut"], -a["currentStock"], a["article"]))
+        moving_out.sort(
+            key=lambda a: (
+                1 if a.get("isBulkPullback") else 0,
+                -a["weekOut"],
+                -a["movedVariantCount"],
+                -a["currentStock"],
+                a["article"],
+            )
+        )
 
         moving_in = [a for a in art_list if a["weekIn"] > 0]
         moving_in.sort(key=lambda a: (-a["weekIn"], -a["currentStock"], a["article"]))
@@ -802,15 +1284,21 @@ def build_weekly_summary_payload(
         top10_by_division[div_key] = _make_top10(subset)
 
         if div_key != "ALL":
+            b_sum = sum(a["baseStock"] for a in subset)
+            c_sum = sum(a["currentStock"] for a in subset)
+            o_sum = sum(a["weekOut"] for a in subset)
+            i_sum = sum(a["weekIn"] for a in subset)
             division_summaries.append({
                 "division": div_key,
                 "label": div_label,
                 "totalArticles": len(subset),
                 "totalSkus": len(div_prods),
-                "baseStock": sum(a["baseStock"] for a in subset),
-                "currentStock": sum(a["currentStock"] for a in subset),
-                "weekOut": sum(a["weekOut"] for a in subset),
-                "weekIn": sum(a["weekIn"] for a in subset),
+                "baseStock": b_sum,
+                "currentStock": c_sum,
+                "weekOut": o_sum,
+                "weekIn": i_sum,
+                "netChange": c_sum - b_sum,
+                "isBalanced": (b_sum + i_sum - o_sum) == c_sum,
                 "movedArticles": sum(1 for a in subset if a["weekOut"] > 0 or a["weekIn"] > 0),
                 "criticalArticles": sum(1 for a in subset if 1 <= a["currentStock"] <= 10),
                 "outOfStockArticles": sum(1 for a in subset if a["currentStock"] <= 0),
@@ -820,8 +1308,13 @@ def build_weekly_summary_payload(
         key=lambda a: (-(a["weekOut"] + a["weekIn"]), -a["currentStock"], a["article"])
     )
     sku_movements_detail.sort(
-        key=lambda s: (-(s["weekOut"] + s["weekIn"]), s["currentStock"], s["sku"])
+        key=lambda s: (-(s["weekOut"] + s["weekIn"]), -s["currentStock"], s["sku"])
     )
+
+    tot_base = sum(d["baseStock"] for d in division_summaries)
+    tot_cur = sum(d["currentStock"] for d in division_summaries)
+    tot_out = sum(d["weekOut"] for d in division_summaries)
+    tot_in = sum(d["weekIn"] for d in division_summaries)
 
     kpis = {
         "brandScope": "SUKO",
@@ -835,17 +1328,20 @@ def build_weekly_summary_payload(
         "totalSukoArticles": db_analysis["totalSukoArticles"],
         "fiveDivisionsSkus": db_analysis["fiveDivisionsSkus"],
         "fiveDivisionsArticles": db_analysis["fiveDivisionsArticles"],
-        "totalBaseStock": sum(d["baseStock"] for d in division_summaries),
-        "totalCurrentStock": sum(d["currentStock"] for d in division_summaries),
-        "weekOut": sum(d["weekOut"] for d in division_summaries),
-        "weekIn": sum(d["weekIn"] for d in division_summaries),
+        "totalBaseStock": tot_base,
+        "totalCurrentStock": tot_cur,
+        "weekOut": tot_out,
+        "weekIn": tot_in,
+        "netChange": tot_cur - tot_base,
+        "isAccountingBalanced": (tot_base + tot_in - tot_out) == tot_cur,
         "movedArticles": sum(d["movedArticles"] for d in division_summaries),
         "criticalArticles": sum(d["criticalArticles"] for d in division_summaries),
+        "outOfStockArticles": sum(d["outOfStockArticles"] for d in division_summaries),
     }
 
     return {
         "success": True,
-        "source": "PYTHON_SUKO_WEEKLY_50W",
+        "source": "PYTHON_SUKO_WEEKLY_50W_V2",
         "generatedAt": datetime.now(timezone.utc).isoformat(),
         "dateWib": today_wib,
         "kpis": kpis,
@@ -855,12 +1351,12 @@ def build_weekly_summary_payload(
         "top10ByDivision": top10_by_division,
         "weeklyArchive": weekly_archive[:12],
         "articles": five_div_articles,
-        "skuMovements": sku_movements_detail[:600],
+        "skuMovements": sku_movements_detail,
     }
 
 
 # ---------------------------------------------------------------------------
-# EKSEKUSI UTAMA 50-WORKER WEEKLY STOCK MOVEMENT (KHUSUS SUKO)
+# EKSEKUSI UTAMA 50-WORKER WEEKLY STOCK MOVEMENT (HARDENED + SELF-HEAL)
 # ---------------------------------------------------------------------------
 def run_stock_movement_engine(
     workers: int = 50,
@@ -873,436 +1369,542 @@ def run_stock_movement_engine(
     today_wib = _today_wib_str()
     workers = max(4, min(64, int(workers)))
     mode = "per-sku" if str(mode).strip().lower() in ("per-sku", "persku", "strict") else "hybrid"
+    started_iso = datetime.now(timezone.utc).isoformat()
 
     action_label = "SET BASE DATA QTY MINGGUAN (TITIK NOL)" if set_base else "TARIK DATA MINGGUAN & HITUNG PERGERAKAN"
     print("=" * 80)
-    print(f"🚀 [SUKO WEEKLY STOCK ENGINE — {workers} WORKER | {action_label} | MODE: {mode.upper()}]")
+    print(f"🚀 [SUKO WEEKLY STOCK ENGINE v2 — {workers} WORKER | {action_label} | MODE: {mode.upper()}]")
     print(f"📅 Tanggal WIB: {today_wib} | Khusus SUKO: Men Casual, Ladies Casual, SUKO GO, Kids Girl, Kids Boy")
     print("=" * 80)
 
-    if not is_turso_configured():
-        raise RuntimeError("TURSO_DATABASE_URL / TURSO_AUTH_TOKEN belum dikonfigurasi.")
-
-    started_iso = datetime.now(timezone.utc).isoformat()
-    _publish_live_status({
-        "status": "running",
-        "mode": mode,
-        "setBase": set_base,
-        "workers": workers,
-        "percent": 5,
-        "checkedSkus": 0,
-        "totalSkus": 0,
-        "changedSkus": 0,
-        "speedPerSec": 0,
-        "stageLabel": "Menganalisis seluruh artikel & SKU SUKO di database...",
-        "startedAt": started_iso,
-        "updatedAt": started_iso,
-    })
-
-    products, db_analysis = load_suko_inventory_from_turso()
-    print(f"📊 [ANALISIS DB KHUSUS SUKO]")
-    print(f"   • Total SUKO di DB : {db_analysis['totalSukoSkus']:,} SKU | {db_analysis['totalSukoArticles']:,} Artikel")
-    print(f"   • Fokus 5 Divisi   : {db_analysis['fiveDivisionsSkus']:,} SKU | {db_analysis['fiveDivisionsArticles']:,} Artikel")
-    for dk, dl in TARGET_DIVISIONS:
-        info = db_analysis["byDivision"][dk]
-        print(f"     - {dl:15s}: {info['skus']:5,} SKU | {info['articles']:4,} Artikel")
-    print(f"     - SUKO Lainnya   : {db_analysis['otherSuko']['skus']:5,} SKU | {db_analysis['otherSuko']['articles']:4,} Artikel")
-
-    # Muat baseline mingguan & arsip mingguan sebelumnya
-    existing_baseline = storage_download_json(BASELINE_STORAGE_PATH) or {}
-    if not isinstance(existing_baseline, dict):
-        existing_baseline = {}
-    weekly_archive = storage_download_json(WEEKLY_ARCHIVE_PATH) or []
-    if not isinstance(weekly_archive, list):
-        weekly_archive = []
-
-    total_skus = len(products)
-    pinged_skus = 0
-    changed_skus = 0
-    run_status = "REBUILT_FROM_DB"
-    session_slots_ready = 0
-    worker_shard_summary: List[Dict[str, Any]] = []
-    live_stock_results: Dict[str, int] = {}
-
-    if not rebuild_only and total_skus > 0:
-        session_slots = min(10, max(4, workers // 5))
-        client = MultiSessionStockClient(session_slots=session_slots)
-
-        fallback_cookie = (os.getenv("MDS_SESSION_COOKIE") or "").strip()
-        if not fallback_cookie:
-            try:
-                raw_ck = storage_download("secrets/mds_cookie.txt")
-                if raw_ck:
-                    fallback_cookie = raw_ck.decode("utf-8", errors="ignore").strip()
-            except Exception:
-                pass
+    try:
+        if not is_turso_configured():
+            raise RuntimeError("TURSO_DATABASE_URL / TURSO_AUTH_TOKEN belum dikonfigurasi.")
 
         _publish_live_status({
             "status": "running",
             "mode": mode,
             "setBase": set_base,
             "workers": workers,
-            "percent": 10,
+            "percent": 5,
             "checkedSkus": 0,
-            "totalSkus": total_skus,
+            "totalSkus": 0,
             "changedSkus": 0,
             "speedPerSec": 0,
-            "stageLabel": f"Membuka {session_slots} sesi paralel & menyalakan {workers} worker khusus SUKO...",
+            "stageLabel": "Menganalisis seluruh artikel & SKU SUKO di database...",
+            "startedAt": started_iso,
+            "updatedAt": started_iso,
+        })
+
+        products, db_analysis = load_suko_inventory_from_turso()
+        print(f"📊 [ANALISIS DB KHUSUS SUKO — 0% ARTIKEL TERBELAH]")
+        print(
+            f"   • Total SUKO Valid : {db_analysis['totalSukoSkus']:,} SKU | {db_analysis['totalSukoArticles']:,} Artikel "
+            f"(Disaring {db_analysis['ignoredDummySkus']} baris dummy)"
+        )
+        print(f"   • Fokus 5 Divisi   : {db_analysis['fiveDivisionsSkus']:,} SKU | {db_analysis['fiveDivisionsArticles']:,} Artikel")
+        for dk, dl in TARGET_DIVISIONS:
+            info = db_analysis["byDivision"][dk]
+            print(f"     - {dl:15s}: {info['skus']:5,} SKU | {info['articles']:4,} Artikel")
+        print(f"     - SUKO Lainnya   : {db_analysis['otherSuko']['skus']:5,} SKU | {db_analysis['otherSuko']['articles']:4,} Artikel")
+
+        existing_baseline, baseline_source = load_baseline_with_self_heal()
+        print(f"🛡️ [BASELINE GUARD] Status sumber Base Data: {baseline_source}")
+
+        weekly_archive = storage_download_json(WEEKLY_ARCHIVE_PATH) or []
+        if not isinstance(weekly_archive, list):
+            weekly_archive = []
+
+        total_skus = len(products)
+        pinged_skus = 0
+        changed_skus = 0
+        healed_via_barcode = 0
+        run_status = "REBUILT_FROM_DB"
+        auth_source = "DB_ONLY"
+        session_slots_ready = 0
+        worker_shard_summary: List[Dict[str, Any]] = []
+        live_stock_results: Dict[str, int] = {}
+
+        if not rebuild_only and total_skus > 0:
+            session_slots = min(10, max(4, workers // 5))
+            client = MultiSessionStockClient(session_slots=session_slots)
+
+            fallback_cookie = (os.getenv("MDS_SESSION_COOKIE") or "").strip()
+            if not fallback_cookie:
+                try:
+                    raw_ck = storage_download("secrets/mds_cookie.txt")
+                    if raw_ck:
+                        fallback_cookie = raw_ck.decode("utf-8", errors="ignore").strip()
+                except Exception:
+                    pass
+
+            _publish_live_status({
+                "status": "running",
+                "mode": mode,
+                "setBase": set_base,
+                "workers": workers,
+                "percent": 10,
+                "checkedSkus": 0,
+                "totalSkus": total_skus,
+                "changedSkus": 0,
+                "speedPerSec": 0,
+                "stageLabel": f"Membuka {session_slots} sesi login paralel & menyalakan {workers} worker khusus SUKO...",
+                "startedAt": started_iso,
+                "updatedAt": datetime.now(timezone.utc).isoformat(),
+            })
+
+            session_slots_ready, auth_source = client.init_pool(fallback_cookie=fallback_cookie)
+            print(f"🔐 [MULTI-SESSION POOL SUKO] {session_slots_ready}/{session_slots} sesi paralel siap ({auth_source}) untuk {workers} worker!")
+
+            probe_candidates = [p["sku"] for p in products if p["stok"] > 0][:3] or [products[0]["sku"]]
+            is_online, probe_state = client.probe_online(probe_candidates) if session_slots_ready > 0 else (False, "NO_SESSION")
+
+            if not is_online:
+                run_status = f"SERVER_OFFLINE_{probe_state}"
+                print(f"⚠️ Server stok SUKO sedang offline / di luar jam operasional ({probe_state}). Base Data & Summary aman tidak ditimpa!")
+                _publish_live_status({
+                    "status": "error",
+                    "errorCode": run_status,
+                    "mode": mode,
+                    "setBase": set_base,
+                    "workers": workers,
+                    "percent": 100,
+                    "checkedSkus": 0,
+                    "totalSkus": total_skus,
+                    "changedSkus": 0,
+                    "speedPerSec": 0,
+                    "stageLabel": "Server stok toko sedang tutup/offline. Base Data minggu ini tetap aman & tidak tertimpa!",
+                    "startedAt": started_iso,
+                    "updatedAt": datetime.now(timezone.utc).isoformat(),
+                })
+                existing_sum = storage_download_json(SUMMARY_STORAGE_PATH)
+                if isinstance(existing_sum, dict) and existing_sum.get("kpis"):
+                    return existing_sum
+            else:
+                now_iso = datetime.now(timezone.utc).isoformat()
+                results_lock = threading.Lock()
+                offline_events = [0]
+                healed_bc_counter = [0]
+                stop_flag = threading.Event()
+                last_telemetry_ts = [time.time()]
+
+                def _record_live_qty(sku_k: str, new_q: int) -> None:
+                    with results_lock:
+                        live_stock_results[sku_k] = int(new_q)
+
+                def _maybe_push_progress(stage_txt: str, base_pct: int, span_pct: int, done_n: int, tot_n: int) -> None:
+                    now_t = time.time()
+                    if now_t - last_telemetry_ts[0] < 3.0:
+                        return
+                    last_telemetry_ts[0] = now_t
+                    el = max(0.1, now_t - t0)
+                    pct = min(94, base_pct + int((done_n / max(1, tot_n)) * span_pct))
+                    _publish_live_status({
+                        "status": "running",
+                        "mode": mode,
+                        "setBase": set_base,
+                        "workers": workers,
+                        "percent": pct,
+                        "checkedSkus": len(live_stock_results),
+                        "totalSkus": total_skus,
+                        "changedSkus": changed_skus,
+                        "speedPerSec": round(len(live_stock_results) / el, 1),
+                        "stageLabel": stage_txt,
+                        "startedAt": started_iso,
+                        "updatedAt": datetime.now(timezone.utc).isoformat(),
+                    })
+
+                if mode == "per-sku":
+                    print(f"⚡ [MODE STRICT PER-SKU SUKO] Membagi {total_skus:,} SKU ke {workers} worker (~{math.ceil(total_skus/workers)} SKU/worker)...")
+                    shards: List[List[Dict[str, Any]]] = [[] for _ in range(workers)]
+                    for idx_p, p in enumerate(products):
+                        shards[idx_p % workers].append(p)
+
+                    def _worker_ping_shard(w_id: int, shard_items: List[Dict[str, Any]]) -> Tuple[int, int]:
+                        checked_local = 0
+                        ok_local = 0
+                        for p_it in shard_items:
+                            if stop_flag.is_set() or (time.time() - t0) / 60.0 >= max_minutes:
+                                break
+                            st_c, qty_val, used_alt = client.query_sku_with_self_heal(
+                                p_it["sku"],
+                                p_it.get("barcode") or "",
+                                p_it.get("aliasBarcodes") or None,
+                                slot_idx=w_id,
+                            )
+                            checked_local += 1
+                            if st_c == "offline":
+                                with results_lock:
+                                    offline_events[0] += 1
+                                    if offline_events[0] >= max(35, workers):
+                                        stop_flag.set()
+                                continue
+                            if st_c == "ok" and qty_val is not None:
+                                _record_live_qty(p_it["sku"], qty_val)
+                                if used_alt:
+                                    with results_lock:
+                                        healed_bc_counter[0] += 1
+                                ok_local += 1
+                            if checked_local % 15 == 0:
+                                _maybe_push_progress(
+                                    f"50 Worker menelusuri SKU SUKO satu per satu ({len(live_stock_results):,}/{total_skus:,} SKU)...",
+                                    15,
+                                    75,
+                                    len(live_stock_results),
+                                    total_skus,
+                                )
+                        return checked_local, ok_local
+
+                    with ThreadPoolExecutor(max_workers=workers) as ex:
+                        futs = {ex.submit(_worker_ping_shard, wid, shards[wid]): wid for wid in range(workers)}
+                        for fut in as_completed(futs):
+                            wid = futs[fut]
+                            c_loc, ok_loc = fut.result()
+                            worker_shard_summary.append({
+                                "workerId": wid + 1,
+                                "assigned": len(shards[wid]),
+                                "checked": c_loc,
+                                "matched": ok_loc,
+                            })
+                else:
+                    art_groups: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+                    orphan_items: List[Dict[str, Any]] = []
+                    for p in products:
+                        if p["article"]:
+                            art_groups[p["article"]].append(p)
+                        else:
+                            orphan_items.append(p)
+
+                    art_list = list(art_groups.items())
+                    art_list.sort(key=lambda kv: (0 if any(x["stok"] > 0 for x in kv[1]) else 1, -len(kv[1]), kv[0]))
+                    print(
+                        f"⚡ [MODE HYBRID 50-WORKER SUKO] Tahap 1: {len(art_list):,} Artikel ({total_skus - len(orphan_items):,} SKU) "
+                        f"+ Tahap 2/3 Self-Heal Per-SKU & UPC ({len(orphan_items):,} orphan awal)..."
+                    )
+
+                    art_shards: List[List[Tuple[str, List[Dict[str, Any]]]]] = [[] for _ in range(workers)]
+                    for idx_a, pair in enumerate(art_list):
+                        art_shards[idx_a % workers].append(pair)
+
+                    missed_skus_pool: List[Dict[str, Any]] = list(orphan_items)
+                    missed_lock = threading.Lock()
+
+                    def _worker_article_shard(w_id: int, shard_arts: List[Tuple[str, List[Dict[str, Any]]]]) -> Tuple[int, int]:
+                        arts_done = 0
+                        skus_ok = 0
+                        for _art_code, rows in shard_arts:
+                            if stop_flag.is_set() or (time.time() - t0) / 60.0 >= max_minutes:
+                                break
+                            # Self-Heal Artikel: jika SKU perwakilan #1 gagal matriks, coba SKU ke-2 dalam artikel itu!
+                            reps = sorted(rows, key=lambda x: (0 if x["stok"] > 0 else 1, -x["stok"]))
+                            st_c, mat_rows = ("empty", [])
+                            for cand_rep in reps[:2]:
+                                st_c, mat_rows = client.query_stock_matrix(cand_rep["sku"], slot_idx=w_id)
+                                if st_c in ("ok", "offline"):
+                                    break
+                            arts_done += 1
+                            if st_c == "offline":
+                                with results_lock:
+                                    offline_events[0] += 1
+                                    if offline_events[0] >= max(30, workers // 2):
+                                        stop_flag.set()
+                                continue
+                            if st_c != "ok" or not mat_rows:
+                                with missed_lock:
+                                    missed_skus_pool.extend(rows)
+                                continue
+                            for sib in rows:
+                                q_val = _match_matrix_qty(mat_rows, sib.get("color"), sib.get("size"))
+                                if q_val is not None:
+                                    _record_live_qty(sib["sku"], q_val)
+                                    skus_ok += 1
+                                else:
+                                    with missed_lock:
+                                        missed_skus_pool.append(sib)
+                            if arts_done % 5 == 0:
+                                _maybe_push_progress(
+                                    f"50 Worker menyapu matriks artikel SUKO ({len(live_stock_results):,}/{total_skus:,} SKU)...",
+                                    15,
+                                    55,
+                                    len(live_stock_results),
+                                    total_skus,
+                                )
+                        return arts_done, skus_ok
+
+                    with ThreadPoolExecutor(max_workers=workers) as ex:
+                        futs = {ex.submit(_worker_article_shard, wid, art_shards[wid]): wid for wid in range(workers)}
+                        for fut in as_completed(futs):
+                            wid = futs[fut]
+                            a_done, s_ok = fut.result()
+                            worker_shard_summary.append({
+                                "workerId": wid + 1,
+                                "assigned": sum(len(r) for _, r in art_shards[wid]),
+                                "checked": a_done,
+                                "matched": s_ok,
+                            })
+
+                    dedup_missed: Dict[str, Dict[str, Any]] = {}
+                    for m_item in missed_skus_pool:
+                        if m_item["sku"] not in live_stock_results:
+                            dedup_missed[m_item["sku"]] = m_item
+                    fallback_list = sorted(dedup_missed.values(), key=lambda x: (0 if x["stok"] > 0 else 1, -x["stok"], x["sku"]))
+
+                    if fallback_list and not stop_flag.is_set() and (time.time() - t0) / 60.0 < max_minutes:
+                        print(f"🔄 [TAHAP 2 & 3 SELF-HEAL SUKO] 50 Worker mem-ping 1-per-1 + fallback UPC sisa {len(fallback_list):,} SKU...")
+                        fb_shards: List[List[Dict[str, Any]]] = [[] for _ in range(workers)]
+                        for idx_f, fb_it in enumerate(fallback_list):
+                            fb_shards[idx_f % workers].append(fb_it)
+
+                        def _worker_fb_shard(w_id: int, fb_items: List[Dict[str, Any]]) -> int:
+                            hit = 0
+                            for f_it in fb_items:
+                                if stop_flag.is_set() or (time.time() - t0) / 60.0 >= max_minutes:
+                                    break
+                                st_fb, q_fb, used_alt = client.query_sku_with_self_heal(
+                                    f_it["sku"],
+                                    f_it.get("barcode") or "",
+                                    f_it.get("aliasBarcodes") or None,
+                                    slot_idx=w_id,
+                                )
+                                if st_fb == "offline":
+                                    with results_lock:
+                                        offline_events[0] += 1
+                                        if offline_events[0] >= max(35, workers):
+                                            stop_flag.set()
+                                    continue
+                                if st_fb == "ok" and q_fb is not None:
+                                    _record_live_qty(f_it["sku"], q_fb)
+                                    if used_alt:
+                                        with results_lock:
+                                            healed_bc_counter[0] += 1
+                                    hit += 1
+                                if hit % 10 == 0:
+                                    _maybe_push_progress(
+                                        f"Tahap 2/3 Self-Heal SKU & UPC ({len(live_stock_results):,}/{total_skus:,} SKU)...",
+                                        70,
+                                        22,
+                                        len(live_stock_results),
+                                        total_skus,
+                                    )
+                            return hit
+
+                        with ThreadPoolExecutor(max_workers=workers) as ex:
+                            list(ex.map(lambda p_arg: _worker_fb_shard(p_arg[0], p_arg[1]), enumerate(fb_shards)))
+
+                pinged_skus = len(live_stock_results)
+                healed_via_barcode = healed_bc_counter[0]
+                coverage_pct = round((pinged_skus / max(1, total_skus)) * 100.0, 1)
+
+                # Perbarui stok berubah ke Turso DB `Product` + `CatalogArticle` (delta-only)
+                stock_db_updates: List[Tuple[int, str, str]] = []
+                changed_art_codes: set = set()
+                for p in products:
+                    sku = p["sku"]
+                    if sku in live_stock_results:
+                        new_q = int(live_stock_results[sku])
+                        if new_q != int(p["stok"]):
+                            p["stok"] = new_q
+                            stock_db_updates.append((new_q, now_iso, sku))
+                            if p["article"]:
+                                changed_art_codes.add(p["article"])
+                            changed_skus += 1
+
+                if stock_db_updates:
+                    art_totals_map: Dict[str, Tuple[int, str]] = {}
+                    if changed_art_codes:
+                        sums_by_art: Dict[str, int] = defaultdict(int)
+                        for p in products:
+                            if p["article"] in changed_art_codes:
+                                sums_by_art[p["article"]] += max(0, int(p["stok"]))
+                        art_totals_map = {ac: (tot_v, now_iso) for ac, tot_v in sums_by_art.items()}
+
+                    saved_skus, saved_arts = flush_stock_and_catalog_deltas_to_turso(stock_db_updates, art_totals_map)
+                    print(f"💾 [TURSO DELTA WRITE] {saved_skus:,} SKU & {saved_arts:,} CatalogArticle SUKO disinkronkan.")
+
+                # MINIMUM COVERAGE GATE: Lindungi Base Data & Perbandingan dari putus koneksi tengah jalan!
+                if stop_flag.is_set() or coverage_pct < MIN_VALID_COVERAGE_PCT:
+                    run_status = f"LOW_COVERAGE_PROTECTED_{coverage_pct}PCT"
+                    print(
+                        f"🛡️ [DATA INTEGRITY GUARD] Coverage ping hanya {coverage_pct}% (< {MIN_VALID_COVERAGE_PCT}%). "
+                        f"Base Data dikunci aman & tidak ditimpa!"
+                    )
+                    _publish_live_status({
+                        "status": "error",
+                        "errorCode": run_status,
+                        "mode": mode,
+                        "setBase": set_base,
+                        "workers": workers,
+                        "percent": 100,
+                        "checkedSkus": pinged_skus,
+                        "totalSkus": total_skus,
+                        "changedSkus": changed_skus,
+                        "speedPerSec": round(pinged_skus / max(0.1, time.time() - t0), 1),
+                        "stageLabel": f"Koneksi toko terputus di {coverage_pct}% ({pinged_skus:,}/{total_skus:,} SKU). Base Data dilindungi & tidak tertimpa — silakan tekan Self-Heal / Tarik Ulang.",
+                        "startedAt": started_iso,
+                        "updatedAt": datetime.now(timezone.utc).isoformat(),
+                    })
+                    existing_sum = storage_download_json(SUMMARY_STORAGE_PATH)
+                    if isinstance(existing_sum, dict) and existing_sum.get("kpis"):
+                        return existing_sum
+                else:
+                    run_status = "BASE_DATA_LOCKED" if set_base else "WEEKLY_COMPARE_COMPLETE"
+                    has_existing_base = bool(existing_baseline.get("baseStockBySku"))
+                    if set_base or not has_existing_base:
+                        if has_existing_base and int(existing_baseline.get("compareRunsCount") or 0) > 0:
+                            prev_summary = storage_download_json(SUMMARY_STORAGE_PATH)
+                            if isinstance(prev_summary, dict) and prev_summary.get("kpis"):
+                                pk = prev_summary["kpis"]
+                                weekly_archive.insert(0, {
+                                    "baseDateWib": pk.get("baseDateWib"),
+                                    "comparedDateWib": pk.get("dateWib"),
+                                    "baseCapturedAt": pk.get("baseCapturedAt"),
+                                    "lastComparedAt": pk.get("lastComparedAt"),
+                                    "totalBaseStock": pk.get("totalBaseStock", 0),
+                                    "totalCurrentStock": pk.get("totalCurrentStock", 0),
+                                    "weekOut": pk.get("weekOut", 0),
+                                    "weekIn": pk.get("weekIn", 0),
+                                    "divisions": prev_summary.get("divisions", []),
+                                })
+                                weekly_archive = weekly_archive[:12]
+                                storage_upload(
+                                    WEEKLY_ARCHIVE_PATH,
+                                    json.dumps(weekly_archive, separators=(",", ":"), ensure_ascii=False).encode("utf-8"),
+                                    content_type="application/json",
+                                )
+
+                        new_base_map = {p["sku"]: int(p["stok"]) for p in products}
+                        existing_baseline = {
+                            "brandScope": "SUKO",
+                            "baseDateWib": today_wib,
+                            "baseCapturedAt": now_iso,
+                            "lastComparedAt": None,
+                            "compareRunsCount": 0,
+                            "baseTotalSkus": len(new_base_map),
+                            "baseTotalQty": sum(max(0, v) for v in new_base_map.values()),
+                            "baseStockBySku": new_base_map,
+                        }
+                        save_baseline_with_backup(existing_baseline, update_shadow_backup=True)
+                        print(
+                            f"📌 [BASE DATA QTY DIKUNCI + BACKUP] Tanggal {today_wib} | "
+                            f"{len(new_base_map):,} SKU SUKO | Total Base Qty: {existing_baseline['baseTotalQty']:,} pcs"
+                        )
+                    else:
+                        # JANGAN masukkan SKU baru tengah minggu ke baseStockBySku agar tetap terhitung base=0 (New Arrival Masuk!)
+                        existing_baseline["lastComparedAt"] = now_iso
+                        existing_baseline["compareRunsCount"] = int(existing_baseline.get("compareRunsCount") or 0) + 1
+                        save_baseline_with_backup(existing_baseline, update_shadow_backup=False)
+
+        elif not existing_baseline.get("baseStockBySku"):
+            now_iso = datetime.now(timezone.utc).isoformat()
+            new_base_map = {p["sku"]: int(p["stok"]) for p in products}
+            existing_baseline = {
+                "brandScope": "SUKO",
+                "baseDateWib": today_wib,
+                "baseCapturedAt": now_iso,
+                "lastComparedAt": None,
+                "compareRunsCount": 0,
+                "baseTotalSkus": len(new_base_map),
+                "baseTotalQty": sum(max(0, v) for v in new_base_map.values()),
+                "baseStockBySku": new_base_map,
+            }
+            save_baseline_with_backup(existing_baseline, update_shadow_backup=True)
+
+        elapsed_sec = round(time.time() - t0, 2)
+        worker_shard_summary.sort(key=lambda x: x["workerId"])
+        worker_telemetry = {
+            "workersConfigured": workers,
+            "sessionSlotsActive": session_slots_ready,
+            "authSource": auth_source,
+            "baselineSource": baseline_source,
+            "mode": mode,
+            "setBase": set_base,
+            "status": run_status,
+            "totalTargetSkus": total_skus,
+            "pingedSkus": pinged_skus,
+            "healedViaBarcode": healed_via_barcode,
+            "coveragePct": round((pinged_skus / max(1, total_skus)) * 100, 1) if pinged_skus > 0 else 100.0 if rebuild_only else 0.0,
+            "changedSkus": changed_skus,
+            "elapsedSec": elapsed_sec,
+            "speedSkusPerSec": round(pinged_skus / max(0.1, elapsed_sec), 1) if pinged_skus > 0 else 0.0,
+            "completedAt": datetime.now(timezone.utc).isoformat(),
+            "shardsSample": worker_shard_summary[:10],
+        }
+
+        if rebuild_only:
+            try:
+                prev_sum_for_tel = storage_download_json(SUMMARY_STORAGE_PATH)
+                if isinstance(prev_sum_for_tel, dict) and isinstance(prev_sum_for_tel.get("workerTelemetry"), dict):
+                    pt = prev_sum_for_tel["workerTelemetry"]
+                    if int(pt.get("pingedSkus") or 0) > 0:
+                        worker_telemetry = {**pt, "rebuiltAt": datetime.now(timezone.utc).isoformat()}
+            except Exception:
+                pass
+
+        summary = build_weekly_summary_payload(
+            products=products,
+            db_analysis=db_analysis,
+            baseline=existing_baseline,
+            weekly_archive=weekly_archive,
+            worker_telemetry=worker_telemetry,
+        )
+
+        summary_bytes = json.dumps(summary, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        storage_upload(SUMMARY_STORAGE_PATH, summary_bytes, content_type="application/json")
+        print(f"📤 [STORAGE CDN] Unggah {SUMMARY_STORAGE_PATH} ({len(summary_bytes) / 1024:.1f} KB)")
+
+        kpis = summary["kpis"]
+        _publish_live_status({
+            "status": "done",
+            "mode": mode,
+            "setBase": set_base,
+            "workers": workers,
+            "percent": 100,
+            "checkedSkus": pinged_skus if not rebuild_only else total_skus,
+            "totalSkus": total_skus,
+            "changedSkus": changed_skus,
+            "speedPerSec": worker_telemetry["speedSkusPerSec"],
+            "stageLabel": (
+                f"Base Data Qty SUKO dikunci ({kpis['totalBaseStock']:,} pcs di 5 divisi • {elapsed_sec:.1f}d). Siap dibandingkan Senin pagi!"
+                if set_base
+                else f"Selesai dalam {elapsed_sec:.1f}d • Keluar -{kpis['weekOut']:,} pcs / Masuk +{kpis['weekIn']:,} pcs sejak Base {kpis['baseDateWib']}"
+            ),
             "startedAt": started_iso,
             "updatedAt": datetime.now(timezone.utc).isoformat(),
         })
 
-        session_slots_ready = client.init_pool(fallback_cookie=fallback_cookie)
-        print(f"🔐 [MULTI-SESSION POOL SUKO] {session_slots_ready}/{session_slots} sesi paralel siap dipakai {workers} worker!")
+        print("=" * 80)
+        print(
+            f"✅ SELESAI SUKO WEEKLY ENGINE v2 ({elapsed_sec:.1f}s) | Status: {run_status} | "
+            f"Auth: {auth_source} | Balanced: {kpis['isAccountingBalanced']} | "
+            f"Ping: {pinged_skus:,}/{total_skus:,} SKU ({worker_telemetry['speedSkusPerSec']} SKU/s, +{healed_via_barcode} healed UPC) | "
+            f"Base 5 Divisi: {kpis['totalBaseStock']:,} pcs | Keluar: -{kpis['weekOut']:,} pcs | Masuk: +{kpis['weekIn']:,} pcs"
+        )
+        print("=" * 80)
+        return summary
 
-        probe_prod = next((p for p in products if p["stok"] > 0), products[0])
-        is_online, probe_state = client.probe_online(probe_prod["sku"]) if session_slots_ready > 0 else (False, "NO_SESSION")
-
-        if not is_online:
-            run_status = f"SERVER_OFFLINE_{probe_state}"
-            print(f"⚠️ Server stok SUKO sedang offline / tidak merespons ({probe_state}).")
-        else:
-            run_status = "BASE_DATA_LOCKED" if set_base else "WEEKLY_COMPARE_COMPLETE"
-            now_iso = datetime.now(timezone.utc).isoformat()
-            results_lock = threading.Lock()
-            offline_events = [0]
-            stop_flag = threading.Event()
-            last_telemetry_ts = [time.time()]
-
-            def _record_live_qty(sku_k: str, new_q: int) -> None:
-                with results_lock:
-                    live_stock_results[sku_k] = int(new_q)
-
-            def _maybe_push_progress(stage_txt: str, base_pct: int, span_pct: int, done_n: int, tot_n: int) -> None:
-                now_t = time.time()
-                if now_t - last_telemetry_ts[0] < 3.0:
-                    return
-                last_telemetry_ts[0] = now_t
-                el = max(0.1, now_t - t0)
-                pct = min(94, base_pct + int((done_n / max(1, tot_n)) * span_pct))
-                _publish_live_status({
-                    "status": "running",
-                    "mode": mode,
-                    "setBase": set_base,
-                    "workers": workers,
-                    "percent": pct,
-                    "checkedSkus": len(live_stock_results),
-                    "totalSkus": total_skus,
-                    "changedSkus": changed_skus,
-                    "speedPerSec": round(len(live_stock_results) / el, 1),
-                    "stageLabel": stage_txt,
-                    "startedAt": started_iso,
-                    "updatedAt": datetime.now(timezone.utc).isoformat(),
-                })
-
-            if mode == "per-sku":
-                print(f"⚡ [MODE STRICT PER-SKU SUKO] Membagi {total_skus:,} SKU ke {workers} worker (~{math.ceil(total_skus/workers)} SKU/worker)...")
-                shards: List[List[Dict[str, Any]]] = [[] for _ in range(workers)]
-                for idx_p, p in enumerate(products):
-                    shards[idx_p % workers].append(p)
-
-                def _worker_ping_shard(w_id: int, shard_items: List[Dict[str, Any]]) -> Tuple[int, int]:
-                    checked_local = 0
-                    ok_local = 0
-                    for p_it in shard_items:
-                        if stop_flag.is_set() or (time.time() - t0) / 60.0 >= max_minutes:
-                            break
-                        st_c, qty_val = client.query_single_sku(p_it["sku"], slot_idx=w_id)
-                        checked_local += 1
-                        if st_c == "offline":
-                            with results_lock:
-                                offline_events[0] += 1
-                                if offline_events[0] >= max(30, workers):
-                                    stop_flag.set()
-                            continue
-                        if st_c == "ok" and qty_val is not None:
-                            _record_live_qty(p_it["sku"], qty_val)
-                            ok_local += 1
-                        if checked_local % 15 == 0:
-                            _maybe_push_progress(
-                                f"50 Worker menelusuri SKU SUKO satu per satu ({len(live_stock_results):,}/{total_skus:,} SKU)...",
-                                15,
-                                75,
-                                len(live_stock_results),
-                                total_skus,
-                            )
-                    return checked_local, ok_local
-
-                with ThreadPoolExecutor(max_workers=workers) as ex:
-                    futs = {ex.submit(_worker_ping_shard, wid, shards[wid]): wid for wid in range(workers)}
-                    for fut in as_completed(futs):
-                        wid = futs[fut]
-                        c_loc, ok_loc = fut.result()
-                        worker_shard_summary.append({
-                            "workerId": wid + 1,
-                            "assigned": len(shards[wid]),
-                            "checked": c_loc,
-                            "matched": ok_loc,
-                        })
-            else:
-                art_groups: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
-                orphan_items: List[Dict[str, Any]] = []
-                for p in products:
-                    if p["article"]:
-                        art_groups[p["article"]].append(p)
-                    else:
-                        orphan_items.append(p)
-
-                art_list = list(art_groups.items())
-                art_list.sort(key=lambda kv: (0 if any(x["stok"] > 0 for x in kv[1]) else 1, -len(kv[1]), kv[0]))
-                print(
-                    f"⚡ [MODE HYBRID 50-WORKER SUKO] Tahap 1: {len(art_list):,} Artikel ({total_skus - len(orphan_items):,} SKU) "
-                    f"+ Tahap 2 Fallback Per-SKU ({len(orphan_items):,} orphan awal)..."
-                )
-
-                art_shards: List[List[Tuple[str, List[Dict[str, Any]]]]] = [[] for _ in range(workers)]
-                for idx_a, pair in enumerate(art_list):
-                    art_shards[idx_a % workers].append(pair)
-
-                missed_skus_pool: List[Dict[str, Any]] = list(orphan_items)
-                missed_lock = threading.Lock()
-
-                def _worker_article_shard(w_id: int, shard_arts: List[Tuple[str, List[Dict[str, Any]]]]) -> Tuple[int, int]:
-                    arts_done = 0
-                    skus_ok = 0
-                    for _art_code, rows in shard_arts:
-                        if stop_flag.is_set() or (time.time() - t0) / 60.0 >= max_minutes:
-                            break
-                        rep = next((x for x in rows if x["stok"] > 0), rows[0])
-                        st_c, mat_rows = client.query_stock_matrix(rep["sku"], slot_idx=w_id)
-                        arts_done += 1
-                        if st_c == "offline":
-                            with results_lock:
-                                offline_events[0] += 1
-                                if offline_events[0] >= max(25, workers // 2):
-                                    stop_flag.set()
-                            continue
-                        if st_c != "ok" or not mat_rows:
-                            with missed_lock:
-                                missed_skus_pool.extend(rows)
-                            continue
-                        for sib in rows:
-                            q_val = _match_matrix_qty(mat_rows, sib.get("color"), sib.get("size"))
-                            if q_val is not None:
-                                _record_live_qty(sib["sku"], q_val)
-                                skus_ok += 1
-                            else:
-                                with missed_lock:
-                                    missed_skus_pool.append(sib)
-                        if arts_done % 5 == 0:
-                            _maybe_push_progress(
-                                f"50 Worker menyapu matriks artikel SUKO ({len(live_stock_results):,}/{total_skus:,} SKU)...",
-                                15,
-                                55,
-                                len(live_stock_results),
-                                total_skus,
-                            )
-                    return arts_done, skus_ok
-
-                with ThreadPoolExecutor(max_workers=workers) as ex:
-                    futs = {ex.submit(_worker_article_shard, wid, art_shards[wid]): wid for wid in range(workers)}
-                    for fut in as_completed(futs):
-                        wid = futs[fut]
-                        a_done, s_ok = fut.result()
-                        worker_shard_summary.append({
-                            "workerId": wid + 1,
-                            "assigned": sum(len(r) for _, r in art_shards[wid]),
-                            "checked": a_done,
-                            "matched": s_ok,
-                        })
-
-                dedup_missed: Dict[str, Dict[str, Any]] = {}
-                for m_item in missed_skus_pool:
-                    if m_item["sku"] not in live_stock_results:
-                        dedup_missed[m_item["sku"]] = m_item
-                fallback_list = sorted(dedup_missed.values(), key=lambda x: (0 if x["stok"] > 0 else 1, -x["stok"], x["sku"]))
-
-                if fallback_list and not stop_flag.is_set() and (time.time() - t0) / 60.0 < max_minutes:
-                    print(f"🔄 [TAHAP 2 PER-SKU FALLBACK SUKO] 50 Worker mem-ping 1-per-1 sisa {len(fallback_list):,} SKU...")
-                    fb_shards: List[List[Dict[str, Any]]] = [[] for _ in range(workers)]
-                    for idx_f, fb_it in enumerate(fallback_list):
-                        fb_shards[idx_f % workers].append(fb_it)
-
-                    def _worker_fb_shard(w_id: int, fb_items: List[Dict[str, Any]]) -> int:
-                        hit = 0
-                        for f_it in fb_items:
-                            if stop_flag.is_set() or (time.time() - t0) / 60.0 >= max_minutes:
-                                break
-                            st_c, q_val = client.query_single_sku(f_it["sku"], slot_idx=w_id)
-                            if st_c == "offline":
-                                with results_lock:
-                                    offline_events[0] += 1
-                                    if offline_events[0] >= max(30, workers):
-                                        stop_flag.set()
-                                continue
-                            if st_c == "ok" and q_val is not None:
-                                _record_live_qty(f_it["sku"], q_val)
-                                hit += 1
-                            if hit % 10 == 0:
-                                _maybe_push_progress(
-                                    f"Tahap 2: 50 Worker ping 1-per-1 sisa SKU SUKO ({len(live_stock_results):,}/{total_skus:,} SKU)...",
-                                    70,
-                                    20,
-                                    len(live_stock_results),
-                                    total_skus,
-                                )
-                        return hit
-
-                    with ThreadPoolExecutor(max_workers=workers) as ex:
-                        list(ex.map(lambda p_arg: _worker_fb_shard(p_arg[0], p_arg[1]), enumerate(fb_shards)))
-
-            pinged_skus = len(live_stock_results)
-            if stop_flag.is_set():
-                run_status = "PARTIAL_SERVER_OFFLINE"
-
-            # Perbarui stok berubah ke Turso DB `Product` (delta-only)
-            stock_db_updates: List[Tuple[int, str, str]] = []
-            for p in products:
-                sku = p["sku"]
-                if sku in live_stock_results:
-                    new_q = int(live_stock_results[sku])
-                    if new_q != int(p["stok"]):
-                        p["stok"] = new_q
-                        stock_db_updates.append((new_q, now_iso, sku))
-                        changed_skus += 1
-
-            if stock_db_updates:
-                saved_n = flush_stock_deltas_to_turso(stock_db_updates)
-                print(f"💾 [TURSO DELTA WRITE] {saved_n:,} SKU SUKO berubah stok diperbarui di DB.")
-
-            # Kelola siklus Base Data Mingguan
-            has_existing_base = bool(existing_baseline.get("baseStockBySku"))
-            if set_base or not has_existing_base:
-                # Jika sebelumnya sudah ada perbandingan mingguan, arsipkan dulu sebelum reset base baru!
-                if has_existing_base and int(existing_baseline.get("compareRunsCount") or 0) > 0:
-                    prev_summary = storage_download_json(SUMMARY_STORAGE_PATH)
-                    if isinstance(prev_summary, dict) and prev_summary.get("kpis"):
-                        pk = prev_summary["kpis"]
-                        weekly_archive.insert(0, {
-                            "baseDateWib": pk.get("baseDateWib"),
-                            "comparedDateWib": pk.get("dateWib"),
-                            "baseCapturedAt": pk.get("baseCapturedAt"),
-                            "lastComparedAt": pk.get("lastComparedAt"),
-                            "totalBaseStock": pk.get("totalBaseStock", 0),
-                            "totalCurrentStock": pk.get("totalCurrentStock", 0),
-                            "weekOut": pk.get("weekOut", 0),
-                            "weekIn": pk.get("weekIn", 0),
-                            "divisions": prev_summary.get("divisions", []),
-                        })
-                        weekly_archive = weekly_archive[:12]
-                        storage_upload(
-                            WEEKLY_ARCHIVE_PATH,
-                            json.dumps(weekly_archive, separators=(",", ":"), ensure_ascii=False).encode("utf-8"),
-                            content_type="application/json",
-                        )
-
-                new_base_map = {p["sku"]: int(p["stok"]) for p in products}
-                existing_baseline = {
-                    "brandScope": "SUKO",
-                    "baseDateWib": today_wib,
-                    "baseCapturedAt": now_iso,
-                    "lastComparedAt": None,
-                    "compareRunsCount": 0,
-                    "baseTotalSkus": len(new_base_map),
-                    "baseTotalQty": sum(max(0, v) for v in new_base_map.values()),
-                    "baseStockBySku": new_base_map,
-                }
-                print(
-                    f"📌 [BASE DATA QTY DIKUNCI] Tanggal {today_wib} | "
-                    f"{len(new_base_map):,} SKU SUKO | Total Base Qty: {existing_baseline['baseTotalQty']:,} pcs"
-                )
-            else:
-                # Mode Perbandingan Mingguan: jaga baseStockBySku tetap terkunci, naikkan compareRunsCount
-                base_map = existing_baseline.get("baseStockBySku") or {}
-                for p in products:
-                    if p["sku"] not in base_map:
-                        base_map[p["sku"]] = int(p["stok"])
-                existing_baseline["baseStockBySku"] = base_map
-                existing_baseline["lastComparedAt"] = now_iso
-                existing_baseline["compareRunsCount"] = int(existing_baseline.get("compareRunsCount") or 0) + 1
-
-            storage_upload(
-                BASELINE_STORAGE_PATH,
-                json.dumps(existing_baseline, separators=(",", ":"), ensure_ascii=False).encode("utf-8"),
-                content_type="application/json",
-            )
-    elif not existing_baseline.get("baseStockBySku"):
-        # Jika rebuild_only tapi belum ada baseline sama sekali, seed dari DB
-        now_iso = datetime.now(timezone.utc).isoformat()
-        new_base_map = {p["sku"]: int(p["stok"]) for p in products}
-        existing_baseline = {
-            "brandScope": "SUKO",
-            "baseDateWib": today_wib,
-            "baseCapturedAt": now_iso,
-            "lastComparedAt": None,
-            "compareRunsCount": 0,
-            "baseTotalSkus": len(new_base_map),
-            "baseTotalQty": sum(max(0, v) for v in new_base_map.values()),
-            "baseStockBySku": new_base_map,
-        }
-
-    elapsed_sec = round(time.time() - t0, 2)
-    worker_shard_summary.sort(key=lambda x: x["workerId"])
-    worker_telemetry = {
-        "workersConfigured": workers,
-        "sessionSlotsActive": session_slots_ready,
-        "mode": mode,
-        "setBase": set_base,
-        "status": run_status,
-        "totalTargetSkus": total_skus,
-        "pingedSkus": pinged_skus,
-        "coveragePct": round((pinged_skus / max(1, total_skus)) * 100, 1) if pinged_skus > 0 else 0.0,
-        "changedSkus": changed_skus,
-        "elapsedSec": elapsed_sec,
-        "speedSkusPerSec": round(pinged_skus / max(0.1, elapsed_sec), 1) if pinged_skus > 0 else 0.0,
-        "completedAt": datetime.now(timezone.utc).isoformat(),
-        "shardsSample": worker_shard_summary[:10],
-    }
-
-    summary = build_weekly_summary_payload(
-        products=products,
-        db_analysis=db_analysis,
-        baseline=existing_baseline,
-        weekly_archive=weekly_archive,
-        worker_telemetry=worker_telemetry,
-    )
-
-    summary_bytes = json.dumps(summary, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    storage_upload(SUMMARY_STORAGE_PATH, summary_bytes, content_type="application/json")
-    print(f"📤 [STORAGE CDN] Unggah {SUMMARY_STORAGE_PATH} ({len(summary_bytes) / 1024:.1f} KB)")
-
-    kpis = summary["kpis"]
-    _publish_live_status({
-        "status": "done",
-        "mode": mode,
-        "setBase": set_base,
-        "workers": workers,
-        "percent": 100,
-        "checkedSkus": pinged_skus if not rebuild_only else total_skus,
-        "totalSkus": total_skus,
-        "changedSkus": changed_skus,
-        "speedPerSec": worker_telemetry["speedSkusPerSec"],
-        "stageLabel": (
-            f"Base Data Qty SUKO dikunci ({kpis['totalBaseStock']:,} pcs di 5 divisi • {elapsed_sec:.1f}d). Siap dibandingkan Senin pagi!"
-            if set_base
-            else f"Selesai dalam {elapsed_sec:.1f}d • Keluar -{kpis['weekOut']:,} pcs / Masuk +{kpis['weekIn']:,} pcs sejak Base {kpis['baseDateWib']}"
-        ),
-        "startedAt": started_iso,
-        "updatedAt": datetime.now(timezone.utc).isoformat(),
-    })
-
-    print("=" * 80)
-    print(
-        f"✅ SELESAI SUKO WEEKLY ENGINE ({elapsed_sec:.1f}s) | Status: {run_status} | "
-        f"Ping: {pinged_skus:,}/{total_skus:,} SKU ({worker_telemetry['speedSkusPerSec']} SKU/s) | "
-        f"Base Qty 5 Divisi: {kpis['totalBaseStock']:,} pcs | Keluar: -{kpis['weekOut']:,} pcs | Masuk: +{kpis['weekIn']:,} pcs"
-    )
-    print("=" * 80)
-    return summary
+    except Exception as exc:
+        # ANTI-ZOMBIE LOCK: Pastikan bila ada exception apa pun, liveStatus ditandai 'error' & disensor privasi sumbernya!
+        err_msg = _mask_sensitive_source(str(exc))[:220]
+        _publish_live_status({
+            "status": "error",
+            "errorCode": "ENGINE_EXCEPTION",
+            "mode": mode,
+            "setBase": set_base,
+            "workers": workers,
+            "percent": 100,
+            "checkedSkus": 0,
+            "totalSkus": 0,
+            "changedSkus": 0,
+            "speedPerSec": 0,
+            "stageLabel": f"Terjadi kendala teknis: {err_msg}. Klik tombol Self-Heal untuk memulihkan otomatis.",
+            "startedAt": started_iso,
+            "updatedAt": datetime.now(timezone.utc).isoformat(),
+        })
+        raise
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="50-Worker SUKO Weekly Stock Movement & Top 10 Engine")
+    parser = argparse.ArgumentParser(description="50-Worker SUKO Weekly Stock Movement & Top 10 Engine v2")
     parser.add_argument("--workers", type=int, default=50, help="Jumlah worker paralel (default 50)")
     parser.add_argument("--mode", type=str, default="hybrid", choices=["hybrid", "per-sku"], help="Mode ping: hybrid atau per-sku")
     parser.add_argument("--set-base", action="store_true", help="Kunci hasil tarikan live sebagai Base Data Qty baru (mulai minggu baru dari 0)")

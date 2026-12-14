@@ -1,11 +1,12 @@
 /**
  * API Route: /api/admin/stock-movement
  * ============================================================================
- * Arsitektur: PYTHON YANG MIKIR (50 Worker Paralel), VERCEL HANYA DISPLAY.
+ * Arsitektur: PYTHON YANG MIKIR (50 Worker Paralel v2), VERCEL HANYA DISPLAY.
  * - GET  : Membaca 1 berkas JSON matang `analytics/stock-movement-summary.json`
- *          + telemetry live `logs/stock-movement-live.json` (2 row read Turso!).
+ *          + telemetry live `logs/stock-movement-live.json` (~2 row read Turso!)
+ *          dilengkapi Auto-Heal Stale Lock Detector (0% risiko UI terkunci).
  * - POST : Menyalakan mesin 50-Worker Python `stock_movement_engine.py` di
- *          GitHub Actions untuk ping semua SKU & rekap Top 10 5 Divisi.
+ *          GitHub Actions, termasuk mode `self-heal` & `unlock` 1-klik.
  * ============================================================================
  */
 
@@ -13,10 +14,156 @@ import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
 import { prisma } from '@/lib/prisma';
 import { verifyToken } from '@/lib/auth';
-import { readTursoStorageJson } from '@/lib/tursoStorage';
+import { readTursoStorageJson, readTursoStorageText, writeTursoStorage } from '@/lib/tursoStorage';
 import { dispatchToGitHubRunner } from '@/lib/githubDispatcher';
+import { invokePythonLiveEngine } from '@/lib/pyLiveBridge';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 30;
+
+const REPO_OWNER = 'luqmanmenmen';
+const REPO_NAME = 'CheckPrice';
+
+const SENSITIVE_SOURCE_RE =
+  /(storehub\.mdsretailing\.id|mdsretailing\.id|mds\s*bisa|mds\s*retailing|\bmds\b|storehub|matahari\.com|matahari|suko\.id|shopify|M223515|M223708)/gi;
+
+function maskSourcePrivacy(input: unknown): string {
+  const raw = String(input ?? '').trim();
+  if (!raw) return '';
+  return raw.replace(SENSITIVE_SOURCE_RE, 'luqman.org');
+}
+
+function sanitizeLiveStatus(liveStatus: any): any {
+  if (!liveStatus || typeof liveStatus !== 'object') return null;
+  return {
+    ...liveStatus,
+    stageLabel: liveStatus.stageLabel ? maskSourcePrivacy(liveStatus.stageLabel) : liveStatus.stageLabel,
+  };
+}
+
+async function getGitHubToken(): Promise<string> {
+  let token = (process.env.GITHUB_TOKEN || process.env.GH_PAT || '').trim();
+  if (!token) {
+    token = ((await readTursoStorageText('secrets/gh_token.txt').catch(() => null)) || '').trim();
+  }
+  return token;
+}
+
+async function hasActiveGitHubWorkflowRun(): Promise<boolean | null> {
+  const githubToken = await getGitHubToken();
+  if (!githubToken) return null;
+  try {
+    const res = await fetch(
+      `https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/actions/runs?per_page=6`,
+      {
+        headers: {
+          Accept: 'application/vnd.github+json',
+          Authorization: `Bearer ${githubToken}`,
+          'User-Agent': 'PriceChecker-StockMovementGuard',
+        },
+        cache: 'no-store',
+        signal: AbortSignal.timeout(4500),
+      }
+    );
+    if (!res.ok) return null;
+    const data = await res.json();
+    const runs = Array.isArray(data?.workflow_runs) ? data.workflow_runs : [];
+    return runs.some((r: any) =>
+      ['in_progress', 'queued', 'pending', 'waiting', 'requested'].includes(
+        String(r?.status || '').toLowerCase()
+      )
+    );
+  } catch {
+    return null;
+  }
+}
+
+async function cancelStuckGitHubRuns(): Promise<number[]> {
+  const githubToken = await getGitHubToken();
+  if (!githubToken) return [];
+
+  const headers = {
+    Accept: 'application/vnd.github+json',
+    Authorization: `Bearer ${githubToken}`,
+    'User-Agent': 'PriceChecker-StockMovementSelfHeal',
+  };
+
+  try {
+    const listRes = await fetch(
+      `https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/actions/runs?per_page=8`,
+      { headers, cache: 'no-store', signal: AbortSignal.timeout(7000) }
+    );
+    if (!listRes.ok) return [];
+    const data = await listRes.json();
+    const activeRuns = (data.workflow_runs || []).filter((r: any) =>
+      ['in_progress', 'queued', 'pending', 'waiting', 'requested'].includes(
+        String(r?.status || '').toLowerCase()
+      )
+    );
+    if (activeRuns.length === 0) return [];
+
+    const cancelledNumbers: number[] = [];
+    await Promise.allSettled(
+      activeRuns.map(async (run: any) => {
+        const res = await fetch(
+          `https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/actions/runs/${run.id}/cancel`,
+          { method: 'POST', headers, signal: AbortSignal.timeout(5500) }
+        );
+        if (res.ok || res.status === 202) {
+          cancelledNumbers.push(Number(run.run_number || run.id));
+        }
+      })
+    );
+    if (cancelledNumbers.length > 0) {
+      await new Promise((r) => setTimeout(r, 1200));
+    }
+    return cancelledNumbers;
+  } catch {
+    return [];
+  }
+}
+
+async function maybeAutoHealStaleLiveStatus(liveStatus: any): Promise<any> {
+  if (!liveStatus || (liveStatus.status !== 'queued' && liveStatus.status !== 'running')) {
+    return sanitizeLiveStatus(liveStatus);
+  }
+
+  const refIso = liveStatus.updatedAt || liveStatus.startedAt;
+  const ageMs = refIso ? Date.now() - new Date(refIso).getTime() : 0;
+  const totalRunMs = liveStatus.startedAt ? Date.now() - new Date(liveStatus.startedAt).getTime() : ageMs;
+
+  const isSuspectStale =
+    (liveStatus.status === 'queued' && ageMs > 180_000) ||
+    (liveStatus.status === 'running' && ageMs > 210_000) ||
+    totalRunMs > 28 * 60_000;
+
+  if (!isSuspectStale) {
+    return sanitizeLiveStatus(liveStatus);
+  }
+
+  const activeOnGitHub = totalRunMs > 28 * 60_000 ? false : await hasActiveGitHubWorkflowRun();
+  if (activeOnGitHub === false) {
+    const nowIso = new Date().toISOString();
+    const healedPayload = {
+      ...liveStatus,
+      status: 'error',
+      errorCode: 'STALE_LOCK_AUTO_HEALED',
+      staleHealed: true,
+      percent: 100,
+      stageLabel:
+        'Proses sebelumnya terhenti atau dibatalkan di runner. Kunci antrean sudah dibuka otomatis — siap dijalankan ulang atau klik Self-Heal.',
+      updatedAt: nowIso,
+    };
+    await writeTursoStorage(
+      'logs/stock-movement-live.json',
+      JSON.stringify(healedPayload),
+      'application/json'
+    ).catch(() => {});
+    return sanitizeLiveStatus(healedPayload);
+  }
+
+  return sanitizeLiveStatus(liveStatus);
+}
 
 async function getAuthorizedAdmin() {
   const cookieStore = await cookies();
@@ -51,11 +198,13 @@ export async function GET(request: Request) {
     const { searchParams } = new URL(request.url);
     const liveOnly = searchParams.get('liveOnly') === '1';
 
-    const liveStatus = await readTursoStorageJson<any>('logs/stock-movement-live.json').catch(() => null);
+    const rawLiveStatus = await readTursoStorageJson<any>('logs/stock-movement-live.json').catch(() => null);
+    const liveStatus = await maybeAutoHealStaleLiveStatus(rawLiveStatus);
+
     if (liveOnly) {
       return NextResponse.json({
         success: true,
-        liveStatus: liveStatus || null,
+        liveStatus,
       });
     }
 
@@ -64,8 +213,8 @@ export async function GET(request: Request) {
       return NextResponse.json({
         success: true,
         empty: true,
-        message: 'Belum ada rekap pergerakan stok. Tekan tombol Tarik Pergerakan Stok (50 Worker) untuk memulai.',
-        liveStatus: liveStatus || null,
+        message: 'Belum ada Base Data pergerakan stok SUKO. Tekan tombol Set Base Baru (50 Worker) untuk memulai.',
+        liveStatus,
       });
     }
 
@@ -73,12 +222,12 @@ export async function GET(request: Request) {
       success: true,
       empty: false,
       summary,
-      liveStatus: liveStatus || null,
+      liveStatus,
     });
   } catch (error: any) {
     console.error('[STOCK-MOVEMENT GET] Error:', error);
     return NextResponse.json(
-      { success: false, error: 'Gagal memuat data pergerakan stok dari server.' },
+      { success: false, error: 'Gagal memuat data pergerakan stok SUKO dari server.' },
       { status: 500 }
     );
   }
@@ -92,10 +241,90 @@ export async function POST(request: Request) {
 
   try {
     const body = await request.json().catch(() => ({}));
+    const reqAction = String(body.action || 'run').trim().toLowerCase();
     const mode = body.mode === 'per-sku' ? 'per-sku' : 'hybrid';
     const workers = Math.max(10, Math.min(60, Number(body.workers) || 50));
     const setBase = Boolean(body.setBase);
 
+    // Mode 1: Unlock instan antrean yang nyangkut tanpa menyalakan runner baru
+    if (reqAction === 'unlock') {
+      const cancelledRuns = await cancelStuckGitHubRuns();
+      const nowIso = new Date().toISOString();
+      const unlockedStatus = {
+        status: 'idle',
+        mode,
+        setBase: false,
+        workers,
+        percent: 0,
+        checkedSkus: 0,
+        totalSkus: 0,
+        changedSkus: 0,
+        speedPerSec: 0,
+        stageLabel: 'Kunci antrean berhasil direset. Siap menjalankan 50 Worker SUKO.',
+        updatedAt: nowIso,
+      };
+      await writeTursoStorage(
+        'logs/stock-movement-live.json',
+        JSON.stringify(unlockedStatus),
+        'application/json'
+      );
+      return NextResponse.json({
+        success: true,
+        unlocked: true,
+        cancelledRuns,
+        liveStatus: unlockedStatus,
+        message:
+          cancelledRuns.length > 0
+            ? `Kunci antrean dibuka & run nyangkut (${cancelledRuns.map((n) => `#${n}`).join(', ')}) dihentikan.`
+            : 'Kunci antrean berhasil dibuka.',
+      });
+    }
+
+    // Mode 2: Self-Heal Penuh (Batalkan run macet + Refresh sesi login server luqman.org + Dispatch ulang bersih)
+    if (reqAction === 'self-heal') {
+      const cancelledRuns = await cancelStuckGitHubRuns();
+      let freshCookie = '';
+      let healedCookie = false;
+      try {
+        const pyAuth: any = await invokePythonLiveEngine(
+          { action: 'refresh-cookie', account: 'suko' },
+          { requestUrl: request.url, timeoutMs: 8000 }
+        );
+        freshCookie = String(pyAuth?.cookie || '');
+        healedCookie = Boolean(freshCookie && freshCookie.includes('mso_session='));
+      } catch {
+        // Aman: di GitHub Actions runner, MultiSessionStockClient v2 punya React 19 auto-login mandiri!
+      }
+
+      const result = await dispatchToGitHubRunner({
+        action: 'stock-movement',
+        force: true,
+        sessionCookie: freshCookie,
+        movementMode: mode,
+        workers,
+        setBase,
+        userId: auth.user.id,
+      });
+
+      const cancelInfo =
+        cancelledRuns.length > 0 ? ` (hentikan run #${cancelledRuns.join(', #')})` : '';
+      const cookieInfo = healedCookie ? ' + sesi server luqman.org diperbarui' : '';
+
+      return NextResponse.json(
+        {
+          ...result.payload,
+          selfHealed: true,
+          cancelledRuns,
+          healedCookie,
+          message: result.ok
+            ? `🔧 Self-Heal berhasil${cancelInfo}${cookieInfo} — ${workers} Worker SUKO dijalankan ulang!`
+            : maskSourcePrivacy(result.payload?.error || 'Gagal menjalankan Self-Heal.'),
+        },
+        { status: result.status }
+      );
+    }
+
+    // Mode 3: Eksekusi normal 50-Worker SUKO
     const result = await dispatchToGitHubRunner({
       action: 'stock-movement',
       force: true,
@@ -105,11 +334,20 @@ export async function POST(request: Request) {
       userId: auth.user.id,
     });
 
-    return NextResponse.json(result.payload, { status: result.status });
+    return NextResponse.json(
+      {
+        ...result.payload,
+        error: result.payload?.error ? maskSourcePrivacy(result.payload.error) : undefined,
+      },
+      { status: result.status }
+    );
   } catch (error: any) {
     console.error('[STOCK-MOVEMENT POST] Error:', error);
     return NextResponse.json(
-      { success: false, error: error?.message || 'Gagal menyalakan mesin 50 worker.' },
+      {
+        success: false,
+        error: maskSourcePrivacy(error?.message || 'Gagal menyalakan mesin 50 worker SUKO.'),
+      },
       { status: 500 }
     );
   }

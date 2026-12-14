@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -22,6 +22,10 @@ import {
   Clock,
   BookmarkCheck,
   CalendarRange,
+  Wrench,
+  ShieldCheck,
+  Unlock,
+  Sparkles,
 } from "lucide-react";
 
 type DivisionKey = "ALL" | "MEN_CASUAL" | "LADIES_CASUAL" | "SUKO_GO" | "KIDS_GIRL" | "KIDS_BOY";
@@ -40,6 +44,9 @@ interface ArticleMovementItem {
   hargaPromo?: number | null;
   diskon?: string | null;
   variantCount: number;
+  minusVariantCount?: number;
+  isNewArrival?: boolean;
+  isBulkPullback?: boolean;
   colors: string[];
   sizes: string[];
   baseStock: number;
@@ -61,9 +68,11 @@ interface SkuMovementItem {
   size: string;
   baseStock: number;
   currentStock: number;
+  rawCurrentStock?: number;
   weekOut: number;
   weekIn: number;
   netChange: number;
+  isNewArrival?: boolean;
   hargaNormal: number;
   hargaPromo?: number | null;
   diskon?: string | null;
@@ -79,6 +88,8 @@ interface DivisionSummary {
   currentStock: number;
   weekOut: number;
   weekIn: number;
+  netChange?: number;
+  isBalanced?: boolean;
   movedArticles: number;
   criticalArticles: number;
   outOfStockArticles: number;
@@ -86,6 +97,8 @@ interface DivisionSummary {
 
 interface LiveStatus {
   status: string;
+  errorCode?: string;
+  staleHealed?: boolean;
   mode?: string;
   setBase?: boolean;
   workers?: number;
@@ -141,12 +154,68 @@ function formatWibDateTime(iso?: string | null) {
   });
 }
 
+function normalizeThumbUrl(raw?: string | null): string | null {
+  if (!raw) return null;
+  const s = String(raw).trim();
+  if (!s || s === "[]" || s === "null") return null;
+  if (s.startsWith("[")) {
+    try {
+      const arr = JSON.parse(s);
+      if (Array.isArray(arr) && arr.length > 0 && typeof arr[0] === "string") {
+        return arr[0].trim() || null;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return s;
+}
+
+function SafeProductThumb({
+  src,
+  alt,
+  sizeClass,
+  iconClass = "w-4 h-4 text-slate-300",
+}: {
+  src?: string | null;
+  alt: string;
+  sizeClass: string;
+  iconClass?: string;
+}) {
+  const cleanSrc = useMemo(() => normalizeThumbUrl(src), [src]);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setFailed(false);
+  }, [cleanSrc]);
+
+  return (
+    <div
+      className={`${sizeClass} rounded-lg bg-slate-100 border border-slate-200 overflow-hidden shrink-0 flex items-center justify-center`}
+    >
+      {cleanSrc && !failed ? (
+        <img
+          src={cleanSrc}
+          alt={alt}
+          className="w-full h-full object-cover object-top"
+          loading="lazy"
+          referrerPolicy="no-referrer"
+          onError={() => setFailed(true)}
+        />
+      ) : (
+        <Package className={iconClass} />
+      )}
+    </div>
+  );
+}
+
 export default function PergerakanStokPage() {
   const [summary, setSummary] = useState<any>(null);
   const [liveStatus, setLiveStatus] = useState<LiveStatus | null>(null);
+  const [dismissedErrorAt, setDismissedErrorAt] = useState<string>("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [dispatching, setDispatching] = useState(false);
+  const [selfHealing, setSelfHealing] = useState(false);
   const [confirmResetBase, setConfirmResetBase] = useState(false);
   const [toast, setToast] = useState<{ msg: string; type: "success" | "error" | "info" } | null>(null);
 
@@ -157,14 +226,17 @@ export default function PergerakanStokPage() {
 
   const [detailTab, setDetailTab] = useState<"articles" | "skus" | "archive">("articles");
   const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState<"all" | "out" | "in" | "critical" | "empty">("all");
+  const [statusFilter, setStatusFilter] = useState<"all" | "out" | "in" | "critical" | "empty" | "new">("all");
   const [page, setPage] = useState(1);
   const PAGE_SIZE = 25;
 
-  const showToast = (msg: string, type: "success" | "error" | "info" = "info") => {
+  const didInitTabRef = useRef(false);
+  const prevWasBaseStageRef = useRef<boolean | null>(null);
+
+  const showToast = useCallback((msg: string, type: "success" | "error" | "info" = "info") => {
     setToast({ msg, type });
-    setTimeout(() => setToast(null), 4500);
-  };
+    setTimeout(() => setToast(null), 5000);
+  }, []);
 
   const fetchSummary = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -177,9 +249,20 @@ export default function PergerakanStokPage() {
         setError("");
         setSummary(data.empty ? null : data.summary);
         setLiveStatus(data.liveStatus || null);
-        // Jika masih tahap Base Data (0 pergerakan), default tampilkan Top 10 Stok Terbanyak agar langsung terisi
-        if (data.summary?.kpis?.isBaseStage) {
-          setTop10Tab("top10HighestStock");
+
+        const isBaseNow = Boolean(data.summary?.kpis?.isBaseStage);
+        if (!didInitTabRef.current && data.summary) {
+          didInitTabRef.current = true;
+          prevWasBaseStageRef.current = isBaseNow;
+          if (isBaseNow) {
+            setTop10Tab("top10HighestStock");
+          }
+        } else if (prevWasBaseStageRef.current === true && !isBaseNow) {
+          // Otomatis lompat ke Top 10 Keluar begitu tarikan mingguan pertama selesai!
+          prevWasBaseStageRef.current = false;
+          setTop10Tab("top10Out");
+        } else if (data.summary) {
+          prevWasBaseStageRef.current = isBaseNow;
         }
       }
     } catch {
@@ -193,12 +276,17 @@ export default function PergerakanStokPage() {
     fetchSummary(false);
   }, [fetchSummary]);
 
+  const liveAgeSec = useMemo(() => {
+    if (!liveStatus?.updatedAt) return 0;
+    return Math.max(0, Math.round((Date.now() - new Date(liveStatus.updatedAt).getTime()) / 1000));
+  }, [liveStatus]);
+
   const isWorkerRunning = useMemo(() => {
     if (!liveStatus) return false;
     if (liveStatus.status !== "queued" && liveStatus.status !== "running") return false;
     if (liveStatus.updatedAt) {
       const ageMs = Date.now() - new Date(liveStatus.updatedAt).getTime();
-      if (ageMs > 30 * 60 * 1000) return false;
+      if (ageMs > 28 * 60 * 1000) return false;
     }
     return true;
   }, [liveStatus]);
@@ -219,25 +307,32 @@ export default function PergerakanStokPage() {
                 : "Tarikan mingguan SUKO selesai & Top 10 diperbarui!",
               "success"
             );
+          } else if (data.liveStatus.status === "error") {
+            fetchSummary(true);
+            showToast(
+              data.liveStatus.stageLabel || "Proses berhenti karena kendala koneksi — silakan klik Self-Heal.",
+              "error"
+            );
           }
         }
       } catch {}
     }, 3500);
     return () => clearInterval(timer);
-  }, [isWorkerRunning, fetchSummary]);
+  }, [isWorkerRunning, fetchSummary, showToast]);
 
   const triggerEngine = async (setBase: boolean) => {
-    if (dispatching || isWorkerRunning) return;
+    if (dispatching || selfHealing || isWorkerRunning) return;
     setConfirmResetBase(false);
     setDispatching(true);
     try {
       const res = await fetch("/api/admin/stock-movement", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mode: pingMode, workers: workerCount, setBase }),
+        body: JSON.stringify({ action: "run", mode: pingMode, workers: workerCount, setBase }),
       });
       const data = await res.json();
       if (res.ok && data.success) {
+        setDismissedErrorAt("");
         showToast(
           setBase
             ? `Menyalakan ${workerCount} Worker khusus SUKO untuk mengunci Base Data Qty baru!`
@@ -267,9 +362,80 @@ export default function PergerakanStokPage() {
     }
   };
 
+  const handleSelfHeal = async (setBase = false) => {
+    if (selfHealing) return;
+    setSelfHealing(true);
+    try {
+      const res = await fetch("/api/admin/stock-movement", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "self-heal",
+          mode: pingMode,
+          workers: workerCount,
+          setBase,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setDismissedErrorAt("");
+        showToast(
+          data.message || `Self-Heal berhasil — ${workerCount} Worker SUKO dijalankan ulang secara bersih!`,
+          "success"
+        );
+        setLiveStatus({
+          status: "queued",
+          mode: pingMode,
+          setBase,
+          workers: workerCount,
+          percent: 5,
+          checkedSkus: 0,
+          totalSkus: summary?.kpis?.totalSukoSkus || 0,
+          stageLabel: `🔧 Self-Heal aktif: memulihkan sesi Server luqman.org & menyalakan ${workerCount} worker SUKO...`,
+          updatedAt: new Date().toISOString(),
+        });
+      } else {
+        showToast(data.error || data.message || "Gagal menjalankan Self-Heal.", "error");
+      }
+    } catch {
+      showToast("Koneksi gagal saat menjalankan Self-Heal.", "error");
+    } finally {
+      setSelfHealing(false);
+    }
+  };
+
+  const handleUnlockQueue = async () => {
+    if (selfHealing) return;
+    setSelfHealing(true);
+    try {
+      const res = await fetch("/api/admin/stock-movement", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "unlock", mode: pingMode, workers: workerCount }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setLiveStatus(data.liveStatus || null);
+        showToast(data.message || "Kunci antrean berhasil dibuka!", "info");
+      } else {
+        showToast(data.error || "Gagal membuka kunci antrean.", "error");
+      }
+    } catch {
+      showToast("Koneksi gagal saat mereset kunci.", "error");
+    } finally {
+      setSelfHealing(false);
+    }
+  };
+
   const kpis = summary?.kpis;
   const divisions: DivisionSummary[] = summary?.divisions || [];
   const weeklyArchive: any[] = summary?.weeklyArchive || [];
+  const telemetry = summary?.workerTelemetry;
+
+  const showLiveErrorBanner =
+    liveStatus?.status === "error" &&
+    Boolean(liveStatus.stageLabel) &&
+    liveStatus.updatedAt !== dismissedErrorAt;
 
   const activeDivStats = useMemo(() => {
     if (!kpis) return null;
@@ -282,6 +448,7 @@ export default function PergerakanStokPage() {
         currentStock: kpis.totalCurrentStock,
         weekOut: kpis.weekOut || 0,
         weekIn: kpis.weekIn || 0,
+        isBalanced: kpis.isAccountingBalanced !== false,
         criticalArticles: kpis.criticalArticles || 0,
       };
     }
@@ -295,6 +462,7 @@ export default function PergerakanStokPage() {
       currentStock: found.currentStock,
       weekOut: found.weekOut || 0,
       weekIn: found.weekIn || 0,
+      isBalanced: found.isBalanced !== false,
       criticalArticles: found.criticalArticles || 0,
     };
   }, [kpis, selectedDivision, divisions]);
@@ -316,6 +484,7 @@ export default function PergerakanStokPage() {
       if (statusFilter === "in" && a.weekIn <= 0) return false;
       if (statusFilter === "critical" && !(a.currentStock >= 1 && a.currentStock <= 10)) return false;
       if (statusFilter === "empty" && a.currentStock > 0) return false;
+      if (statusFilter === "new" && !a.isNewArrival) return false;
       if (q) {
         const hay = `${a.article} ${a.sku} ${a.description} ${a.divisionLabel} ${a.dept}`.toLowerCase();
         if (!hay.includes(q)) return false;
@@ -324,22 +493,77 @@ export default function PergerakanStokPage() {
     });
   }, [summary, selectedDivision, statusFilter, search]);
 
-  const filteredSkus: SkuMovementItem[] = useMemo(() => {
-    const raw: SkuMovementItem[] = summary?.skuMovements || [];
-    const q = search.trim().toLowerCase();
-    return raw.filter((s) => {
-      if (selectedDivision !== "ALL" && s.division !== selectedDivision) return false;
-      if (statusFilter === "out" && s.weekOut <= 0) return false;
-      if (statusFilter === "in" && s.weekIn <= 0) return false;
-      if (statusFilter === "critical" && !(s.currentStock >= 1 && s.currentStock <= 5)) return false;
-      if (statusFilter === "empty" && s.currentStock > 0) return false;
-      if (q) {
-        const hay = `${s.sku} ${s.article} ${s.description} ${s.color} ${s.size} ${s.divisionLabel}`.toLowerCase();
-        if (!hay.includes(q)) return false;
+  const articleLookup = useMemo(() => {
+    const map = new Map<string, ArticleMovementItem>();
+    const rawArts: ArticleMovementItem[] = summary?.articles || [];
+    for (const a of rawArts) {
+      map.set(`${a.division}::${a.article}`, a);
+      if (!map.has(a.article)) {
+        map.set(a.article, a);
       }
-      return true;
-    });
-  }, [summary, selectedDivision, statusFilter, search]);
+    }
+    return map;
+  }, [summary]);
+
+  const filteredSkus: SkuMovementItem[] = useMemo(() => {
+    const raw: any[] = summary?.skuMovements || [];
+    const divLabelMap: Record<string, string> = {
+      MEN_CASUAL: "Men Casual",
+      LADIES_CASUAL: "Ladies Casual",
+      SUKO_GO: "SUKO GO",
+      KIDS_GIRL: "Kids Girl",
+      KIDS_BOY: "Kids Boy",
+    };
+    const q = search.trim().toLowerCase();
+    const out: SkuMovementItem[] = [];
+    for (const rawItem of raw) {
+      const div = rawItem.division || "";
+      if (selectedDivision !== "ALL" && div !== selectedDivision) continue;
+      const cur = Number(rawItem.currentStock || 0);
+      const base = Number(rawItem.baseStock || 0);
+      const wOut = Number(rawItem.weekOut || 0);
+      const wIn = Number(rawItem.weekIn || 0);
+      if (statusFilter === "out" && wOut <= 0) continue;
+      if (statusFilter === "in" && wIn <= 0) continue;
+      if (statusFilter === "critical" && !(cur >= 1 && cur <= 5)) continue;
+      if (statusFilter === "empty" && cur > 0) continue;
+      if (statusFilter === "new" && !rawItem.isNewArrival) continue;
+
+      const parentArt = articleLookup.get(`${div}::${rawItem.article}`) || articleLookup.get(rawItem.article);
+      const description = rawItem.description || parentArt?.description || rawItem.article || rawItem.sku;
+      const divisionLabel = rawItem.divisionLabel || parentArt?.divisionLabel || divLabelMap[div] || div;
+      const color = rawItem.color || "-";
+      const size = rawItem.size || "-";
+
+      if (q) {
+        const hay = `${rawItem.sku} ${rawItem.article} ${description} ${color} ${size} ${divisionLabel}`.toLowerCase();
+        if (!hay.includes(q)) continue;
+      }
+
+      out.push({
+        sku: rawItem.sku,
+        article: rawItem.article,
+        description,
+        division: div,
+        divisionLabel,
+        dept: rawItem.dept || parentArt?.dept || "SUKO",
+        color,
+        size,
+        baseStock: base,
+        currentStock: cur,
+        rawCurrentStock: rawItem.rawCurrentStock,
+        weekOut: wOut,
+        weekIn: wIn,
+        netChange: typeof rawItem.netChange === "number" ? rawItem.netChange : cur - base,
+        isNewArrival: Boolean(rawItem.isNewArrival),
+        hargaNormal: typeof rawItem.hargaNormal === "number" ? rawItem.hargaNormal : parentArt?.hargaNormal || 0,
+        hargaPromo: rawItem.hargaPromo !== undefined ? rawItem.hargaPromo : parentArt?.hargaPromo ?? null,
+        diskon: rawItem.diskon !== undefined ? rawItem.diskon : parentArt?.diskon ?? null,
+        imageUrl: rawItem.imageUrl || parentArt?.imageUrl || null,
+      });
+    }
+    return out;
+  }, [summary, articleLookup, selectedDivision, statusFilter, search]);
 
   const activeList = detailTab === "articles" ? filteredArticles : filteredSkus;
   const totalPages = Math.max(1, Math.ceil(activeList.length / PAGE_SIZE));
@@ -350,6 +574,51 @@ export default function PergerakanStokPage() {
   }, [selectedDivision, statusFilter, search, detailTab]);
 
   const handleExportCsv = () => {
+    if (detailTab === "skus") {
+      if (!filteredSkus.length) return;
+      const headers = [
+        "Divisi SUKO",
+        "Artikel",
+        "SKU",
+        "Nama Produk",
+        "Warna",
+        "Size",
+        `Base Qty (${kpis?.baseDateWib || "-"})`,
+        "Live Qty Sekarang",
+        "Keluar Mingguan (-)",
+        "Masuk Mingguan (+)",
+        "Selisih Bersih",
+        "Status Baru",
+        "Harga Normal",
+        "Harga Promo",
+      ];
+      const rows = filteredSkus.map((s) => [
+        s.divisionLabel,
+        s.article,
+        s.sku,
+        `"${String(s.description || "").replace(/"/g, '""')}"`,
+        `"${String(s.color || "-").replace(/"/g, '""')}"`,
+        `"${String(s.size || "-").replace(/"/g, '""')}"`,
+        s.baseStock,
+        s.currentStock,
+        s.weekOut,
+        s.weekIn,
+        s.netChange,
+        s.isNewArrival ? "NEW ARRIVAL" : "EXISTING",
+        s.hargaNormal,
+        s.hargaPromo || "",
+      ]);
+      const csv = [headers.join(","), ...rows.map((r) => r.join(","))].join("\n");
+      const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `suko-detail-sku-${selectedDivision.toLowerCase()}-${kpis?.baseDateWib || "base"}.csv`;
+      link.click();
+      URL.revokeObjectURL(url);
+      return;
+    }
+
     if (!filteredArticles.length) return;
     const headers = [
       "Divisi SUKO",
@@ -361,6 +630,8 @@ export default function PergerakanStokPage() {
       "Live Qty Sekarang",
       "Keluar Mingguan (-)",
       "Masuk Mingguan (+)",
+      "Selisih Bersih",
+      "Catatan",
       "Harga Normal",
       "Harga Promo",
     ];
@@ -374,6 +645,8 @@ export default function PergerakanStokPage() {
       a.currentStock,
       a.weekOut,
       a.weekIn,
+      a.netChange,
+      a.isBulkPullback ? "INDIKASI PULLBACK GUDANG" : a.isNewArrival ? "NEW ARRIVAL" : "ORGANIK",
       a.hargaNormal,
       a.hargaPromo || "",
     ]);
@@ -382,12 +655,12 @@ export default function PergerakanStokPage() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `suko-pergerakan-mingguan-${selectedDivision.toLowerCase()}-${kpis?.baseDateWib || "base"}.csv`;
+    link.download = `suko-pergerakan-artikel-${selectedDivision.toLowerCase()}-${kpis?.baseDateWib || "base"}.csv`;
     link.click();
     URL.revokeObjectURL(url);
   };
 
-  const telemetry = summary?.workerTelemetry;
+  const canExportCsv = detailTab === "skus" ? filteredSkus.length > 0 : filteredArticles.length > 0;
 
   return (
     <div className="min-h-screen bg-slate-50 pb-20">
@@ -411,7 +684,7 @@ export default function PergerakanStokPage() {
               <h3 className="text-base font-black text-slate-900">Set Base Data Qty Baru (Minggu Baru)?</h3>
             </div>
             <p className="text-xs text-slate-600 leading-relaxed">
-              Sistem akan mem-ping seluruh SKU SUKO memakai <strong>{workerCount} Worker</strong>, mengarsipkan rekap minggu berjalan (jika sudah dibandingkan), lalu <strong>mengunci qty live saat ini sebagai Base Data Qty baru (0 keluar / 0 masuk)</strong> untuk dibandingkan pada tarikan Senin pagi berikutnya.
+              Sistem akan mem-ping seluruh SKU SUKO memakai <strong>{workerCount} Worker</strong>, mengarsipkan rekap minggu berjalan (jika sudah dibandingkan), lalu <strong>mengunci qty live saat ini sebagai Base Data Qty baru + Shadow Backup (0 keluar / 0 masuk)</strong> untuk dibandingkan pada tarikan Senin pagi berikutnya.
             </p>
             <div className="flex items-center justify-end gap-2 mt-5">
               <button
@@ -450,23 +723,23 @@ export default function PergerakanStokPage() {
                     Rekap Pergerakan Stok Mingguan SUKO &amp; Top 10
                   </h1>
                   <span className="px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 text-[10px] font-black uppercase tracking-wider">
-                    Khusus SUKO • 50 Workers
+                    Khusus SUKO • 50 Workers v2
                   </span>
                 </div>
                 <p className="text-xs text-slate-300 mt-1">
-                  Siklus mingguan (Base Data Qty → Update Senin Pagi) di Server luqman.org — fokus <strong>Men Casual, Ladies Casual, SUKO GO, Kids Girl, &amp; Kids Boy</strong>.
+                  Siklus mingguan (Base Data Qty → Update Senin Pagi) di Server luqman.org — fokus <strong>Men Casual, Ladies Casual, SUKO GO, Kids Girl, &amp; Kids Boy</strong> dengan proteksi Auto-Heal.
                 </p>
               </div>
             </div>
 
-            {/* Kontrol Mesin 50 Worker */}
+            {/* Kontrol Mesin 50 Worker + Self-Heal */}
             <div className="flex flex-wrap items-center gap-2">
               <select
                 value={pingMode}
                 onChange={(e) => setPingMode(e.target.value as "hybrid" | "per-sku")}
                 className="bg-slate-800/90 text-white text-xs font-bold px-3 py-2.5 rounded-xl border border-slate-700 focus:outline-none focus:ring-2 focus:ring-cyan-400"
               >
-                <option value="hybrid">⚡ Cepat (Matriks + Fallback SKU)</option>
+                <option value="hybrid">⚡ Cepat (Matriks + Fallback SKU/UPC)</option>
                 <option value="per-sku">🔍 Strict Ping 1-per-1 Semua SKU</option>
               </select>
 
@@ -483,7 +756,7 @@ export default function PergerakanStokPage() {
               <button
                 type="button"
                 onClick={() => triggerEngine(false)}
-                disabled={dispatching || isWorkerRunning}
+                disabled={dispatching || selfHealing || isWorkerRunning}
                 className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-emerald-400 to-teal-400 hover:from-emerald-300 hover:to-teal-300 text-slate-950 font-black text-xs shadow-md transition-all disabled:opacity-60 cursor-pointer"
                 title="Tarik qty live sekarang lalu bandingkan dengan Base Data Qty aktif (mis. setiap Senin pagi)"
               >
@@ -500,12 +773,23 @@ export default function PergerakanStokPage() {
               <button
                 type="button"
                 onClick={() => setConfirmResetBase(true)}
-                disabled={dispatching || isWorkerRunning}
+                disabled={dispatching || selfHealing || isWorkerRunning}
                 className="flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-400/35 text-xs font-extrabold transition-colors disabled:opacity-50 cursor-pointer"
                 title="Kunci qty live sekarang sebagai Base Data baru (mulai minggu baru dari 0)"
               >
                 <BookmarkCheck className="w-4 h-4" />
                 <span>Set Base Baru</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleSelfHeal(false)}
+                disabled={selfHealing}
+                className="flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-200 border border-cyan-400/35 text-xs font-extrabold transition-colors disabled:opacity-50 cursor-pointer"
+                title="Self-Heal: batalkan antrean nyangkut, perbarui sesi login Server luqman.org, dan tarik ulang secara bersih"
+              >
+                {selfHealing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wrench className="w-4 h-4" />}
+                <span className="hidden sm:inline">Self-Heal</span>
               </button>
 
               <button
@@ -520,9 +804,9 @@ export default function PergerakanStokPage() {
               <button
                 type="button"
                 onClick={handleExportCsv}
-                disabled={!filteredArticles.length}
+                disabled={!canExportCsv}
                 className="flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold transition-colors disabled:opacity-40 cursor-pointer"
-                title="Unduh Excel CSV"
+                title={detailTab === "skus" ? "Unduh CSV Detail SKU SUKO" : "Unduh CSV Artikel SUKO"}
               >
                 <Download className="w-4 h-4" />
                 <span className="hidden sm:inline">CSV</span>
@@ -530,7 +814,7 @@ export default function PergerakanStokPage() {
             </div>
           </div>
 
-          {/* Banner Status Base Data Mingguan */}
+          {/* Banner Status Base Data Mingguan + Indikator Akuntansi Seimbang */}
           {kpis && (
             <div
               className={`mt-4 rounded-xl p-3 border flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs ${
@@ -548,7 +832,7 @@ export default function PergerakanStokPage() {
                   <span className="mx-2 opacity-60">|</span>
                   {kpis.isBaseStage ? (
                     <span>
-                      Status: <strong>Titik Nol (Base Terkunci — {formatNumber(kpis.totalBaseStock)} pcs di 5 divisi)</strong>. Klik <strong>Tarik Data Mingguan</strong> di Senin pagi untuk melihat pergerakan &amp; Top 10!
+                      Status: <strong>Titik Nol (Base Terkunci + Backup — {formatNumber(kpis.totalBaseStock)} pcs di 5 divisi)</strong>. Klik <strong>Tarik Data Mingguan</strong> di Senin pagi untuk melihat pergerakan &amp; Top 10!
                     </span>
                   ) : (
                     <span>
@@ -557,14 +841,22 @@ export default function PergerakanStokPage() {
                   )}
                 </div>
               </div>
-              <span className="text-[11px] font-mono text-white/80 shrink-0 flex items-center gap-1">
-                <Clock className="w-3.5 h-3.5" />
-                Base: {kpis.baseDateWib}
-              </span>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {activeDivStats?.isBalanced && (
+                  <span className="px-2 py-0.5 rounded-md bg-emerald-400/20 border border-emerald-300/35 text-emerald-200 text-[10px] font-black flex items-center gap-1">
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    Akuntansi Seimbang
+                  </span>
+                )}
+                <span className="text-[11px] font-mono text-white/80 flex items-center gap-1">
+                  <Clock className="w-3.5 h-3.5" />
+                  Base: {kpis.baseDateWib}
+                </span>
+              </div>
             </div>
           )}
 
-          {/* Live Progress Bar 50 Worker */}
+          {/* Live Progress Bar 50 Worker + Anti-Stuck Recovery */}
           {isWorkerRunning && liveStatus && (
             <div className="mt-3 bg-slate-900/80 rounded-xl p-3 border border-emerald-400/40">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs mb-1.5">
@@ -572,16 +864,72 @@ export default function PergerakanStokPage() {
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   {liveStatus.stageLabel || "50 Worker sedang menelusuri SKU SUKO di Server luqman.org..."}
                 </span>
-                <span className="font-mono font-bold text-slate-200">
-                  {formatNumber(liveStatus.checkedSkus)} / {formatNumber(liveStatus.totalSkus)} SKU
-                  {liveStatus.speedPerSec ? ` • ${liveStatus.speedPerSec} SKU/dtk` : ""}
-                </span>
+                <div className="flex items-center gap-2">
+                  <span className="font-mono font-bold text-slate-200">
+                    {formatNumber(liveStatus.checkedSkus)} / {formatNumber(liveStatus.totalSkus)} SKU
+                    {liveStatus.speedPerSec ? ` • ${liveStatus.speedPerSec} SKU/dtk` : ""}
+                  </span>
+                  {liveAgeSec > 75 && (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleSelfHeal(Boolean(liveStatus.setBase))}
+                        disabled={selfHealing}
+                        className="px-2.5 py-1 rounded-lg bg-cyan-500/25 hover:bg-cyan-500/40 border border-cyan-400/40 text-cyan-200 text-[11px] font-black flex items-center gap-1 cursor-pointer"
+                      >
+                        <Wrench className="w-3 h-3" />
+                        Restart Self-Heal
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleUnlockQueue}
+                        disabled={selfHealing}
+                        className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                        title="Buka kunci antrean jika runner dibatalkan manual"
+                      >
+                        <Unlock className="w-3 h-3" />
+                        Reset
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
               <div className="w-full h-2 bg-slate-700 rounded-full overflow-hidden">
                 <div
                   className="h-full bg-gradient-to-r from-emerald-400 to-cyan-400 transition-all duration-500"
                   style={{ width: `${Math.min(100, Math.max(4, liveStatus.percent || 4))}%` }}
                 />
+              </div>
+            </div>
+          )}
+
+          {/* Banner Peringatan Proteksi Integritas & 1-Click Self-Heal */}
+          {!isWorkerRunning && showLiveErrorBanner && liveStatus && (
+            <div className="mt-3 bg-amber-950/75 rounded-xl p-3 border border-amber-400/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+              <div className="flex items-start gap-2.5 text-amber-100">
+                <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-black text-amber-200">Proteksi Base Data &amp; Auto-Guard Aktif</p>
+                  <p className="text-[11px] text-amber-100/90 mt-0.5">{liveStatus.stageLabel}</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => handleSelfHeal(Boolean(liveStatus.setBase))}
+                  disabled={selfHealing}
+                  className="px-3 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  {selfHealing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Wrench className="w-3.5 h-3.5" />}
+                  Self-Heal &amp; Coba Lagi
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDismissedErrorAt(liveStatus.updatedAt || "dismissed")}
+                  className="px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white/80 font-bold text-[11px] cursor-pointer"
+                >
+                  Tutup
+                </button>
               </div>
             </div>
           )}
@@ -594,8 +942,26 @@ export default function PergerakanStokPage() {
             <p className="text-sm font-bold text-slate-600">Memuat Base Data &amp; Pergerakan Mingguan SUKO...</p>
           </div>
         ) : error ? (
-          <div className="bg-rose-50 border border-rose-200 rounded-2xl p-6 text-center text-rose-700 font-bold text-sm">
-            {error}
+          <div className="bg-rose-50 border border-rose-200 rounded-2xl p-6 flex flex-col items-center gap-3 text-center">
+            <p className="text-rose-700 font-bold text-sm">{error}</p>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => fetchSummary(false)}
+                className="px-4 py-2 rounded-xl bg-white border border-rose-200 text-rose-700 text-xs font-bold hover:bg-rose-100 cursor-pointer"
+              >
+                Muat Ulang
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSelfHeal(false)}
+                disabled={selfHealing}
+                className="px-4 py-2 rounded-xl bg-rose-600 text-white text-xs font-black hover:bg-rose-700 flex items-center gap-1.5 cursor-pointer"
+              >
+                <Wrench className="w-3.5 h-3.5" />
+                Jalankan Self-Heal
+              </button>
+            </div>
           </div>
         ) : !summary ? (
           <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center flex flex-col items-center gap-3">
@@ -659,7 +1025,7 @@ export default function PergerakanStokPage() {
                   +{formatNumber(activeDivStats?.weekIn)} <span className="text-xs font-bold">pcs</span>
                 </p>
                 <p className="text-[11px] text-slate-500 mt-0.5">
-                  Restock / barang baru masuk
+                  Restock / New Arrival tengah minggu
                 </p>
               </div>
 
@@ -685,7 +1051,7 @@ export default function PergerakanStokPage() {
                 <div className="flex items-center gap-2">
                   <Boxes className="w-4 h-4 text-indigo-600" />
                   <h2 className="text-xs font-black text-slate-800 uppercase tracking-wider">
-                    5 Divisi Target SUKO (Base Qty • Keluar • Masuk)
+                    5 Divisi Target SUKO (0% Artikel Terbelah • Base • Keluar • Masuk)
                   </h2>
                 </div>
                 <span className="text-[11px] font-semibold text-slate-400">
@@ -812,19 +1178,12 @@ export default function PergerakanStokPage() {
                           #{rank}
                         </div>
 
-                        <div className="w-12 h-14 rounded-lg bg-slate-100 border border-slate-200 overflow-hidden shrink-0 flex items-center justify-center">
-                          {item.imageUrl ? (
-                            <img
-                              src={item.imageUrl}
-                              alt={item.description}
-                              className="w-full h-full object-cover object-top"
-                              loading="lazy"
-                              referrerPolicy="no-referrer"
-                            />
-                          ) : (
-                            <Package className="w-5 h-5 text-slate-400" />
-                          )}
-                        </div>
+                        <SafeProductThumb
+                          src={item.imageUrl}
+                          alt={item.description}
+                          sizeClass="w-12 h-14"
+                          iconClass="w-5 h-5 text-slate-400"
+                        />
 
                         <div className="flex-1 min-w-0">
                           <div className="flex flex-wrap items-center gap-1.5">
@@ -841,6 +1200,20 @@ export default function PergerakanStokPage() {
                             <span className="text-[10px] text-slate-400 font-semibold">
                               {item.variantCount} var
                             </span>
+                            {item.isNewArrival && (
+                              <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-200 flex items-center gap-0.5">
+                                <Sparkles className="w-2.5 h-2.5" />
+                                BARU
+                              </span>
+                            )}
+                            {item.isBulkPullback && (
+                              <span
+                                className="text-[9px] font-black px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200"
+                                title="Habis serentak dari stok besar — indikasi tarik/retur gudang"
+                              >
+                                ⚠️ Indikasi Pullback
+                              </span>
+                            )}
                           </div>
                           <p className="text-xs font-bold text-slate-800 truncate mt-1" title={item.description}>
                             {item.description}
@@ -935,7 +1308,7 @@ export default function PergerakanStokPage() {
                         type="text"
                         value={search}
                         onChange={(e) => setSearch(e.target.value)}
-                        placeholder="Cari artikel, SKU, nama..."
+                        placeholder="Cari artikel, SKU, warna, nama..."
                         className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
                       />
                     </div>
@@ -947,6 +1320,7 @@ export default function PergerakanStokPage() {
                       <option value="all">Semua Status</option>
                       <option value="out">Ada Keluar (-)</option>
                       <option value="in">Ada Masuk (+)</option>
+                      <option value="new">New Arrival Tengah Minggu</option>
                       <option value="critical">Stok Kritis</option>
                       <option value="empty">Stok Habis (0)</option>
                     </select>
@@ -1003,26 +1377,35 @@ export default function PergerakanStokPage() {
                             <tr key={`${row.sku}-${row.article}-${i}`} className="hover:bg-slate-50/80">
                               <td className="py-2.5 px-3">
                                 <div className="flex items-center gap-2.5">
-                                  <div className="w-9 h-10 rounded-lg bg-slate-100 border border-slate-200 overflow-hidden shrink-0 flex items-center justify-center">
-                                    {row.imageUrl ? (
-                                      <img
-                                        src={row.imageUrl}
-                                        alt={row.description}
-                                        className="w-full h-full object-cover object-top"
-                                        loading="lazy"
-                                        referrerPolicy="no-referrer"
-                                      />
-                                    ) : (
-                                      <Package className="w-4 h-4 text-slate-300" />
-                                    )}
-                                  </div>
+                                  <SafeProductThumb
+                                    src={row.imageUrl}
+                                    alt={row.description}
+                                    sizeClass="w-9 h-10"
+                                    iconClass="w-4 h-4 text-slate-300"
+                                  />
                                   <div className="min-w-0">
-                                    <p className="font-bold text-slate-800 truncate max-w-[240px] sm:max-w-sm">
-                                      {row.description}
-                                    </p>
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <p className="font-bold text-slate-800 truncate max-w-[220px] sm:max-w-sm">
+                                        {row.description}
+                                      </p>
+                                      {row.isNewArrival && (
+                                        <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-200">
+                                          BARU
+                                        </span>
+                                      )}
+                                      {row.isBulkPullback && (
+                                        <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200">
+                                          ⚠️ Pullback
+                                        </span>
+                                      )}
+                                    </div>
                                     <p className="text-[10px] font-mono text-slate-500">
                                       ART: <strong>{row.article}</strong> • SKU: {row.sku}
                                       {detailTab === "articles" && row.variantCount ? ` • ${row.variantCount} varian` : ""}
+                                      {row.minusVariantCount > 0 ? ` • ${row.minusVariantCount} minus POS` : ""}
+                                      {detailTab === "skus" && typeof row.rawCurrentStock === "number" && row.rawCurrentStock < 0
+                                        ? ` • POS: ${row.rawCurrentStock}`
+                                        : ""}
                                     </p>
                                   </div>
                                 </div>

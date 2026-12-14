@@ -169,11 +169,18 @@ export async function POST(req: Request) {
       }
     }
 
-    // 4. Dispatch run baru yang bersih
+    // 4. Dispatch run baru yang bersih (termasuk meneruskan parameter stock-movement bila ada)
+    const movementMode = body.movementMode === 'per-sku' || body.mode === 'per-sku' ? 'per-sku' : 'hybrid';
+    const workers = Math.max(10, Math.min(60, Number(body.workers) || 50));
+    const setBase = Boolean(body.setBase);
+
     const result = await dispatchToGitHubRunner({
       action,
       force: true,
       sessionCookie: freshCookie,
+      movementMode,
+      workers,
+      setBase,
       userId: user?.id || null,
     });
 

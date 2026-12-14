@@ -50,34 +50,7 @@ export async function dispatchToGitHubRunner(params: {
   }
 
   if (!githubToken) {
-    if (action === 'stock-movement') {
-    try {
-      const { writeTursoStorage } = await import('@/lib/tursoStorage');
-      const nowIso = new Date().toISOString();
-      await writeTursoStorage(
-        'logs/stock-movement-live.json',
-        JSON.stringify({
-          status: 'queued',
-          mode: cleanMode,
-          setBase: Boolean(setBase),
-          workers: Number(cleanWorkers),
-          percent: 3,
-          checkedSkus: 0,
-          totalSkus: 0,
-          changedSkus: 0,
-          speedPerSec: 0,
-          stageLabel: setBase
-            ? `Menyalakan ${cleanWorkers} Worker khusus SUKO untuk mengunci Base Data Qty baru...`
-            : `Menyalakan ${cleanWorkers} Worker khusus SUKO (${cleanMode === 'per-sku' ? 'Ping 1-per-1 Semua SKU' : 'Cepat Matriks + Fallback Per-SKU'})...`,
-          startedAt: nowIso,
-          updatedAt: nowIso,
-        }),
-        'application/json'
-      );
-    } catch {}
-  }
-
-  return {
+    return {
       ok: false,
       status: 400,
       payload: {
@@ -130,34 +103,7 @@ export async function dispatchToGitHubRunner(params: {
 
   if (!ghRes.ok) {
     const errText = await ghRes.text();
-    if (action === 'stock-movement') {
-    try {
-      const { writeTursoStorage } = await import('@/lib/tursoStorage');
-      const nowIso = new Date().toISOString();
-      await writeTursoStorage(
-        'logs/stock-movement-live.json',
-        JSON.stringify({
-          status: 'queued',
-          mode: cleanMode,
-          setBase: Boolean(setBase),
-          workers: Number(cleanWorkers),
-          percent: 3,
-          checkedSkus: 0,
-          totalSkus: 0,
-          changedSkus: 0,
-          speedPerSec: 0,
-          stageLabel: setBase
-            ? `Menyalakan ${cleanWorkers} Worker khusus SUKO untuk mengunci Base Data Qty baru...`
-            : `Menyalakan ${cleanWorkers} Worker khusus SUKO (${cleanMode === 'per-sku' ? 'Ping 1-per-1 Semua SKU' : 'Cepat Matriks + Fallback Per-SKU'})...`,
-          startedAt: nowIso,
-          updatedAt: nowIso,
-        }),
-        'application/json'
-      );
-    } catch {}
-  }
-
-  return {
+    return {
       ok: false,
       status: ghRes.status,
       payload: {

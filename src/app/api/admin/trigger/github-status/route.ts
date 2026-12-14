@@ -100,7 +100,15 @@ function maskSensitiveTokens(raw: string): string {
     .replace(/mso_session=[^\s;"']+/g, 'mso_session=***MASKED***')
     .replace(/postgres(?:ql)?:\/\/[^\s"']+/gi, 'postgresql://***MASKED***')
     .replace(/\b(?:ghp|github_pat)_[A-Za-z0-9_]+/g, '***TOKEN***')
-    .replace(/\bAIza[A-Za-z0-9_-]{16,}/g, 'AIza***MASKED***');
+    .replace(/\bAIza[A-Za-z0-9_-]{16,}/g, 'AIza***MASKED***')
+    .replace(/https?:\/\/storehub\.mdsretailing\.id[^\s"']*/gi, 'https://luqman.org')
+    .replace(/storehub\.mdsretailing\.id/gi, 'luqman.org')
+    .replace(/(?:https?:\/\/)?(?:www\.)?matahari\.com/gi, 'luqman.org')
+    .replace(/(?:https?:\/\/)?(?:www\.)?suko\.id[^\s"']*/gi, 'luqman.org')
+    .replace(/(?:https?:\/\/)?cdn\.shopify\.com[^\s"']*/gi, 'luqman.org')
+    .replace(/MDS\s*(?:[-]?\s*BISA|Retailing|RETAIL)/gi, 'luqman.org')
+    .replace(/\b(?:MDS|StoreHub|Matahari|Shopify)\b/gi, 'luqman.org')
+    .replace(/\b(?:M223515|M223708)\b/gi, 'server');
 }
 
 function parseRawGitHubJobLog(rawText: string): { lines: ConsoleLogLine[]; diagnostics: DiagnosticItem[] } {
@@ -203,8 +211,12 @@ function inferActionFromHistory(syncHistory: Array<{ type: string }>): SyncActio
   const triggerMap: Record<string, SyncActionType> = {
     SCRAB_BRUTAL_TRIGGER: 'scrab',
     MDS_BISA_SYNC_TRIGGER: 'mds-bisa',
+    MUKU_SCRAP_TRIGGER: 'muku-scrab',
     PHOTO_SYNC_TRIGGER: 'photos',
     STOCK_SYNC_TRIGGER: 'stock-only',
+    SUKO_STOCK_TRIGGER: 'suko-stock',
+    MUKU_STOCK_TRIGGER: 'muku-stock',
+    STOCK_MOVEMENT_50W_TRIGGER: 'stock-movement',
     PROMO_SYNC_TRIGGER: 'promo',
     UPCOMING_POP_DRAFT_TRIGGER: 'upcoming-promo',
     CATALOG_BUNDLE_TRIGGER: 'catalog',
@@ -213,6 +225,7 @@ function inferActionFromHistory(syncHistory: Array<{ type: string }>): SyncActio
     MDS_BISA_SYNC: 'scrab',
     PHOTO_SYNC: 'photos',
     STOCK_SYNC: 'stock-only',
+    MUKU_STOCK_SYNC: 'muku-stock',
     UPDATE_PROMO: 'promo',
     CATALOG_BUNDLE: 'catalog',
   };
