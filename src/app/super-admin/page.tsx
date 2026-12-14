@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { ArrowLeft, UserCircle2, LogOut, Search, Activity, PauseCircle, Database, PackagePlus, DollarSign, FileSpreadsheet, ChevronRight, Boxes, TrendingUp, Tag, PackageSearch, Sparkles, RefreshCw, Bot } from "lucide-react";
+import { ArrowLeft, UserCircle2, LogOut, Search, Activity, PauseCircle, Database, PackagePlus, DollarSign, FileSpreadsheet, ChevronRight, Boxes, TrendingUp, Tag, PackageSearch, Sparkles, RefreshCw, Bot, Trophy, ShieldCheck } from "lucide-react";
 import AnimatedLogoutButton from "@/components/AnimatedLogoutButton";
 import Link from "next/link";
 
@@ -54,6 +54,7 @@ export default function SuperAdminDashboard() {
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
   const [currentUserNik, setCurrentUserNik] = useState<string | null>(null);
+  const [sukoSnap, setSukoSnap] = useState<any>(null);
 
   const fetchUsers = async () => {
     try {
@@ -76,6 +77,14 @@ export default function SuperAdminDashboard() {
     fetch("/api/auth/me").then(res => res.json()).then(data => {
       if (data.user) setCurrentUserNik(data.user.nik);
     }).catch(() => {});
+
+    // Ambil ringkasan ringan SUKO Top 10 Dashboard (1 row read Storage JSON)
+    fetch("/api/admin/stock-movement", { cache: "no-store" })
+      .then((res) => res.json())
+      .then((data) => {
+        if (data?.success && data?.summary) setSukoSnap(data.summary);
+      })
+      .catch(() => {});
 
     // Poll every 10 seconds
     const interval = setInterval(fetchUsers, 10000);
@@ -209,22 +218,48 @@ export default function SuperAdminDashboard() {
           <h2 className="font-bold text-slate-800">Laporan & Analitik</h2>
         </div>
         <div className="flex flex-col gap-3">
-          <Link href="/super-admin/pergerakan-stok" className="flex items-center justify-between p-3 rounded-lg border border-cyan-200/80 bg-gradient-to-r from-cyan-50/70 to-white hover:border-cyan-400 hover:shadow-xs transition-all group">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-full bg-cyan-600 text-white flex items-center justify-center group-hover:scale-110 transition-transform shadow-sm">
-                <Activity className="w-5 h-5" />
-              </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <p className="font-bold text-slate-800 text-sm">Rekap Pergerakan Stok &amp; Top 10</p>
-                  <span className="px-1.5 py-0.5 text-[9px] font-black bg-cyan-100 text-cyan-800 rounded-md uppercase tracking-wider">
-                    50 Workers
-                  </span>
+          <Link
+            href="/super-admin/pergerakan-stok"
+            className="flex flex-col gap-3 p-4 rounded-2xl border border-slate-200 bg-gradient-to-br from-slate-900 via-[#0F2338] to-slate-900 text-white hover:shadow-lg transition-all group"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-amber-400 text-amber-950 flex items-center justify-center group-hover:scale-105 transition-transform shadow-sm shrink-0">
+                  <Trophy className="w-5 h-5" />
                 </div>
-                <p className="text-[10px] text-slate-500">Men Casual • Ladies Casual • SUKO GO • Kids Girl • Kids Boy</p>
+                <div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <p className="font-black text-white text-sm">SUKO Stock &amp; Top 10 Dashboard</p>
+                    <span className="px-1.5 py-0.5 text-[9px] font-black bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 rounded-md uppercase tracking-wider flex items-center gap-1">
+                      <ShieldCheck className="w-3 h-3" />
+                      100% Valid • 50W
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-300 mt-0.5">
+                    Top 10 Men Casual • Ladies Casual • Kids Boy • Kids Girl • SUKO GO
+                  </p>
+                </div>
               </div>
+              <ChevronRight className="w-5 h-5 text-slate-300 group-hover:text-white group-hover:translate-x-0.5 transition-all shrink-0" />
             </div>
-            <ChevronRight className="w-5 h-5 text-slate-400 group-hover:text-cyan-600 transition-colors" />
+
+            {sukoSnap?.divisions?.length > 0 && (
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 pt-2 border-t border-white/10">
+                {(["MEN_CASUAL", "LADIES_CASUAL", "KIDS_BOY", "KIDS_GIRL", "SUKO_GO"] as const).map((dk) => {
+                  const dv = sukoSnap.divisions.find((x: any) => x.division === dk);
+                  if (!dv) return null;
+                  return (
+                    <div key={dk} className="px-2.5 py-1.5 rounded-xl bg-white/8 border border-white/10">
+                      <p className="text-[10px] font-bold text-slate-300 truncate">{dv.label}</p>
+                      <p className="text-xs font-black text-white tabular-nums mt-0.5">
+                        {Number(dv.currentStock || 0).toLocaleString("id-ID")}{" "}
+                        <span className="text-[9px] font-normal text-slate-300">pcs</span>
+                      </p>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </Link>
 
           <Link href="/super-admin/saran-po" className="flex items-center justify-between p-3 rounded-lg border border-slate-100 bg-slate-50 hover:bg-indigo-50 hover:border-indigo-100 transition-all group">

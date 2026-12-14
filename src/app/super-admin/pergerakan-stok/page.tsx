@@ -26,10 +26,16 @@ import {
   ShieldCheck,
   Unlock,
   Sparkles,
+  LayoutGrid,
+  Maximize2,
+  X,
+  Eye,
+  ChevronRight,
 } from "lucide-react";
 
-type DivisionKey = "ALL" | "MEN_CASUAL" | "LADIES_CASUAL" | "SUKO_GO" | "KIDS_GIRL" | "KIDS_BOY";
-type Top10TabKey = "top10Out" | "top10In" | "top10Critical" | "top10HighestStock";
+type DivisionKey = "ALL" | "MEN_CASUAL" | "LADIES_CASUAL" | "KIDS_BOY" | "KIDS_GIRL" | "SUKO_GO";
+type ConcreteDivisionKey = Exclude<DivisionKey, "ALL">;
+type Top10TabKey = "top10Out" | "top10HighestStock" | "top10Critical" | "top10In";
 
 interface ArticleMovementItem {
   rank?: number;
@@ -80,7 +86,7 @@ interface SkuMovementItem {
 }
 
 interface DivisionSummary {
-  division: DivisionKey;
+  division: ConcreteDivisionKey;
   label: string;
   totalArticles: number;
   totalSkus: number;
@@ -112,22 +118,101 @@ interface LiveStatus {
   updatedAt?: string;
 }
 
-const DIVISION_TABS: Array<{ key: DivisionKey; label: string; short: string; accent: string }> = [
-  { key: "ALL", label: "Semua 5 Divisi SUKO", short: "Semua (5)", accent: "from-slate-800 to-slate-900" },
-  { key: "MEN_CASUAL", label: "Men Casual", short: "Men Casual", accent: "from-blue-600 to-indigo-700" },
-  { key: "LADIES_CASUAL", label: "Ladies Casual", short: "Ladies Casual", accent: "from-rose-500 to-pink-600" },
-  { key: "SUKO_GO", label: "SUKO GO", short: "SUKO GO", accent: "from-emerald-600 to-teal-700" },
-  { key: "KIDS_GIRL", label: "Kids Girl", short: "Kids Girl", accent: "from-fuchsia-500 to-purple-600" },
-  { key: "KIDS_BOY", label: "Kids Boy", short: "Kids Boy", accent: "from-amber-500 to-orange-600" },
+interface DivisionTheme {
+  key: ConcreteDivisionKey;
+  label: string;
+  subtitle: string;
+  headerBg: string;
+  pillClass: string;
+  barClass: string;
+  ringClass: string;
+  softBg: string;
+}
+
+const DIVISION_CONFIGS: DivisionTheme[] = [
+  {
+    key: "MEN_CASUAL",
+    label: "Men Casual",
+    subtitle: "Koleksi Pria Casual & Workwear",
+    headerBg: "from-blue-600 to-indigo-700",
+    pillClass: "bg-blue-50 text-blue-700 border-blue-200",
+    barClass: "bg-blue-600",
+    ringClass: "ring-blue-500/30 border-blue-400",
+    softBg: "bg-blue-50/60",
+  },
+  {
+    key: "LADIES_CASUAL",
+    label: "Ladies Casual",
+    subtitle: "Koleksi Wanita Casual, Blouse & Dress",
+    headerBg: "from-rose-500 to-pink-600",
+    pillClass: "bg-rose-50 text-rose-700 border-rose-200",
+    barClass: "bg-rose-500",
+    ringClass: "ring-rose-500/30 border-rose-400",
+    softBg: "bg-rose-50/60",
+  },
+  {
+    key: "KIDS_BOY",
+    label: "Kids Boy",
+    subtitle: "Koleksi Anak Laki-Laki (SUKO Boys)",
+    headerBg: "from-amber-500 to-orange-600",
+    pillClass: "bg-amber-50 text-amber-800 border-amber-200",
+    barClass: "bg-amber-500",
+    ringClass: "ring-amber-500/30 border-amber-400",
+    softBg: "bg-amber-50/60",
+  },
+  {
+    key: "KIDS_GIRL",
+    label: "Kids Girl",
+    subtitle: "Koleksi Anak Perempuan (SUKO Girls)",
+    headerBg: "from-fuchsia-500 to-purple-600",
+    pillClass: "bg-fuchsia-50 text-fuchsia-700 border-fuchsia-200",
+    barClass: "bg-fuchsia-500",
+    ringClass: "ring-fuchsia-500/30 border-fuchsia-400",
+    softBg: "bg-fuchsia-50/60",
+  },
+  {
+    key: "SUKO_GO",
+    label: "SUKO GO",
+    subtitle: "Koleksi Activewear & Sports SUKO",
+    headerBg: "from-emerald-600 to-teal-700",
+    pillClass: "bg-emerald-50 text-emerald-700 border-emerald-200",
+    barClass: "bg-emerald-600",
+    ringClass: "ring-emerald-500/30 border-emerald-400",
+    softBg: "bg-emerald-50/60",
+  },
 ];
 
-const DIVISION_BADGE_STYLES: Record<string, string> = {
-  MEN_CASUAL: "bg-blue-100 text-blue-800 border-blue-200",
-  LADIES_CASUAL: "bg-rose-100 text-rose-800 border-rose-200",
-  SUKO_GO: "bg-emerald-100 text-emerald-800 border-emerald-200",
-  KIDS_GIRL: "bg-fuchsia-100 text-fuchsia-800 border-fuchsia-200",
-  KIDS_BOY: "bg-amber-100 text-amber-800 border-amber-200",
+const DIVISION_THEME_MAP: Record<string, DivisionTheme> = Object.fromEntries(
+  DIVISION_CONFIGS.map((d) => [d.key, d])
+);
+
+const SIZE_ORDER: Record<string, number> = {
+  XXS: 1,
+  XS: 2,
+  S: 3,
+  M: 4,
+  L: 5,
+  XL: 6,
+  XXL: 7,
+  "2XL": 7,
+  "3XL": 8,
+  "100": 10,
+  "110": 11,
+  "120": 12,
+  "130": 13,
+  "140": 14,
+  "150": 15,
+  "160": 16,
+  F: 20,
+  "FREE SIZE": 20,
 };
+
+function sortSizeToken(a: string, b: string) {
+  const oa = SIZE_ORDER[a.toUpperCase()] ?? 99;
+  const ob = SIZE_ORDER[b.toUpperCase()] ?? 99;
+  if (oa !== ob) return oa - ob;
+  return a.localeCompare(b, "id-ID", { numeric: true });
+}
 
 function formatNumber(n: number | null | undefined) {
   return Number(n || 0).toLocaleString("id-ID");
@@ -190,7 +275,7 @@ function SafeProductThumb({
 
   return (
     <div
-      className={`${sizeClass} rounded-lg bg-slate-100 border border-slate-200 overflow-hidden shrink-0 flex items-center justify-center`}
+      className={`${sizeClass} rounded-xl bg-slate-100 border border-slate-200/80 overflow-hidden shrink-0 flex items-center justify-center`}
     >
       {cleanSrc && !failed ? (
         <img
@@ -208,7 +293,7 @@ function SafeProductThumb({
   );
 }
 
-export default function PergerakanStokPage() {
+export default function PergerakanStokDashboardPage() {
   const [summary, setSummary] = useState<any>(null);
   const [liveStatus, setLiveStatus] = useState<LiveStatus | null>(null);
   const [dismissedErrorAt, setDismissedErrorAt] = useState<string>("");
@@ -217,8 +302,11 @@ export default function PergerakanStokPage() {
   const [dispatching, setDispatching] = useState(false);
   const [selfHealing, setSelfHealing] = useState(false);
   const [confirmResetBase, setConfirmResetBase] = useState(false);
+  const [inspectedArticle, setInspectedArticle] = useState<ArticleMovementItem | null>(null);
   const [toast, setToast] = useState<{ msg: string; type: "success" | "error" | "info" } | null>(null);
 
+  // Mode Papan Top 10: "board" menampilkan semua divisi berdampingan (Men, Ladies, Boy, Girl, SUKO GO)
+  const [boardLayout, setBoardLayout] = useState<"multi-board" | "single-focus">("multi-board");
   const [selectedDivision, setSelectedDivision] = useState<DivisionKey>("ALL");
   const [top10Tab, setTop10Tab] = useState<Top10TabKey>("top10Out");
   const [pingMode, setPingMode] = useState<"hybrid" | "per-sku">("hybrid");
@@ -244,7 +332,7 @@ export default function PergerakanStokPage() {
       const res = await fetch("/api/admin/stock-movement", { cache: "no-store" });
       const data = await res.json();
       if (!res.ok || !data.success) {
-        setError(data.error || "Gagal memuat data pergerakan stok SUKO");
+        setError(data.error || "Gagal memuat Dashboard Pergerakan Stok SUKO");
       } else {
         setError("");
         setSummary(data.empty ? null : data.summary);
@@ -254,11 +342,8 @@ export default function PergerakanStokPage() {
         if (!didInitTabRef.current && data.summary) {
           didInitTabRef.current = true;
           prevWasBaseStageRef.current = isBaseNow;
-          if (isBaseNow) {
-            setTop10Tab("top10HighestStock");
-          }
+          setTop10Tab(isBaseNow ? "top10HighestStock" : "top10Out");
         } else if (prevWasBaseStageRef.current === true && !isBaseNow) {
-          // Otomatis lompat ke Top 10 Keluar begitu tarikan mingguan pertama selesai!
           prevWasBaseStageRef.current = false;
           setTop10Tab("top10Out");
         } else if (data.summary) {
@@ -303,8 +388,8 @@ export default function PergerakanStokPage() {
             fetchSummary(true);
             showToast(
               data.liveStatus.setBase
-                ? "Base Data Qty SUKO baru berhasil dikunci!"
-                : "Tarikan mingguan SUKO selesai & Top 10 diperbarui!",
+                ? "Base Data Qty SUKO hari ini berhasil dikunci!"
+                : "Tarikan live SUKO selesai & seluruh Papan Top 10 diperbarui!",
               "success"
             );
           } else if (data.liveStatus.status === "error") {
@@ -335,8 +420,8 @@ export default function PergerakanStokPage() {
         setDismissedErrorAt("");
         showToast(
           setBase
-            ? `Menyalakan ${workerCount} Worker khusus SUKO untuk mengunci Base Data Qty baru!`
-            : `Menyalakan ${workerCount} Worker khusus SUKO untuk tarik data & hitung pergerakan mingguan!`,
+            ? `Menyalakan ${workerCount} Worker SUKO untuk mengunci Base Data Qty baru!`
+            : `Menyalakan ${workerCount} Worker SUKO untuk tarik data & hitung Top 10 per divisi!`,
           "success"
         );
         setLiveStatus({
@@ -467,13 +552,83 @@ export default function PergerakanStokPage() {
     };
   }, [kpis, selectedDivision, divisions]);
 
-  const top10Bundle = summary?.top10ByDivision?.[selectedDivision] || {
-    top10Out: [],
-    top10In: [],
-    top10Critical: [],
-    top10HighestStock: [],
-  };
-  const activeTop10List: ArticleMovementItem[] = top10Bundle[top10Tab] || [];
+  const articleLookup = useMemo(() => {
+    const map = new Map<string, ArticleMovementItem>();
+    const rawArts: ArticleMovementItem[] = summary?.articles || [];
+    for (const a of rawArts) {
+      map.set(`${a.division}::${a.article}`, a);
+      if (!map.has(a.article)) {
+        map.set(a.article, a);
+      }
+    }
+    return map;
+  }, [summary]);
+
+  // Seluruh SKU terhidrasi untuk pencarian & modal validasi per-warna/size
+  const allHydratedSkus: SkuMovementItem[] = useMemo(() => {
+    const raw: any[] = summary?.skuMovements || [];
+    const divLabelMap: Record<string, string> = {
+      MEN_CASUAL: "Men Casual",
+      LADIES_CASUAL: "Ladies Casual",
+      SUKO_GO: "SUKO GO",
+      KIDS_GIRL: "Kids Girl",
+      KIDS_BOY: "Kids Boy",
+    };
+    return raw.map((rawItem) => {
+      const div = rawItem.division || "";
+      const cur = Number(rawItem.currentStock || 0);
+      const base = Number(rawItem.baseStock || 0);
+      const wOut = Number(rawItem.weekOut || 0);
+      const wIn = Number(rawItem.weekIn || 0);
+      const parentArt = articleLookup.get(`${div}::${rawItem.article}`) || articleLookup.get(rawItem.article);
+      return {
+        sku: rawItem.sku,
+        article: rawItem.article,
+        description: rawItem.description || parentArt?.description || rawItem.article || rawItem.sku,
+        division: div,
+        divisionLabel: rawItem.divisionLabel || parentArt?.divisionLabel || divLabelMap[div] || div,
+        dept: rawItem.dept || parentArt?.dept || "SUKO",
+        color: rawItem.color || "-",
+        size: rawItem.size || "-",
+        baseStock: base,
+        currentStock: cur,
+        rawCurrentStock: rawItem.rawCurrentStock,
+        weekOut: wOut,
+        weekIn: wIn,
+        netChange: typeof rawItem.netChange === "number" ? rawItem.netChange : cur - base,
+        isNewArrival: Boolean(rawItem.isNewArrival),
+        hargaNormal: typeof rawItem.hargaNormal === "number" ? rawItem.hargaNormal : parentArt?.hargaNormal || 0,
+        hargaPromo: rawItem.hargaPromo !== undefined ? rawItem.hargaPromo : parentArt?.hargaPromo ?? null,
+        diskon: rawItem.diskon !== undefined ? rawItem.diskon : parentArt?.diskon ?? null,
+        imageUrl: rawItem.imageUrl || parentArt?.imageUrl || null,
+      };
+    });
+  }, [summary, articleLookup]);
+
+  // Rincian SKU per warna & size untuk modal bukti validitas saat item Top 10 diklik
+  const inspectedVariantsByColor = useMemo(() => {
+    if (!inspectedArticle) return [];
+    const matching = allHydratedSkus.filter(
+      (s) => s.article === inspectedArticle.article && s.division === inspectedArticle.division
+    );
+    const grouped = new Map<string, SkuMovementItem[]>();
+    for (const s of matching) {
+      const col = s.color || "DEFAULT";
+      const list = grouped.get(col) || [];
+      list.push(s);
+      grouped.set(col, list);
+    }
+    return Array.from(grouped.entries())
+      .map(([color, items]) => ({
+        color,
+        totalBase: items.reduce((acc, x) => acc + x.baseStock, 0),
+        totalCurrent: items.reduce((acc, x) => acc + x.currentStock, 0),
+        totalOut: items.reduce((acc, x) => acc + x.weekOut, 0),
+        totalIn: items.reduce((acc, x) => acc + x.weekIn, 0),
+        items: items.sort((a, b) => sortSizeToken(a.size, b.size)),
+      }))
+      .sort((a, b) => b.totalCurrent - a.totalCurrent || a.color.localeCompare(b.color));
+  }, [inspectedArticle, allHydratedSkus]);
 
   const filteredArticles: ArticleMovementItem[] = useMemo(() => {
     const raw: ArticleMovementItem[] = summary?.articles || [];
@@ -493,77 +648,22 @@ export default function PergerakanStokPage() {
     });
   }, [summary, selectedDivision, statusFilter, search]);
 
-  const articleLookup = useMemo(() => {
-    const map = new Map<string, ArticleMovementItem>();
-    const rawArts: ArticleMovementItem[] = summary?.articles || [];
-    for (const a of rawArts) {
-      map.set(`${a.division}::${a.article}`, a);
-      if (!map.has(a.article)) {
-        map.set(a.article, a);
-      }
-    }
-    return map;
-  }, [summary]);
-
   const filteredSkus: SkuMovementItem[] = useMemo(() => {
-    const raw: any[] = summary?.skuMovements || [];
-    const divLabelMap: Record<string, string> = {
-      MEN_CASUAL: "Men Casual",
-      LADIES_CASUAL: "Ladies Casual",
-      SUKO_GO: "SUKO GO",
-      KIDS_GIRL: "Kids Girl",
-      KIDS_BOY: "Kids Boy",
-    };
     const q = search.trim().toLowerCase();
-    const out: SkuMovementItem[] = [];
-    for (const rawItem of raw) {
-      const div = rawItem.division || "";
-      if (selectedDivision !== "ALL" && div !== selectedDivision) continue;
-      const cur = Number(rawItem.currentStock || 0);
-      const base = Number(rawItem.baseStock || 0);
-      const wOut = Number(rawItem.weekOut || 0);
-      const wIn = Number(rawItem.weekIn || 0);
-      if (statusFilter === "out" && wOut <= 0) continue;
-      if (statusFilter === "in" && wIn <= 0) continue;
-      if (statusFilter === "critical" && !(cur >= 1 && cur <= 5)) continue;
-      if (statusFilter === "empty" && cur > 0) continue;
-      if (statusFilter === "new" && !rawItem.isNewArrival) continue;
-
-      const parentArt = articleLookup.get(`${div}::${rawItem.article}`) || articleLookup.get(rawItem.article);
-      const description = rawItem.description || parentArt?.description || rawItem.article || rawItem.sku;
-      const divisionLabel = rawItem.divisionLabel || parentArt?.divisionLabel || divLabelMap[div] || div;
-      const color = rawItem.color || "-";
-      const size = rawItem.size || "-";
-
+    return allHydratedSkus.filter((s) => {
+      if (selectedDivision !== "ALL" && s.division !== selectedDivision) return false;
+      if (statusFilter === "out" && s.weekOut <= 0) return false;
+      if (statusFilter === "in" && s.weekIn <= 0) return false;
+      if (statusFilter === "critical" && !(s.currentStock >= 1 && s.currentStock <= 5)) return false;
+      if (statusFilter === "empty" && s.currentStock > 0) return false;
+      if (statusFilter === "new" && !s.isNewArrival) return false;
       if (q) {
-        const hay = `${rawItem.sku} ${rawItem.article} ${description} ${color} ${size} ${divisionLabel}`.toLowerCase();
-        if (!hay.includes(q)) continue;
+        const hay = `${s.sku} ${s.article} ${s.description} ${s.color} ${s.size} ${s.divisionLabel}`.toLowerCase();
+        if (!hay.includes(q)) return false;
       }
-
-      out.push({
-        sku: rawItem.sku,
-        article: rawItem.article,
-        description,
-        division: div,
-        divisionLabel,
-        dept: rawItem.dept || parentArt?.dept || "SUKO",
-        color,
-        size,
-        baseStock: base,
-        currentStock: cur,
-        rawCurrentStock: rawItem.rawCurrentStock,
-        weekOut: wOut,
-        weekIn: wIn,
-        netChange: typeof rawItem.netChange === "number" ? rawItem.netChange : cur - base,
-        isNewArrival: Boolean(rawItem.isNewArrival),
-        hargaNormal: typeof rawItem.hargaNormal === "number" ? rawItem.hargaNormal : parentArt?.hargaNormal || 0,
-        hargaPromo: rawItem.hargaPromo !== undefined ? rawItem.hargaPromo : parentArt?.hargaPromo ?? null,
-        diskon: rawItem.diskon !== undefined ? rawItem.diskon : parentArt?.diskon ?? null,
-        imageUrl: rawItem.imageUrl || parentArt?.imageUrl || null,
-      });
-    }
-    return out;
-  }, [summary, articleLookup, selectedDivision, statusFilter, search]);
+      return true;
+    });
+  }, [allHydratedSkus, selectedDivision, statusFilter, search]);
 
   const activeList = detailTab === "articles" ? filteredArticles : filteredSkus;
   const totalPages = Math.max(1, Math.ceil(activeList.length / PAGE_SIZE));
@@ -572,6 +672,15 @@ export default function PergerakanStokPage() {
   useEffect(() => {
     setPage(1);
   }, [selectedDivision, statusFilter, search, detailTab]);
+
+  const handleSelectDivision = (div: DivisionKey) => {
+    setSelectedDivision(div);
+    if (div === "ALL") {
+      setBoardLayout("multi-board");
+    } else {
+      setBoardLayout("single-focus");
+    }
+  };
 
   const handleExportCsv = () => {
     if (detailTab === "skus") {
@@ -655,19 +764,57 @@ export default function PergerakanStokPage() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `suko-pergerakan-artikel-${selectedDivision.toLowerCase()}-${kpis?.baseDateWib || "base"}.csv`;
+    link.download = `suko-top-pergerakan-${selectedDivision.toLowerCase()}-${kpis?.baseDateWib || "base"}.csv`;
     link.click();
     URL.revokeObjectURL(url);
   };
 
   const canExportCsv = detailTab === "skus" ? filteredSkus.length > 0 : filteredArticles.length > 0;
+  const lastLiveTimestamp = telemetry?.completedAt || summary?.generatedAt || kpis?.baseCapturedAt;
+
+  const top10ModeTitle: Record<Top10TabKey, string> = {
+    top10Out: "Top 10 Paling Laris / Keluar Terbanyak",
+    top10HighestStock: "Top 10 Stok Live Terbanyak Saat Ini",
+    top10Critical: "Top 10 Stok Kritis (1–10 pcs • Siap Restock)",
+    top10In: "Top 10 Barang Masuk / Restock Terbanyak",
+  };
+
+  const renderMetricBadge = (item: ArticleMovementItem) => {
+    if (top10Tab === "top10Out") {
+      return (
+        <span className="px-2.5 py-1 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 font-black text-xs tabular-nums">
+          -{formatNumber(item.weekOut)} pcs
+        </span>
+      );
+    }
+    if (top10Tab === "top10In") {
+      return (
+        <span className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 font-black text-xs tabular-nums">
+          +{formatNumber(item.weekIn)} pcs
+        </span>
+      );
+    }
+    if (top10Tab === "top10Critical") {
+      return (
+        <span className="px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 font-black text-xs tabular-nums">
+          Sisa {formatNumber(item.currentStock)}
+        </span>
+      );
+    }
+    return (
+      <span className="px-2.5 py-1 rounded-lg bg-slate-900 text-white font-black text-xs tabular-nums">
+        {formatNumber(item.currentStock)} pcs
+      </span>
+    );
+  };
 
   return (
-    <div className="min-h-screen bg-slate-50 pb-20">
+    <div className="min-h-screen bg-[#F8FAFC] text-slate-900 pb-20">
+      {/* Toast Notifikasi */}
       {toast && (
         <div
-          className={`fixed top-4 right-4 z-50 max-w-sm px-4 py-3 rounded-xl shadow-lg text-xs font-bold text-white flex items-center gap-2 ${
-            toast.type === "success" ? "bg-emerald-600" : toast.type === "error" ? "bg-rose-600" : "bg-slate-800"
+          className={`fixed top-4 right-4 z-50 max-w-sm px-4 py-3 rounded-2xl shadow-xl text-xs font-bold text-white flex items-center gap-2.5 ${
+            toast.type === "success" ? "bg-emerald-600" : toast.type === "error" ? "bg-rose-600" : "bg-slate-900"
           }`}
         >
           {toast.type === "success" ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <Activity className="w-4 h-4 shrink-0" />}
@@ -675,29 +822,34 @@ export default function PergerakanStokPage() {
         </div>
       )}
 
-      {/* Modal Konfirmasi Set Base Data Baru */}
+      {/* Modal Konfirmasi Kunci Base Data Baru */}
       {confirmResetBase && (
-        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-md w-full p-5 shadow-2xl border border-slate-200">
-            <div className="flex items-center gap-2.5 text-amber-600 mb-2">
-              <BookmarkCheck className="w-6 h-6 shrink-0" />
-              <h3 className="text-base font-black text-slate-900">Set Base Data Qty Baru (Minggu Baru)?</h3>
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-200">
+            <div className="flex items-center gap-3 text-amber-600 mb-3">
+              <div className="w-10 h-10 rounded-2xl bg-amber-100 flex items-center justify-center shrink-0">
+                <BookmarkCheck className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-black text-slate-900">Kunci Base Data Qty Baru?</h3>
+                <p className="text-[11px] text-slate-500 font-semibold">Reset titik nol siklus mingguan SUKO</p>
+              </div>
             </div>
             <p className="text-xs text-slate-600 leading-relaxed">
-              Sistem akan mem-ping seluruh SKU SUKO memakai <strong>{workerCount} Worker</strong>, mengarsipkan rekap minggu berjalan (jika sudah dibandingkan), lalu <strong>mengunci qty live saat ini sebagai Base Data Qty baru + Shadow Backup (0 keluar / 0 masuk)</strong> untuk dibandingkan pada tarikan Senin pagi berikutnya.
+              Mesin <strong>{workerCount} Worker</strong> akan menarik stok live seluruh SKU SUKO dari server sekarang, menyimpan arsip minggu berjalan, lalu mengunci posisi stok terbaru sebagai <strong>Base Data Qty (0 keluar / 0 masuk) + Shadow Backup</strong> untuk dibandingkan pada tarikan Senin pagi.
             </p>
-            <div className="flex items-center justify-end gap-2 mt-5">
+            <div className="flex items-center justify-end gap-2 mt-6">
               <button
                 type="button"
                 onClick={() => setConfirmResetBase(false)}
-                className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer"
+                className="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer"
               >
                 Batal
               </button>
               <button
                 type="button"
                 onClick={() => triggerEngine(true)}
-                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-black cursor-pointer"
+                className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-black shadow-sm cursor-pointer"
               >
                 Ya, Kunci Base Data Baru
               </button>
@@ -706,243 +858,358 @@ export default function PergerakanStokPage() {
         </div>
       )}
 
-      <div className="max-w-6xl mx-auto px-3 sm:px-6 pt-4 flex flex-col gap-4">
-        {/* Header Executive */}
-        <div className="bg-gradient-to-br from-slate-900 via-[#0E2439] to-[#0E3A5D] rounded-2xl p-4 sm:p-5 text-white shadow-lg border border-slate-800">
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            <div className="flex items-start gap-3">
-              <Link
-                href="/super-admin"
-                className="p-2 rounded-xl bg-white/10 hover:bg-white/20 transition-colors mt-0.5 shrink-0"
-              >
-                <ArrowLeft className="w-5 h-5 text-white" />
-              </Link>
-              <div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <h1 className="text-lg sm:text-xl font-black tracking-tight">
-                    Rekap Pergerakan Stok Mingguan SUKO &amp; Top 10
-                  </h1>
-                  <span className="px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 text-[10px] font-black uppercase tracking-wider">
-                    Khusus SUKO • 50 Workers v2
-                  </span>
+      {/* Modal Bukti Validitas Artikel: Matriks Per-Warna & Size Lengkap dengan Kode SKU */}
+      {inspectedArticle && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5"
+          onClick={() => setInspectedArticle(null)}
+        >
+          <div
+            className="bg-white rounded-3xl max-w-3xl w-full max-h-[88vh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-4 sm:p-5 border-b border-slate-200 flex items-start justify-between gap-4 bg-slate-50/70">
+              <div className="flex items-center gap-3.5 min-w-0">
+                <SafeProductThumb
+                  src={inspectedArticle.imageUrl}
+                  alt={inspectedArticle.description}
+                  sizeClass="w-16 h-20"
+                  iconClass="w-6 h-6 text-slate-400"
+                />
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-mono text-xs font-black bg-slate-900 text-white px-2 py-0.5 rounded-md">
+                      ART: {inspectedArticle.article}
+                    </span>
+                    <span
+                      className={`text-[11px] font-extrabold px-2 py-0.5 rounded-md border ${
+                        DIVISION_THEME_MAP[inspectedArticle.division]?.pillClass ||
+                        "bg-slate-100 text-slate-700 border-slate-200"
+                      }`}
+                    >
+                      {inspectedArticle.divisionLabel}
+                    </span>
+                    <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md flex items-center gap-1">
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      {inspectedArticle.variantCount} SKU Terverifikasi
+                    </span>
+                  </div>
+                  <h3 className="text-sm sm:text-base font-black text-slate-900 mt-1.5 leading-snug">
+                    {inspectedArticle.description}
+                  </h3>
+                  <div className="flex flex-wrap items-center gap-2 mt-1 text-xs">
+                    {inspectedArticle.hargaPromo && inspectedArticle.hargaPromo < inspectedArticle.hargaNormal ? (
+                      <>
+                        <span className="font-black text-rose-600">{formatRupiah(inspectedArticle.hargaPromo)}</span>
+                        <span className="line-through text-slate-400">{formatRupiah(inspectedArticle.hargaNormal)}</span>
+                      </>
+                    ) : (
+                      <span className="font-bold text-slate-700">{formatRupiah(inspectedArticle.hargaNormal)}</span>
+                    )}
+                    <span className="text-slate-300">•</span>
+                    <span className="text-slate-500 font-semibold">Dept: {inspectedArticle.dept}</span>
+                  </div>
                 </div>
-                <p className="text-xs text-slate-300 mt-1">
-                  Siklus mingguan (Base Data Qty → Update Senin Pagi) di Server luqman.org — fokus <strong>Men Casual, Ladies Casual, SUKO GO, Kids Girl, &amp; Kids Boy</strong> dengan proteksi Auto-Heal.
+              </div>
+              <button
+                type="button"
+                onClick={() => setInspectedArticle(null)}
+                className="p-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 text-slate-500 cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Ringkasan Akuntansi Artikel */}
+            <div className="grid grid-cols-4 gap-2 p-3.5 bg-white border-b border-slate-100 text-center">
+              <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/70">
+                <p className="text-[10px] font-bold uppercase text-slate-500">Base Awal</p>
+                <p className="text-base font-black text-slate-900 tabular-nums mt-0.5">
+                  {formatNumber(inspectedArticle.baseStock)} <span className="text-[10px] font-semibold">pcs</span>
+                </p>
+              </div>
+              <div className="p-2.5 rounded-xl bg-rose-50/70 border border-rose-200/70">
+                <p className="text-[10px] font-bold uppercase text-rose-600">Keluar (-)</p>
+                <p className="text-base font-black text-rose-600 tabular-nums mt-0.5">
+                  -{formatNumber(inspectedArticle.weekOut)} <span className="text-[10px] font-semibold">pcs</span>
+                </p>
+              </div>
+              <div className="p-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200/70">
+                <p className="text-[10px] font-bold uppercase text-emerald-600">Masuk (+)</p>
+                <p className="text-base font-black text-emerald-600 tabular-nums mt-0.5">
+                  +{formatNumber(inspectedArticle.weekIn)} <span className="text-[10px] font-semibold">pcs</span>
+                </p>
+              </div>
+              <div className="p-2.5 rounded-xl bg-indigo-50/80 border border-indigo-200/80">
+                <p className="text-[10px] font-bold uppercase text-indigo-700">Stok Live</p>
+                <p className="text-base font-black text-indigo-950 tabular-nums mt-0.5">
+                  {formatNumber(inspectedArticle.currentStock)} <span className="text-[10px] font-semibold">pcs</span>
                 </p>
               </div>
             </div>
 
-            {/* Kontrol Mesin 50 Worker + Self-Heal */}
-            <div className="flex flex-wrap items-center gap-2">
-              <select
-                value={pingMode}
-                onChange={(e) => setPingMode(e.target.value as "hybrid" | "per-sku")}
-                className="bg-slate-800/90 text-white text-xs font-bold px-3 py-2.5 rounded-xl border border-slate-700 focus:outline-none focus:ring-2 focus:ring-cyan-400"
-              >
-                <option value="hybrid">⚡ Cepat (Matriks + Fallback SKU/UPC)</option>
-                <option value="per-sku">🔍 Strict Ping 1-per-1 Semua SKU</option>
-              </select>
+            {/* Rincian Matriks Warna & Size Per SKU */}
+            <div className="p-4 sm:p-5 overflow-y-auto flex-1 flex flex-col gap-3.5">
+              {inspectedVariantsByColor.length === 0 ? (
+                <p className="text-xs text-slate-500 text-center py-6">Rincian varian SKU tidak ditemukan.</p>
+              ) : (
+                inspectedVariantsByColor.map((grp) => (
+                  <div key={grp.color} className="rounded-2xl border border-slate-200 overflow-hidden">
+                    <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-black text-slate-800 uppercase tracking-wide">
+                        Warna: {grp.color}
+                      </span>
+                      <div className="flex items-center gap-2 text-[11px] font-bold tabular-nums">
+                        <span className="text-slate-500">Base {formatNumber(grp.totalBase)}</span>
+                        {grp.totalOut > 0 && <span className="text-rose-600">-{formatNumber(grp.totalOut)}</span>}
+                        {grp.totalIn > 0 && <span className="text-emerald-600">+{formatNumber(grp.totalIn)}</span>}
+                        <span className="px-2 py-0.5 rounded-md bg-slate-900 text-white">
+                          Live {formatNumber(grp.totalCurrent)} pcs
+                        </span>
+                      </div>
+                    </div>
+                    <div className="p-3 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
+                      {grp.items.map((v) => (
+                        <div
+                          key={v.sku}
+                          className={`p-2.5 rounded-xl border text-xs flex flex-col justify-between ${
+                            v.currentStock > 0
+                              ? "bg-white border-slate-200"
+                              : "bg-slate-50/80 border-slate-200/60 opacity-75"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="px-2 py-0.5 rounded-md bg-slate-900 text-white font-black text-[11px]">
+                              {v.size}
+                            </span>
+                            <span className="font-mono text-[10px] font-bold text-slate-500">#{v.sku}</span>
+                          </div>
+                          <div className="mt-2 flex items-end justify-between">
+                            <div>
+                              <p className="text-[10px] text-slate-400 font-semibold">
+                                Base: {formatNumber(v.baseStock)}
+                              </p>
+                              <p
+                                className={`text-sm font-black tabular-nums ${
+                                  v.currentStock <= 0
+                                    ? "text-rose-500"
+                                    : v.currentStock <= 3
+                                    ? "text-amber-600"
+                                    : "text-slate-900"
+                                }`}
+                              >
+                                {formatNumber(v.currentStock)} pcs
+                              </p>
+                            </div>
+                            <div className="flex flex-col items-end text-[10px] font-black tabular-nums">
+                              {v.weekOut > 0 && <span className="text-rose-600">-{formatNumber(v.weekOut)}</span>}
+                              {v.weekIn > 0 && <span className="text-emerald-600">+{formatNumber(v.weekIn)}</span>}
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
-              <select
-                value={workerCount}
-                onChange={(e) => setWorkerCount(Number(e.target.value))}
-                className="bg-slate-800/90 text-white text-xs font-bold px-2.5 py-2.5 rounded-xl border border-slate-700 focus:outline-none focus:ring-2 focus:ring-cyan-400"
-              >
-                <option value={25}>25 Worker</option>
-                <option value={40}>40 Worker</option>
-                <option value={50}>50 Worker</option>
-              </select>
-
-              <button
-                type="button"
-                onClick={() => triggerEngine(false)}
-                disabled={dispatching || selfHealing || isWorkerRunning}
-                className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-emerald-400 to-teal-400 hover:from-emerald-300 hover:to-teal-300 text-slate-950 font-black text-xs shadow-md transition-all disabled:opacity-60 cursor-pointer"
-                title="Tarik qty live sekarang lalu bandingkan dengan Base Data Qty aktif (mis. setiap Senin pagi)"
-              >
-                {dispatching || isWorkerRunning ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <Zap className="w-4 h-4" />
-                )}
-                {isWorkerRunning
-                  ? `Berjalan (${liveStatus?.percent || 0}%)...`
-                  : "Tarik Data Mingguan"}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setConfirmResetBase(true)}
-                disabled={dispatching || selfHealing || isWorkerRunning}
-                className="flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-400/35 text-xs font-extrabold transition-colors disabled:opacity-50 cursor-pointer"
-                title="Kunci qty live sekarang sebagai Base Data baru (mulai minggu baru dari 0)"
-              >
-                <BookmarkCheck className="w-4 h-4" />
-                <span>Set Base Baru</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleSelfHeal(false)}
-                disabled={selfHealing}
-                className="flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-200 border border-cyan-400/35 text-xs font-extrabold transition-colors disabled:opacity-50 cursor-pointer"
-                title="Self-Heal: batalkan antrean nyangkut, perbarui sesi login Server luqman.org, dan tarik ulang secara bersih"
-              >
-                {selfHealing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wrench className="w-4 h-4" />}
-                <span className="hidden sm:inline">Self-Heal</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => fetchSummary(false)}
-                className="p-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer"
-                title="Muat ulang"
-              >
-                <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
-              </button>
-
-              <button
-                type="button"
-                onClick={handleExportCsv}
-                disabled={!canExportCsv}
-                className="flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold transition-colors disabled:opacity-40 cursor-pointer"
-                title={detailTab === "skus" ? "Unduh CSV Detail SKU SUKO" : "Unduh CSV Artikel SUKO"}
-              >
-                <Download className="w-4 h-4" />
-                <span className="hidden sm:inline">CSV</span>
-              </button>
+      {/* Top Sticky Modern Navbar */}
+      <div className="bg-white border-b border-slate-200/90 sticky top-0 z-30 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 py-3.5 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <Link
+              href="/super-admin"
+              className="w-9 h-9 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center transition-colors shrink-0"
+              title="Kembali ke Master Control"
+            >
+              <ArrowLeft className="w-4 h-4" />
+            </Link>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-base sm:text-lg font-black tracking-tight text-slate-900">
+                  SUKO Stock Intelligence &amp; Top 10 Dashboard
+                </h1>
+                <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-black uppercase tracking-wider flex items-center gap-1">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                  100% Valid Live • 50 Workers
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-500 font-medium mt-0.5">
+                Update stok live terakhir: <strong className="text-slate-700">{formatWibDateTime(lastLiveTimestamp)}</strong> • Fokus validasi <strong>Men Casual, Ladies Casual, Boy, Girl, &amp; SUKO GO</strong>
+              </p>
             </div>
           </div>
 
-          {/* Banner Status Base Data Mingguan + Indikator Akuntansi Seimbang */}
-          {kpis && (
-            <div
-              className={`mt-4 rounded-xl p-3 border flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs ${
-                kpis.isBaseStage
-                  ? "bg-amber-500/15 border-amber-400/40 text-amber-100"
-                  : "bg-emerald-500/15 border-emerald-400/40 text-emerald-100"
-              }`}
+          {/* Command Controls */}
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={pingMode}
+              onChange={(e) => setPingMode(e.target.value as "hybrid" | "per-sku")}
+              className="bg-slate-50 text-slate-700 text-xs font-bold px-3 py-2 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-slate-900"
             >
-              <div className="flex items-center gap-2.5">
-                <CalendarRange className="w-4 h-4 shrink-0" />
-                <div>
-                  <span className="font-black">
-                    Base Data Qty Aktif: {formatWibDateTime(kpis.baseCapturedAt)}
-                  </span>
-                  <span className="mx-2 opacity-60">|</span>
-                  {kpis.isBaseStage ? (
-                    <span>
-                      Status: <strong>Titik Nol (Base Terkunci + Backup — {formatNumber(kpis.totalBaseStock)} pcs di 5 divisi)</strong>. Klik <strong>Tarik Data Mingguan</strong> di Senin pagi untuk melihat pergerakan &amp; Top 10!
-                    </span>
-                  ) : (
-                    <span>
-                      Dibandingkan dengan Tarikan Live: <strong>{formatWibDateTime(kpis.lastComparedAt)}</strong> ({kpis.compareRunsCount}× tarikan).
-                    </span>
-                  )}
-                </div>
-              </div>
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                {activeDivStats?.isBalanced && (
-                  <span className="px-2 py-0.5 rounded-md bg-emerald-400/20 border border-emerald-300/35 text-emerald-200 text-[10px] font-black flex items-center gap-1">
-                    <ShieldCheck className="w-3.5 h-3.5" />
-                    Akuntansi Seimbang
-                  </span>
-                )}
-                <span className="text-[11px] font-mono text-white/80 flex items-center gap-1">
-                  <Clock className="w-3.5 h-3.5" />
-                  Base: {kpis.baseDateWib}
-                </span>
-              </div>
-            </div>
-          )}
+              <option value="hybrid">⚡ Cepat (Matriks + SKU/UPC)</option>
+              <option value="per-sku">🔍 Strict 1-per-1 Semua SKU</option>
+            </select>
 
-          {/* Live Progress Bar 50 Worker + Anti-Stuck Recovery */}
-          {isWorkerRunning && liveStatus && (
-            <div className="mt-3 bg-slate-900/80 rounded-xl p-3 border border-emerald-400/40">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs mb-1.5">
-                <span className="font-bold text-emerald-300 flex items-center gap-2">
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  {liveStatus.stageLabel || "50 Worker sedang menelusuri SKU SUKO di Server luqman.org..."}
-                </span>
-                <div className="flex items-center gap-2">
-                  <span className="font-mono font-bold text-slate-200">
-                    {formatNumber(liveStatus.checkedSkus)} / {formatNumber(liveStatus.totalSkus)} SKU
-                    {liveStatus.speedPerSec ? ` • ${liveStatus.speedPerSec} SKU/dtk` : ""}
-                  </span>
-                  {liveAgeSec > 75 && (
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => handleSelfHeal(Boolean(liveStatus.setBase))}
-                        disabled={selfHealing}
-                        className="px-2.5 py-1 rounded-lg bg-cyan-500/25 hover:bg-cyan-500/40 border border-cyan-400/40 text-cyan-200 text-[11px] font-black flex items-center gap-1 cursor-pointer"
-                      >
-                        <Wrench className="w-3 h-3" />
-                        Restart Self-Heal
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleUnlockQueue}
-                        disabled={selfHealing}
-                        className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
-                        title="Buka kunci antrean jika runner dibatalkan manual"
-                      >
-                        <Unlock className="w-3 h-3" />
-                        Reset
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </div>
-              <div className="w-full h-2 bg-slate-700 rounded-full overflow-hidden">
-                <div
-                  className="h-full bg-gradient-to-r from-emerald-400 to-cyan-400 transition-all duration-500"
-                  style={{ width: `${Math.min(100, Math.max(4, liveStatus.percent || 4))}%` }}
-                />
-              </div>
-            </div>
-          )}
+            <select
+              value={workerCount}
+              onChange={(e) => setWorkerCount(Number(e.target.value))}
+              className="bg-slate-50 text-slate-700 text-xs font-bold px-2.5 py-2 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-slate-900"
+            >
+              <option value={25}>25 Worker</option>
+              <option value={40}>40 Worker</option>
+              <option value={50}>50 Worker</option>
+            </select>
 
-          {/* Banner Peringatan Proteksi Integritas & 1-Click Self-Heal */}
-          {!isWorkerRunning && showLiveErrorBanner && liveStatus && (
-            <div className="mt-3 bg-amber-950/75 rounded-xl p-3 border border-amber-400/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-              <div className="flex items-start gap-2.5 text-amber-100">
-                <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
-                <div>
-                  <p className="font-black text-amber-200">Proteksi Base Data &amp; Auto-Guard Aktif</p>
-                  <p className="text-[11px] text-amber-100/90 mt-0.5">{liveStatus.stageLabel}</p>
-                </div>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => handleSelfHeal(Boolean(liveStatus.setBase))}
-                  disabled={selfHealing}
-                  className="px-3 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                >
-                  {selfHealing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Wrench className="w-3.5 h-3.5" />}
-                  Self-Heal &amp; Coba Lagi
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDismissedErrorAt(liveStatus.updatedAt || "dismissed")}
-                  className="px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white/80 font-bold text-[11px] cursor-pointer"
-                >
-                  Tutup
-                </button>
-              </div>
-            </div>
-          )}
+            <button
+              type="button"
+              onClick={() => triggerEngine(false)}
+              disabled={dispatching || selfHealing || isWorkerRunning}
+              className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-black text-xs shadow-xs transition-all disabled:opacity-60 cursor-pointer"
+              title="Tarik stok live sekarang & perbarui Top 10 terhadap Base Data aktif"
+            >
+              {dispatching || isWorkerRunning ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Zap className="w-3.5 h-3.5 text-emerald-400" />
+              )}
+              {isWorkerRunning ? `Menarik (${liveStatus?.percent || 0}%)...` : "Tarik Data Mingguan"}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setConfirmResetBase(true)}
+              disabled={dispatching || selfHealing || isWorkerRunning}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-extrabold transition-colors disabled:opacity-50 cursor-pointer"
+              title="Kunci stok live saat ini sebagai titik nol Base Data minggu baru"
+            >
+              <BookmarkCheck className="w-3.5 h-3.5" />
+              <span>Set Base Baru</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleSelfHeal(false)}
+              disabled={selfHealing}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-cyan-50 hover:bg-cyan-100 text-cyan-800 border border-cyan-200 text-xs font-extrabold transition-colors disabled:opacity-50 cursor-pointer"
+              title="Self-Heal: pulihkan sesi login Server luqman.org & tarik ulang bersih"
+            >
+              {selfHealing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Wrench className="w-3.5 h-3.5" />}
+              <span>Self-Heal</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => fetchSummary(false)}
+              className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors cursor-pointer"
+              title="Refresh data"
+            >
+              <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
+            </button>
+
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              disabled={!canExportCsv}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition-colors disabled:opacity-40 cursor-pointer"
+              title="Unduh laporan Excel CSV"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">CSV</span>
+            </button>
+          </div>
         </div>
+      </div>
 
-        {/* Loading / Error / Empty */}
+      <div className="max-w-7xl mx-auto px-3 sm:px-6 pt-5 flex flex-col gap-5">
+        {/* Live Progress Bar 50 Worker */}
+        {isWorkerRunning && liveStatus && (
+          <div className="bg-slate-900 text-white rounded-2xl p-4 shadow-md border border-slate-800">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs mb-2">
+              <span className="font-bold text-emerald-300 flex items-center gap-2">
+                <Loader2 className="w-4 h-4 animate-spin" />
+                {liveStatus.stageLabel || "50 Worker sedang memverifikasi stok SKU SUKO di Server luqman.org..."}
+              </span>
+              <div className="flex items-center gap-2">
+                <span className="font-mono font-bold text-slate-200">
+                  {formatNumber(liveStatus.checkedSkus)} / {formatNumber(liveStatus.totalSkus)} SKU
+                  {liveStatus.speedPerSec ? ` • ${liveStatus.speedPerSec} SKU/dtk` : ""}
+                </span>
+                {liveAgeSec > 75 && (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleSelfHeal(Boolean(liveStatus.setBase))}
+                      disabled={selfHealing}
+                      className="px-2.5 py-1 rounded-lg bg-cyan-500/25 hover:bg-cyan-500/40 border border-cyan-400/40 text-cyan-200 text-[11px] font-black flex items-center gap-1 cursor-pointer"
+                    >
+                      <Wrench className="w-3 h-3" />
+                      Restart Self-Heal
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleUnlockQueue}
+                      disabled={selfHealing}
+                      className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                    >
+                      <Unlock className="w-3 h-3" />
+                      Reset
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+            <div className="w-full h-2.5 bg-slate-800 rounded-full overflow-hidden">
+              <div
+                className="h-full bg-gradient-to-r from-emerald-400 to-cyan-400 transition-all duration-500"
+                style={{ width: `${Math.min(100, Math.max(4, liveStatus.percent || 4))}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Banner Peringatan Auto-Guard & Self-Heal */}
+        {!isWorkerRunning && showLiveErrorBanner && liveStatus && (
+          <div className="bg-amber-50 rounded-2xl p-4 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+            <div className="flex items-start gap-3 text-amber-900">
+              <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-black">Proteksi Integritas Base Data Aktif</p>
+                <p className="text-amber-800 mt-0.5">{liveStatus.stageLabel}</p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => handleSelfHeal(Boolean(liveStatus.setBase))}
+                disabled={selfHealing}
+                className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-black text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {selfHealing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Wrench className="w-3.5 h-3.5" />}
+                Self-Heal &amp; Coba Lagi
+              </button>
+              <button
+                type="button"
+                onClick={() => setDismissedErrorAt(liveStatus.updatedAt || "dismissed")}
+                className="px-3 py-2 rounded-xl bg-white border border-amber-200 hover:bg-amber-100 text-amber-800 font-bold text-xs cursor-pointer"
+              >
+                Tutup
+              </button>
+            </div>
+          </div>
+        )}
+
         {loading ? (
-          <div className="bg-white rounded-2xl border border-slate-200 p-14 flex flex-col items-center gap-3">
-            <Loader2 className="w-8 h-8 animate-spin text-indigo-600" />
-            <p className="text-sm font-bold text-slate-600">Memuat Base Data &amp; Pergerakan Mingguan SUKO...</p>
+          <div className="bg-white rounded-3xl border border-slate-200 p-16 flex flex-col items-center gap-3">
+            <Loader2 className="w-8 h-8 animate-spin text-slate-900" />
+            <p className="text-sm font-bold text-slate-600">Memuat Dashboard Top 10 SUKO...</p>
           </div>
         ) : error ? (
-          <div className="bg-rose-50 border border-rose-200 rounded-2xl p-6 flex flex-col items-center gap-3 text-center">
+          <div className="bg-rose-50 border border-rose-200 rounded-3xl p-8 flex flex-col items-center gap-3 text-center">
             <p className="text-rose-700 font-bold text-sm">{error}</p>
             <div className="flex items-center gap-2">
               <button
@@ -964,174 +1231,167 @@ export default function PergerakanStokPage() {
             </div>
           </div>
         ) : !summary ? (
-          <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center flex flex-col items-center gap-3">
-            <div className="w-14 h-14 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
+          <div className="bg-white rounded-3xl border border-slate-200 p-12 text-center flex flex-col items-center gap-3">
+            <div className="w-14 h-14 rounded-2xl bg-slate-100 text-slate-800 flex items-center justify-center">
               <Cpu className="w-7 h-7" />
             </div>
-            <h2 className="font-black text-slate-800 text-base">Belum Ada Base Data Mingguan SUKO</h2>
+            <h2 className="font-black text-slate-900 text-base">Belum Ada Base Data Mingguan SUKO</h2>
             <p className="text-xs text-slate-500 max-w-md">
-              Klik <strong>Set Base Baru</strong> untuk menarik &amp; mengunci Base Data Qty seluruh SKU SUKO saat ini, lalu klik <strong>Tarik Data Mingguan</strong> pada Senin pagi untuk melihat Top 10 pergerakan stok!
+              Klik <strong>Set Base Baru</strong> di kanan atas untuk mengunci stok live hari ini, lalu klik <strong>Tarik Data Mingguan</strong> pada Senin pagi untuk melihat Top 10 pergerakan tiap divisi.
             </p>
           </div>
         ) : (
           <>
-            {/* 5 KPI Cards Khusus SUKO */}
-            <div className="grid grid-cols-2 lg:grid-cols-5 gap-2.5 sm:gap-3">
-              <div className="bg-white rounded-2xl p-3.5 border border-slate-200 shadow-2xs">
-                <div className="flex items-center justify-between text-slate-500 mb-1">
-                  <span className="text-[10px] font-black uppercase tracking-wider">Cakupan SUKO</span>
-                  <Layers className="w-4 h-4 text-indigo-500" />
+            {/* Status Siklus Mingguan & Validitas Akuntansi */}
+            <div className="bg-white rounded-2xl border border-slate-200/90 p-3.5 sm:px-5 shadow-[0_1px_3px_rgba(15,23,42,0.03)] flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div className="flex items-start sm:items-center gap-3 text-xs">
+                <div
+                  className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                    kpis?.isBaseStage ? "bg-amber-100 text-amber-700" : "bg-emerald-100 text-emerald-700"
+                  }`}
+                >
+                  <CalendarRange className="w-4 h-4" />
                 </div>
-                <p className="text-xl sm:text-2xl font-black text-slate-900 tabular-nums">
-                  {formatNumber(activeDivStats?.totalArticles)} <span className="text-xs font-bold text-slate-500">Art</span>
-                </p>
-                <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
-                  {formatNumber(activeDivStats?.totalSkus)} SKU • Total SUKO {formatNumber(kpis?.totalSukoSkus)} SKU
-                </p>
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-black text-slate-900">
+                      Base Data Aktif: {formatWibDateTime(kpis?.baseCapturedAt)}
+                    </span>
+                    {activeDivStats?.isBalanced && (
+                      <span className="px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-black flex items-center gap-1">
+                        <ShieldCheck className="w-3 h-3" />
+                        Akuntansi Seimbang (Base + Masuk - Keluar = Live)
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    {kpis?.isBaseStage ? (
+                      <>
+                        Stok hari ini sudah terkunci sebagai <strong>Titik Nol ({formatNumber(kpis?.totalBaseStock)} pcs)</strong>. Klik <strong>Tarik Data Mingguan</strong> hari Senin pagi untuk langsung melihat Top 10 terjual/keluar tiap divisi!
+                      </>
+                    ) : (
+                      <>
+                        Dibandingkan terhadap tarikan live <strong>{formatWibDateTime(kpis?.lastComparedAt)}</strong> ({kpis?.compareRunsCount}× pembaruan minggu ini).
+                      </>
+                    )}
+                  </p>
+                </div>
               </div>
 
-              <div className="bg-white rounded-2xl p-3.5 border border-amber-200/80 shadow-2xs">
-                <div className="flex items-center justify-between text-amber-700 mb-1">
-                  <span className="text-[10px] font-black uppercase tracking-wider">Base Data Qty</span>
-                  <BookmarkCheck className="w-4 h-4" />
-                </div>
-                <p className="text-xl sm:text-2xl font-black text-slate-900 tabular-nums">
-                  {formatNumber(activeDivStats?.baseStock)} <span className="text-xs font-bold text-slate-500">pcs</span>
-                </p>
-                <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
-                  Stok sekarang: <strong>{formatNumber(activeDivStats?.currentStock)} pcs</strong>
-                </p>
-              </div>
-
-              <div className="bg-white rounded-2xl p-3.5 border border-rose-200/80 shadow-2xs">
-                <div className="flex items-center justify-between text-rose-600 mb-1">
-                  <span className="text-[10px] font-black uppercase tracking-wider">Keluar (Minggu Ini)</span>
-                  <TrendingDown className="w-4 h-4" />
-                </div>
-                <p className="text-xl sm:text-2xl font-black text-rose-600 tabular-nums">
-                  -{formatNumber(activeDivStats?.weekOut)} <span className="text-xs font-bold">pcs</span>
-                </p>
-                <p className="text-[11px] text-slate-500 mt-0.5">
-                  {kpis?.isBaseStage ? "Menunggu tarikan Senin pagi" : `Sejak Base ${kpis?.baseDateWib}`}
-                </p>
-              </div>
-
-              <div className="bg-white rounded-2xl p-3.5 border border-emerald-200/80 shadow-2xs">
-                <div className="flex items-center justify-between text-emerald-600 mb-1">
-                  <span className="text-[10px] font-black uppercase tracking-wider">Masuk (Minggu Ini)</span>
-                  <TrendingUp className="w-4 h-4" />
-                </div>
-                <p className="text-xl sm:text-2xl font-black text-emerald-600 tabular-nums">
-                  +{formatNumber(activeDivStats?.weekIn)} <span className="text-xs font-bold">pcs</span>
-                </p>
-                <p className="text-[11px] text-slate-500 mt-0.5">
-                  Restock / New Arrival tengah minggu
-                </p>
-              </div>
-
-              <div className="col-span-2 lg:col-span-1 bg-gradient-to-br from-indigo-50 to-white rounded-2xl p-3.5 border border-indigo-200 shadow-2xs">
-                <div className="flex items-center justify-between text-indigo-700 mb-1">
-                  <span className="text-[10px] font-black uppercase tracking-wider">50 Worker SUKO</span>
-                  <Cpu className="w-4 h-4" />
-                </div>
-                <p className="text-xl sm:text-2xl font-black text-indigo-950 tabular-nums">
-                  {telemetry?.pingedSkus > 0 ? `${telemetry.coveragePct}%` : "Siap"}
-                </p>
-                <p className="text-[11px] text-slate-600 mt-0.5 tabular-nums">
-                  {telemetry?.pingedSkus > 0
-                    ? `${formatNumber(telemetry.pingedSkus)} SKU • ${telemetry.speedSkusPerSec} SKU/dtk (${telemetry.elapsedSec}d)`
-                    : "50 worker paralel siap pakai"}
-                </p>
-              </div>
-            </div>
-
-            {/* Selector 5 Divisi SUKO */}
-            <div className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-2xs flex flex-col gap-3">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Boxes className="w-4 h-4 text-indigo-600" />
-                  <h2 className="text-xs font-black text-slate-800 uppercase tracking-wider">
-                    5 Divisi Target SUKO (0% Artikel Terbelah • Base • Keluar • Masuk)
-                  </h2>
-                </div>
-                <span className="text-[11px] font-semibold text-slate-400">
-                  Klik divisi untuk fokus Top 10 &amp; tabel
+              <div className="flex items-center gap-2 text-[11px] font-bold text-slate-600 shrink-0">
+                <span className="px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200 font-mono">
+                  Cakupan Server: {telemetry?.coveragePct || 100}% ({formatNumber(telemetry?.activeVerifiedSkus || telemetry?.pingedSkus || kpis?.totalSukoSkus)} SKU Aktif)
                 </span>
               </div>
+            </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
-                {DIVISION_TABS.map((tab) => {
-                  const isActive = selectedDivision === tab.key;
-                  const dRow = tab.key === "ALL" ? null : divisions.find((x) => x.division === tab.key);
-                  const arts = tab.key === "ALL" ? kpis?.fiveDivisionsArticles : dRow?.totalArticles || 0;
-                  const skus = tab.key === "ALL" ? kpis?.fiveDivisionsSkus : dRow?.totalSkus || 0;
-                  const outV = tab.key === "ALL" ? kpis?.weekOut || 0 : dRow?.weekOut || 0;
-                  const inV = tab.key === "ALL" ? kpis?.weekIn || 0 : dRow?.weekIn || 0;
-                  const stk = tab.key === "ALL" ? kpis?.totalCurrentStock || 0 : dRow?.currentStock || 0;
+            {/* 5 Bento KPI Cards */}
+            <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+              <div className="bg-white rounded-2xl p-4 border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+                <div className="flex items-center justify-between text-slate-400 mb-1.5">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-500">Stok Live Hari Ini</span>
+                  <Boxes className="w-4 h-4 text-indigo-600" />
+                </div>
+                <p className="text-2xl font-black text-slate-900 tabular-nums">
+                  {formatNumber(activeDivStats?.currentStock)}{" "}
+                  <span className="text-xs font-bold text-slate-400">pcs</span>
+                </p>
+                <p className="text-[11px] text-slate-500 mt-1 font-medium">
+                  {activeDivStats?.label}
+                </p>
+              </div>
 
-                  return (
-                    <button
-                      key={tab.key}
-                      type="button"
-                      onClick={() => setSelectedDivision(tab.key)}
-                      className={`text-left p-3 rounded-xl border transition-all cursor-pointer ${
-                        isActive
-                          ? `bg-gradient-to-br ${tab.accent} text-white border-transparent shadow-md`
-                          : "bg-slate-50 hover:bg-white border-slate-200 text-slate-800"
-                      }`}
-                    >
-                      <p className={`text-xs font-black truncate ${isActive ? "text-white" : "text-slate-900"}`}>
-                        {tab.short}
-                      </p>
-                      <p className={`text-[10px] font-semibold mt-0.5 tabular-nums ${isActive ? "text-white/80" : "text-slate-500"}`}>
-                        {formatNumber(arts)} Art • {formatNumber(skus)} SKU
-                      </p>
-                      <div className="flex items-center justify-between gap-1 mt-2 pt-1.5 border-t border-current/15 text-[10px] font-black tabular-nums">
-                        <span className={isActive ? "text-rose-200" : "text-rose-600"}>-{formatNumber(outV)}</span>
-                        <span className={isActive ? "text-emerald-200" : "text-emerald-600"}>+{formatNumber(inV)}</span>
-                        <span className={isActive ? "text-white/90" : "text-slate-700"}>{formatNumber(stk)}</span>
-                      </div>
-                    </button>
-                  );
-                })}
+              <div className="bg-white rounded-2xl p-4 border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+                <div className="flex items-center justify-between text-slate-400 mb-1.5">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-amber-700">Base Data Awal</span>
+                  <BookmarkCheck className="w-4 h-4 text-amber-600" />
+                </div>
+                <p className="text-2xl font-black text-slate-900 tabular-nums">
+                  {formatNumber(activeDivStats?.baseStock)}{" "}
+                  <span className="text-xs font-bold text-slate-400">pcs</span>
+                </p>
+                <p className="text-[11px] text-slate-500 mt-1 font-medium">
+                  Acuan {kpis?.baseDateWib}
+                </p>
+              </div>
+
+              <div className="bg-white rounded-2xl p-4 border border-rose-200/80 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+                <div className="flex items-center justify-between mb-1.5">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-rose-600">Keluar Mingguan</span>
+                  <TrendingDown className="w-4 h-4 text-rose-600" />
+                </div>
+                <p className="text-2xl font-black text-rose-600 tabular-nums">
+                  -{formatNumber(activeDivStats?.weekOut)}{" "}
+                  <span className="text-xs font-bold">pcs</span>
+                </p>
+                <p className="text-[11px] text-slate-500 mt-1 font-medium">
+                  {kpis?.isBaseStage ? "Siap dihitung Senin pagi" : "Terjual / keluar sejak Base"}
+                </p>
+              </div>
+
+              <div className="bg-white rounded-2xl p-4 border border-emerald-200/80 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+                <div className="flex items-center justify-between mb-1.5">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-emerald-600">Masuk Mingguan</span>
+                  <TrendingUp className="w-4 h-4 text-emerald-600" />
+                </div>
+                <p className="text-2xl font-black text-emerald-600 tabular-nums">
+                  +{formatNumber(activeDivStats?.weekIn)}{" "}
+                  <span className="text-xs font-bold">pcs</span>
+                </p>
+                <p className="text-[11px] text-slate-500 mt-1 font-medium">
+                  Restock &amp; New Arrival
+                </p>
+              </div>
+
+              <div className="col-span-2 lg:col-span-1 bg-white rounded-2xl p-4 border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+                <div className="flex items-center justify-between mb-1.5">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-500">Artikel &amp; SKU Valid</span>
+                  <Layers className="w-4 h-4 text-slate-700" />
+                </div>
+                <p className="text-2xl font-black text-slate-900 tabular-nums">
+                  {formatNumber(activeDivStats?.totalArticles)}{" "}
+                  <span className="text-xs font-bold text-slate-400">Artikel</span>
+                </p>
+                <p className="text-[11px] text-slate-500 mt-1 font-medium tabular-nums">
+                  {formatNumber(activeDivStats?.totalSkus)} SKU • Kritis: {formatNumber(activeDivStats?.criticalArticles)}
+                </p>
               </div>
             </div>
 
-            {/* TOP 10 LEADERBOARD */}
-            <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-2xs">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+            {/* Filter Chip Divisi & Kategori Peringkat Top 10 */}
+            <div className="bg-white rounded-3xl border border-slate-200/90 p-4 sm:p-5 shadow-[0_1px_3px_rgba(15,23,42,0.04)] flex flex-col gap-4">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3.5 border-b border-slate-100">
                 <div className="flex items-center gap-2.5">
-                  <div className="w-9 h-9 rounded-xl bg-amber-100 text-amber-600 flex items-center justify-center shrink-0">
+                  <div className="w-10 h-10 rounded-2xl bg-amber-100 text-amber-600 flex items-center justify-center shrink-0">
                     <Trophy className="w-5 h-5" />
                   </div>
                   <div>
-                    <h2 className="text-sm sm:text-base font-black text-slate-900">
-                      Top 10 — {activeDivStats?.label || "Semua 5 Divisi SUKO"}
+                    <h2 className="text-base font-black text-slate-900">
+                      Papan Top 10 Divisi SUKO — {top10ModeTitle[top10Tab]}
                     </h2>
-                    <p className="text-[11px] text-slate-500">
-                      {kpis?.isBaseStage
-                        ? `Base Data Qty dikunci (${kpis.baseDateWib}) — Top 10 Pergerakan Keluar/Masuk otomatis terisi saat tarikan Senin pagi.`
-                        : `Perbandingan Base ${kpis?.baseDateWib} → Live ${formatWibDateTime(kpis?.lastComparedAt)}`}
+                    <p className="text-xs text-slate-500">
+                      Klik produk mana pun untuk membuka <strong>Bukti Validasi Per-Warna, Size &amp; Kode SKU</strong>
                     </p>
                   </div>
                 </div>
 
-                <div className="flex flex-wrap gap-1.5">
+                {/* Pilihan Kategori Top 10 */}
+                <div className="flex flex-wrap items-center gap-1.5">
                   {(
                     [
                       { k: "top10Out", label: "🔥 Top 10 Keluar" },
-                      { k: "top10In", label: "📦 Top 10 Masuk" },
-                      { k: "top10Critical", label: "🚨 Top 10 Kritis" },
                       { k: "top10HighestStock", label: "🏔️ Top 10 Stok Terbanyak" },
+                      { k: "top10Critical", label: "🚨 Top 10 Stok Kritis" },
+                      { k: "top10In", label: "📦 Top 10 Masuk" },
                     ] as Array<{ k: Top10TabKey; label: string }>
                   ).map((t) => (
                     <button
                       key={t.k}
                       type="button"
                       onClick={() => setTop10Tab(t.k)}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                      className={`px-3 py-1.5 rounded-xl text-xs font-extrabold border transition-all cursor-pointer ${
                         top10Tab === t.k
-                          ? "bg-slate-900 text-white border-slate-900 shadow-2xs"
+                          ? "bg-slate-900 text-white border-slate-900 shadow-xs"
                           : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100"
                       }`}
                     >
@@ -1141,158 +1401,326 @@ export default function PergerakanStokPage() {
                 </div>
               </div>
 
-              {activeTop10List.length === 0 ? (
-                <div className="rounded-xl bg-slate-50 border border-dashed border-slate-200 p-8 text-center flex flex-col items-center gap-2">
-                  <AlertTriangle className="w-7 h-7 text-amber-500" />
-                  <p className="text-sm font-bold text-slate-700">
-                    {kpis?.isBaseStage
-                      ? `Base Data Qty SUKO sudah terkunci rapi (${formatNumber(activeDivStats?.baseStock)} pcs)!`
-                      : `Belum ada data pada kategori ini untuk ${activeDivStats?.label}.`}
-                  </p>
-                  <p className="text-xs text-slate-500 max-w-md">
-                    {kpis?.isBaseStage
-                      ? "Nanti di hari Senin pagi, cukup klik tombol Tarik Data Mingguan di atas — sistem 50 worker langsung menghitung selisih keluar/masuk dan mengisi Top 10 ini secara otomatis."
-                      : "Lihat tab Top 10 Stok Terbanyak atau Top 10 Kritis untuk memantau posisi stok saat ini."}
-                  </p>
+              {/* Strip Pemilih Divisi: Semua Papan Berdampingan vs Fokus 1 Divisi */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => handleSelectDivision("ALL")}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-black border flex items-center gap-1.5 transition-all cursor-pointer ${
+                      selectedDivision === "ALL" && boardLayout === "multi-board"
+                        ? "bg-slate-900 text-white border-slate-900 shadow-xs"
+                        : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
+                    }`}
+                  >
+                    <LayoutGrid className="w-3.5 h-3.5" />
+                    Semua Papan Per Divisi (5)
+                  </button>
+
+                  {DIVISION_CONFIGS.map((cfg) => {
+                    const dStat = divisions.find((d) => d.division === cfg.key);
+                    const isFocused = selectedDivision === cfg.key;
+                    return (
+                      <button
+                        key={cfg.key}
+                        type="button"
+                        onClick={() => handleSelectDivision(cfg.key)}
+                        className={`px-3 py-2 rounded-xl text-xs font-extrabold border transition-all cursor-pointer flex items-center gap-1.5 ${
+                          isFocused
+                            ? `bg-gradient-to-r ${cfg.headerBg} text-white border-transparent shadow-xs`
+                            : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
+                        }`}
+                      >
+                        <span>{cfg.label}</span>
+                        <span
+                          className={`text-[10px] px-1.5 py-0.2 rounded-md font-mono ${
+                            isFocused ? "bg-white/20 text-white" : "bg-slate-100 text-slate-500"
+                          }`}
+                        >
+                          {formatNumber(dStat?.totalArticles || 0)}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
-              ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                  {activeTop10List.map((item, idx) => {
-                    const rank = item.rank || idx + 1;
-                    const rankColor =
-                      rank === 1
-                        ? "bg-amber-400 text-amber-950"
-                        : rank === 2
-                        ? "bg-slate-300 text-slate-900"
-                        : rank === 3
-                        ? "bg-orange-300 text-orange-950"
-                        : "bg-slate-100 text-slate-700";
+              </div>
+
+              {/* ================================================================
+                  MODE 1: PAPAN TOP 10 BERDAMPINGAN PER DIVISI (MEN, LADIES, BOY, GIRL, SUKO GO)
+                 ================================================================ */}
+              {boardLayout === "multi-board" && selectedDivision === "ALL" ? (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mt-1">
+                  {DIVISION_CONFIGS.map((cfg) => {
+                    const dStat = divisions.find((d) => d.division === cfg.key);
+                    const divList: ArticleMovementItem[] =
+                      summary?.top10ByDivision?.[cfg.key]?.[top10Tab] || [];
+
                     return (
                       <div
-                        key={`${item.division}-${item.article}-${rank}`}
-                        className="flex items-center gap-3 p-3 rounded-xl border border-slate-200 bg-white hover:border-indigo-300 hover:shadow-sm transition-all"
+                        key={cfg.key}
+                        className="rounded-2xl border border-slate-200/90 bg-white overflow-hidden flex flex-col shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
                       >
-                        <div
-                          className={`w-8 h-8 rounded-xl font-black text-xs flex items-center justify-center shrink-0 ${rankColor}`}
-                        >
-                          #{rank}
+                        {/* Header Divisi */}
+                        <div className={`bg-gradient-to-r ${cfg.headerBg} px-4 py-3.5 text-white flex items-center justify-between gap-2`}>
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <h3 className="text-sm sm:text-base font-black tracking-tight">
+                                Top 10 {cfg.label}
+                              </h3>
+                              <span className="px-2 py-0.5 rounded-full bg-white/20 text-[10px] font-extrabold">
+                                {formatNumber(dStat?.totalArticles || 0)} Art • {formatNumber(dStat?.totalSkus || 0)} SKU
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-white/85 mt-0.5">
+                              Stok Live: <strong>{formatNumber(dStat?.currentStock || 0)} pcs</strong> • Keluar:{" "}
+                              <strong>-{formatNumber(dStat?.weekOut || 0)}</strong> • Masuk:{" "}
+                              <strong>+{formatNumber(dStat?.weekIn || 0)}</strong>
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleSelectDivision(cfg.key)}
+                            className="px-2.5 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-[11px] font-bold flex items-center gap-1 transition-colors cursor-pointer shrink-0"
+                            title={`Fokus penuh ke ${cfg.label}`}
+                          >
+                            <Maximize2 className="w-3 h-3" />
+                            <span>Fokus</span>
+                          </button>
                         </div>
 
-                        <SafeProductThumb
-                          src={item.imageUrl}
-                          alt={item.description}
-                          sizeClass="w-12 h-14"
-                          iconClass="w-5 h-5 text-slate-400"
-                        />
-
-                        <div className="flex-1 min-w-0">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="font-mono text-[10px] font-black bg-slate-900 text-white px-1.5 py-0.5 rounded">
-                              {item.article}
-                            </span>
-                            <span
-                              className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${
-                                DIVISION_BADGE_STYLES[item.division] || "bg-slate-100 text-slate-700 border-slate-200"
-                              }`}
-                            >
-                              {item.divisionLabel}
-                            </span>
-                            <span className="text-[10px] text-slate-400 font-semibold">
-                              {item.variantCount} var
-                            </span>
-                            {item.isNewArrival && (
-                              <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-200 flex items-center gap-0.5">
-                                <Sparkles className="w-2.5 h-2.5" />
-                                BARU
-                              </span>
-                            )}
-                            {item.isBulkPullback && (
-                              <span
-                                className="text-[9px] font-black px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200"
-                                title="Habis serentak dari stok besar — indikasi tarik/retur gudang"
+                        {/* Isi 10 Peringkat Divisi */}
+                        {divList.length === 0 ? (
+                          <div className="p-8 text-center flex flex-col items-center justify-center gap-2 flex-1 bg-slate-50/50">
+                            <Clock className="w-6 h-6 text-slate-400" />
+                            <p className="text-xs font-bold text-slate-700">
+                              {kpis?.isBaseStage
+                                ? `Base Data ${cfg.label} (${formatNumber(dStat?.baseStock)} pcs) sudah terkunci hari ini.`
+                                : `Belum ada pergerakan pada tab ini di ${cfg.label}.`}
+                            </p>
+                            {kpis?.isBaseStage && top10Tab === "top10Out" && (
+                              <button
+                                type="button"
+                                onClick={() => setTop10Tab("top10HighestStock")}
+                                className="mt-1 px-3 py-1.5 rounded-xl bg-slate-900 text-white text-[11px] font-bold cursor-pointer"
                               >
-                                ⚠️ Indikasi Pullback
-                              </span>
+                                Lihat Top 10 Stok Terbanyak {cfg.label} →
+                              </button>
                             )}
                           </div>
-                          <p className="text-xs font-bold text-slate-800 truncate mt-1" title={item.description}>
-                            {item.description}
-                          </p>
-                          <div className="flex flex-wrap items-center gap-2 mt-1 text-[11px] text-slate-500">
-                            <span>
-                              Base <strong className="text-slate-700">{formatNumber(item.baseStock)}</strong> → Live{" "}
-                              <strong className={item.currentStock <= 5 ? "text-rose-600" : "text-slate-900"}>
-                                {formatNumber(item.currentStock)} pcs
-                              </strong>
-                            </span>
-                            {item.hargaNormal > 0 && (
-                              <span className="text-slate-400">
-                                • {formatRupiah(item.hargaPromo || item.hargaNormal)}
-                              </span>
-                            )}
-                          </div>
-                        </div>
+                        ) : (
+                          <div className="divide-y divide-slate-100">
+                            {divList.map((item, idx) => {
+                              const rank = item.rank || idx + 1;
+                              const badgeRank =
+                                rank === 1
+                                  ? "bg-amber-400 text-amber-950 ring-2 ring-amber-200"
+                                  : rank === 2
+                                  ? "bg-slate-300 text-slate-900"
+                                  : rank === 3
+                                  ? "bg-orange-300 text-orange-950"
+                                  : "bg-slate-100 text-slate-600";
 
-                        <div className="flex flex-col items-end shrink-0 gap-1">
-                          {top10Tab === "top10Out" && (
-                            <span className="px-2.5 py-1 rounded-lg bg-rose-100 text-rose-700 font-black text-sm tabular-nums">
-                              -{formatNumber(item.weekOut)}
-                            </span>
-                          )}
-                          {top10Tab === "top10In" && (
-                            <span className="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-700 font-black text-sm tabular-nums">
-                              +{formatNumber(item.weekIn)}
-                            </span>
-                          )}
-                          {top10Tab === "top10Critical" && (
-                            <span className="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-800 font-black text-sm tabular-nums">
-                              {formatNumber(item.currentStock)} pcs
-                            </span>
-                          )}
-                          {top10Tab === "top10HighestStock" && (
-                            <span className="px-2.5 py-1 rounded-lg bg-indigo-100 text-indigo-800 font-black text-sm tabular-nums">
-                              {formatNumber(item.currentStock)} pcs
-                            </span>
-                          )}
-                          {(item.weekOut > 0 || item.weekIn > 0) && top10Tab !== "top10Out" && top10Tab !== "top10In" && (
-                            <span className="text-[10px] font-bold text-slate-500 tabular-nums">
-                              -{formatNumber(item.weekOut)} / +{formatNumber(item.weekIn)}
-                            </span>
-                          )}
-                        </div>
+                              return (
+                                <button
+                                  key={`${cfg.key}-${item.article}-${rank}`}
+                                  type="button"
+                                  onClick={() => setInspectedArticle(item)}
+                                  className="w-full text-left px-3.5 py-2.5 hover:bg-slate-50 transition-colors flex items-center gap-3 group cursor-pointer"
+                                >
+                                  <div
+                                    className={`w-7 h-7 rounded-lg font-black text-[11px] flex items-center justify-center shrink-0 ${badgeRank}`}
+                                  >
+                                    #{rank}
+                                  </div>
+
+                                  <SafeProductThumb
+                                    src={item.imageUrl}
+                                    alt={item.description}
+                                    sizeClass="w-10 h-12"
+                                    iconClass="w-4 h-4 text-slate-300"
+                                  />
+
+                                  <div className="flex-1 min-w-0">
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="font-mono text-[10px] font-black text-slate-700 bg-slate-100 border border-slate-200 px-1.5 py-0.2 rounded">
+                                        {item.article}
+                                      </span>
+                                      <span className="text-[10px] text-slate-400 font-semibold">
+                                        {item.variantCount} SKU
+                                      </span>
+                                      {item.isNewArrival && (
+                                        <span className="text-[9px] font-black px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800">
+                                          BARU
+                                        </span>
+                                      )}
+                                      {item.isBulkPullback && (
+                                        <span className="text-[9px] font-black px-1.5 py-0.2 rounded bg-amber-100 text-amber-800">
+                                          ⚠️ Pullback
+                                        </span>
+                                      )}
+                                    </div>
+                                    <p className="text-xs font-bold text-slate-800 truncate mt-0.5 group-hover:text-indigo-700">
+                                      {item.description}
+                                    </p>
+                                    <p className="text-[10px] text-slate-500 mt-0.5 tabular-nums">
+                                      Base <strong>{formatNumber(item.baseStock)}</strong> → Live{" "}
+                                      <strong className="text-slate-800">{formatNumber(item.currentStock)} pcs</strong>
+                                      {item.hargaNormal > 0
+                                        ? ` • ${formatRupiah(item.hargaPromo || item.hargaNormal)}`
+                                        : ""}
+                                    </p>
+                                  </div>
+
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    {renderMetricBadge(item)}
+                                    <ChevronRight className="w-4 h-4 text-slate-300 group-hover:text-slate-600" />
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
                       </div>
                     );
                   })}
                 </div>
+              ) : (
+                /* ================================================================
+                   MODE 2: FOKUS PENUH 1 DIVISI PILIHAN
+                   ================================================================ */
+                <div>
+                  {(() => {
+                    const focusList: ArticleMovementItem[] =
+                      summary?.top10ByDivision?.[selectedDivision]?.[top10Tab] || [];
+                    if (focusList.length === 0) {
+                      return (
+                        <div className="rounded-2xl bg-slate-50 border border-dashed border-slate-200 p-10 text-center flex flex-col items-center gap-2">
+                          <AlertTriangle className="w-7 h-7 text-amber-500" />
+                          <p className="text-sm font-bold text-slate-800">
+                            {kpis?.isBaseStage
+                              ? `Base Data ${activeDivStats?.label} (${formatNumber(activeDivStats?.baseStock)} pcs) sudah terkunci hari ini.`
+                              : `Belum ada artikel pada kategori ini untuk ${activeDivStats?.label}.`}
+                          </p>
+                          {kpis?.isBaseStage && top10Tab === "top10Out" && (
+                            <button
+                              type="button"
+                              onClick={() => setTop10Tab("top10HighestStock")}
+                              className="mt-2 px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold cursor-pointer"
+                            >
+                              Tampilkan Top 10 Stok Terbanyak Sekarang
+                            </button>
+                          )}
+                        </div>
+                      );
+                    }
+                    return (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        {focusList.map((item, idx) => {
+                          const rank = item.rank || idx + 1;
+                          const rankColor =
+                            rank === 1
+                              ? "bg-amber-400 text-amber-950"
+                              : rank === 2
+                              ? "bg-slate-300 text-slate-900"
+                              : rank === 3
+                              ? "bg-orange-300 text-orange-950"
+                              : "bg-slate-100 text-slate-700";
+                          return (
+                            <button
+                              key={`${item.division}-${item.article}-${rank}`}
+                              type="button"
+                              onClick={() => setInspectedArticle(item)}
+                              className="text-left flex items-center gap-3.5 p-3.5 rounded-2xl border border-slate-200 bg-white hover:border-slate-400 hover:shadow-sm transition-all group cursor-pointer"
+                            >
+                              <div
+                                className={`w-9 h-9 rounded-xl font-black text-xs flex items-center justify-center shrink-0 ${rankColor}`}
+                              >
+                                #{rank}
+                              </div>
+
+                              <SafeProductThumb
+                                src={item.imageUrl}
+                                alt={item.description}
+                                sizeClass="w-13 h-16"
+                                iconClass="w-5 h-5 text-slate-400"
+                              />
+
+                              <div className="flex-1 min-w-0">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="font-mono text-[10px] font-black bg-slate-900 text-white px-1.5 py-0.5 rounded">
+                                    {item.article}
+                                  </span>
+                                  <span
+                                    className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${
+                                      DIVISION_THEME_MAP[item.division]?.pillClass ||
+                                      "bg-slate-100 text-slate-700 border-slate-200"
+                                    }`}
+                                  >
+                                    {item.divisionLabel}
+                                  </span>
+                                  <span className="text-[10px] text-slate-400 font-semibold">
+                                    {item.variantCount} SKU ({item.colors?.length || 1} warna)
+                                  </span>
+                                </div>
+                                <p className="text-xs sm:text-sm font-black text-slate-900 truncate mt-1 group-hover:text-indigo-700">
+                                  {item.description}
+                                </p>
+                                <div className="flex flex-wrap items-center gap-2 mt-1 text-[11px] text-slate-500">
+                                  <span>
+                                    Base <strong className="text-slate-700">{formatNumber(item.baseStock)}</strong> → Live{" "}
+                                    <strong className="text-slate-900">{formatNumber(item.currentStock)} pcs</strong>
+                                  </span>
+                                  {item.hargaNormal > 0 && (
+                                    <span className="text-slate-400">
+                                      • {formatRupiah(item.hargaPromo || item.hargaNormal)}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+
+                              <div className="flex flex-col items-end gap-1 shrink-0">
+                                {renderMetricBadge(item)}
+                                <span className="text-[10px] font-bold text-indigo-600 flex items-center gap-0.5 opacity-80 group-hover:opacity-100">
+                                  <Eye className="w-3 h-3" />
+                                  Cek SKU
+                                </span>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    );
+                  })()}
+                </div>
               )}
             </div>
 
-            {/* Tabel Detail Artikel, Varian SKU, & Arsip Mingguan */}
-            <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
-              <div className="p-3.5 border-b border-slate-200 flex flex-col md:flex-row md:items-center justify-between gap-3">
+            {/* Tabel Lengkap Penelusuran Artikel, Detail SKU, & Arsip Mingguan */}
+            <div className="bg-white rounded-3xl border border-slate-200/90 shadow-[0_1px_3px_rgba(15,23,42,0.04)] overflow-hidden">
+              <div className="p-4 border-b border-slate-200 flex flex-col md:flex-row md:items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     onClick={() => setDetailTab("articles")}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-black cursor-pointer transition-colors ${
+                    className={`px-3.5 py-2 rounded-xl text-xs font-black cursor-pointer transition-colors ${
                       detailTab === "articles" ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
                     }`}
                   >
-                    Artikel SUKO ({formatNumber(filteredArticles.length)})
+                    Semua Artikel ({formatNumber(filteredArticles.length)})
                   </button>
                   <button
                     type="button"
                     onClick={() => setDetailTab("skus")}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-black cursor-pointer transition-colors ${
+                    className={`px-3.5 py-2 rounded-xl text-xs font-black cursor-pointer transition-colors ${
                       detailTab === "skus" ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
                     }`}
                   >
-                    Detail SKU ({formatNumber(filteredSkus.length)})
+                    Detail Per-SKU ({formatNumber(filteredSkus.length)})
                   </button>
                   <button
                     type="button"
                     onClick={() => setDetailTab("archive")}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-black cursor-pointer transition-colors ${
+                    className={`px-3.5 py-2 rounded-xl text-xs font-black cursor-pointer transition-colors ${
                       detailTab === "archive" ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
                     }`}
                   >
@@ -1302,25 +1730,25 @@ export default function PergerakanStokPage() {
 
                 {detailTab !== "archive" && (
                   <div className="flex flex-wrap items-center gap-2">
-                    <div className="relative flex-1 sm:w-64">
+                    <div className="relative flex-1 sm:w-72">
                       <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                       <input
                         type="text"
                         value={search}
                         onChange={(e) => setSearch(e.target.value)}
-                        placeholder="Cari artikel, SKU, warna, nama..."
-                        className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                        placeholder="Cari artikel, SKU, warna, produk..."
+                        className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-slate-900"
                       />
                     </div>
                     <select
                       value={statusFilter}
                       onChange={(e) => setStatusFilter(e.target.value as any)}
-                      className="px-3 py-2 text-xs font-bold bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      className="px-3 py-2 text-xs font-bold bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-slate-900"
                     >
                       <option value="all">Semua Status</option>
                       <option value="out">Ada Keluar (-)</option>
                       <option value="in">Ada Masuk (+)</option>
-                      <option value="new">New Arrival Tengah Minggu</option>
+                      <option value="new">New Arrival</option>
                       <option value="critical">Stok Kritis</option>
                       <option value="empty">Stok Habis (0)</option>
                     </select>
@@ -1329,16 +1757,16 @@ export default function PergerakanStokPage() {
               </div>
 
               {detailTab === "archive" ? (
-                <div className="p-4">
+                <div className="p-6">
                   {weeklyArchive.length === 0 ? (
                     <p className="text-xs text-slate-500 text-center py-8">
-                      Belum ada arsip minggu sebelumnya. Arsip otomatis tersimpan setiap kali Anda menekan <strong>Set Base Baru</strong> setelah perbandingan mingguan selesai.
+                      Belum ada arsip minggu sebelumnya. Arsip otomatis tersimpan setiap kali Anda menekan <strong>Set Base Baru</strong> setelah siklus perbandingan mingguan berjalan.
                     </p>
                   ) : (
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                       {weeklyArchive.map((arc: any, idx: number) => (
-                        <div key={idx} className="p-3.5 rounded-xl border border-slate-200 bg-slate-50">
-                          <div className="flex items-center justify-between text-xs font-black text-slate-800">
+                        <div key={idx} className="p-4 rounded-2xl border border-slate-200 bg-slate-50">
+                          <div className="flex items-center justify-between text-xs font-black text-slate-900">
                             <span>Periode: {arc.baseDateWib} → {arc.comparedDateWib}</span>
                             <span className="text-rose-600">-{formatNumber(arc.weekOut)} pcs</span>
                           </div>
@@ -1355,93 +1783,116 @@ export default function PergerakanStokPage() {
                   <div className="overflow-x-auto">
                     <table className="w-full text-left border-collapse">
                       <thead>
-                        <tr className="bg-slate-50 text-[10px] font-black uppercase tracking-wider text-slate-500 border-b border-slate-200">
-                          <th className="py-2.5 px-3">Produk SUKO</th>
-                          <th className="py-2.5 px-3">Divisi</th>
-                          {detailTab === "skus" && <th className="py-2.5 px-3">Warna / Size</th>}
-                          <th className="py-2.5 px-3 text-right">Base Qty</th>
-                          <th className="py-2.5 px-3 text-right">Live Qty</th>
-                          <th className="py-2.5 px-3 text-right">Keluar (-)</th>
-                          <th className="py-2.5 px-3 text-right">Masuk (+)</th>
+                        <tr className="bg-slate-50/90 text-[10px] font-black uppercase tracking-wider text-slate-500 border-b border-slate-200">
+                          <th className="py-3 px-4">Produk SUKO</th>
+                          <th className="py-3 px-3">Divisi Valid</th>
+                          {detailTab === "skus" && <th className="py-3 px-3">Warna / Size</th>}
+                          <th className="py-3 px-3 text-right">Base Qty</th>
+                          <th className="py-3 px-3 text-right">Live Qty</th>
+                          <th className="py-3 px-3 text-right">Keluar (-)</th>
+                          <th className="py-3 px-4 text-right">Masuk (+)</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 text-xs">
                         {pagedList.length === 0 ? (
                           <tr>
-                            <td colSpan={detailTab === "skus" ? 7 : 6} className="py-10 text-center text-slate-400 font-semibold">
-                              Tidak ada data yang cocok dengan filter.
+                            <td colSpan={detailTab === "skus" ? 7 : 6} className="py-12 text-center text-slate-400 font-semibold">
+                              Tidak ada data yang cocok dengan filter pencarian.
                             </td>
                           </tr>
                         ) : (
                           pagedList.map((row: any, i: number) => (
-                            <tr key={`${row.sku}-${row.article}-${i}`} className="hover:bg-slate-50/80">
-                              <td className="py-2.5 px-3">
-                                <div className="flex items-center gap-2.5">
+                            <tr
+                              key={`${row.sku}-${row.article}-${i}`}
+                              onClick={() => {
+                                if (detailTab === "articles") {
+                                  setInspectedArticle(row);
+                                } else {
+                                  const parent =
+                                    articleLookup.get(`${row.division}::${row.article}`) ||
+                                    articleLookup.get(row.article);
+                                  if (parent) setInspectedArticle(parent);
+                                }
+                              }}
+                              className="hover:bg-slate-50/90 cursor-pointer transition-colors"
+                            >
+                              <td className="py-2.5 px-4">
+                                <div className="flex items-center gap-3">
                                   <SafeProductThumb
                                     src={row.imageUrl}
                                     alt={row.description}
-                                    sizeClass="w-9 h-10"
+                                    sizeClass="w-9 h-11"
                                     iconClass="w-4 h-4 text-slate-300"
                                   />
                                   <div className="min-w-0">
                                     <div className="flex flex-wrap items-center gap-1.5">
-                                      <p className="font-bold text-slate-800 truncate max-w-[220px] sm:max-w-sm">
+                                      <p className="font-bold text-slate-900 truncate max-w-[230px] sm:max-w-md">
                                         {row.description}
                                       </p>
                                       {row.isNewArrival && (
-                                        <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-200">
+                                        <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800">
+                                          <Sparkles className="w-2.5 h-2.5 inline mr-0.5" />
                                           BARU
                                         </span>
                                       )}
                                       {row.isBulkPullback && (
-                                        <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200">
+                                        <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">
                                           ⚠️ Pullback
                                         </span>
                                       )}
                                     </div>
-                                    <p className="text-[10px] font-mono text-slate-500">
+                                    <p className="text-[10px] font-mono text-slate-500 mt-0.5">
                                       ART: <strong>{row.article}</strong> • SKU: {row.sku}
-                                      {detailTab === "articles" && row.variantCount ? ` • ${row.variantCount} varian` : ""}
-                                      {row.minusVariantCount > 0 ? ` • ${row.minusVariantCount} minus POS` : ""}
-                                      {detailTab === "skus" && typeof row.rawCurrentStock === "number" && row.rawCurrentStock < 0
-                                        ? ` • POS: ${row.rawCurrentStock}`
-                                        : ""}
+                                      {detailTab === "articles" && row.variantCount ? ` • ${row.variantCount} SKU` : ""}
                                     </p>
                                   </div>
                                 </div>
                               </td>
                               <td className="py-2.5 px-3 whitespace-nowrap">
                                 <span
-                                  className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
-                                    DIVISION_BADGE_STYLES[row.division] || "bg-slate-100 text-slate-700 border-slate-200"
+                                  className={`text-[10px] font-extrabold px-2 py-0.5 rounded-md border ${
+                                    DIVISION_THEME_MAP[row.division]?.pillClass ||
+                                    "bg-slate-100 text-slate-700 border-slate-200"
                                   }`}
                                 >
                                   {row.divisionLabel}
                                 </span>
                               </td>
                               {detailTab === "skus" && (
-                                <td className="py-2.5 px-3 whitespace-nowrap font-semibold text-slate-600">
+                                <td className="py-2.5 px-3 whitespace-nowrap font-bold text-slate-700">
                                   {row.color} • {row.size}
                                 </td>
                               )}
-                              <td className="py-2.5 px-3 text-right font-semibold text-slate-600 tabular-nums">
+                              <td className="py-2.5 px-3 text-right font-semibold text-slate-500 tabular-nums">
                                 {formatNumber(row.baseStock)}
                               </td>
                               <td className="py-2.5 px-3 text-right font-black tabular-nums">
-                                <span className={row.currentStock <= 0 ? "text-rose-600" : row.currentStock <= 5 ? "text-amber-600" : "text-slate-900"}>
+                                <span
+                                  className={
+                                    row.currentStock <= 0
+                                      ? "text-rose-500"
+                                      : row.currentStock <= 5
+                                      ? "text-amber-600"
+                                      : "text-slate-900"
+                                  }
+                                >
                                   {formatNumber(row.currentStock)}
                                 </span>
                               </td>
                               <td className="py-2.5 px-3 text-right font-black tabular-nums">
                                 {row.weekOut > 0 ? (
-                                  <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-700">-{formatNumber(row.weekOut)}</span>
+                                  <span className="px-2 py-0.5 rounded-md bg-rose-50 border border-rose-200 text-rose-700">
+                                    -{formatNumber(row.weekOut)}
+                                  </span>
                                 ) : (
                                   <span className="text-slate-300">0</span>
                                 )}
                               </td>
-                              <td className="py-2.5 px-3 text-right font-black tabular-nums">
+                              <td className="py-2.5 px-4 text-right font-black tabular-nums">
                                 {row.weekIn > 0 ? (
-                                  <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-700">+{formatNumber(row.weekIn)}</span>
+                                  <span className="px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-700">
+                                    +{formatNumber(row.weekIn)}
+                                  </span>
                                 ) : (
                                   <span className="text-slate-300">0</span>
                                 )}
@@ -1454,23 +1905,23 @@ export default function PergerakanStokPage() {
                   </div>
 
                   {totalPages > 1 && (
-                    <div className="p-3 border-t border-slate-200 bg-slate-50 flex items-center justify-between text-xs">
+                    <div className="p-3.5 border-t border-slate-200 bg-slate-50/70 flex items-center justify-between text-xs">
                       <button
                         type="button"
                         disabled={page <= 1}
                         onClick={() => setPage((p) => Math.max(1, p - 1))}
-                        className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 font-bold text-slate-700 disabled:opacity-40 cursor-pointer"
+                        className="px-3.5 py-1.5 rounded-xl bg-white border border-slate-200 font-bold text-slate-700 disabled:opacity-40 cursor-pointer"
                       >
                         Sebelumnya
                       </button>
                       <span className="font-bold text-slate-500">
-                        Hal {page} dari {totalPages} ({formatNumber(activeList.length)} item)
+                        Hal {page} dari {totalPages} ({formatNumber(activeList.length)} baris)
                       </span>
                       <button
                         type="button"
                         disabled={page >= totalPages}
                         onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                        className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 font-bold text-slate-700 disabled:opacity-40 cursor-pointer"
+                        className="px-3.5 py-1.5 rounded-xl bg-white border border-slate-200 font-bold text-slate-700 disabled:opacity-40 cursor-pointer"
                       >
                         Selanjutnya
                       </button>

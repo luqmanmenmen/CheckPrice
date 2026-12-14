@@ -97,33 +97,42 @@ NON_APPAREL_DEPTS = {
     "SUKO ACCS",
     "SUKO BAG",
     "PROMO MERCHANDISE",
+    "SUKO UNDERWEAR",
 }
-NON_APPAREL_ART_RE = re.compile(r"^A\d[A-Z]{1,3}\d|^SKTMBLR|^SKST\b|^S\dS\d{2,}", re.I)
+NON_APPAREL_ART_RE = re.compile(
+    r"^A\d[A-Z0-9]|^SKTMBLR|^SKST\b|^S\dS\d{2,}|^SKS-?\d|^SKSW\d|^SSD-?\d|^SS0\d|^U\dU\d",
+    re.I,
+)
 NON_APPAREL_DESC_RE = re.compile(
-    r"\b(TUMBLER|TOWEL|HANDUK|PAYUNG|UMBRELLA|TOTE\s*BAG|SLING\s*BAG|TAS\s*SERUT|"
-    r"BACKPACK|POUCH|WALLET|DOMPET|TOPI|TWILL\s*CAP|BUCKET\s*HAT|KAOS\s*KAKI|SOCKS?|"
-    r"BANTAL|CUSHION|PLUSH|BONEKA|KEYCHAIN|GANTUNGAN|SANDAL\s*HOTEL)\b",
+    r"\b(TUMBLER|TOWEL|HANDUK|PAYUNG|UMBRELLA|TOTE\s*BAG|SLING\s*BAG|SHOULDER\s*BAG|TAS\s+SERUT|TAS\s+BAHU|TAS\s+SELEMPANG|"
+    r"BACKPACK|POUCH|WALLET|DOMPET|IKAT\s*PINGGANG|BELT|KACAMATA|SUNGLASSES|TOPI|TWILL\s*CAP|BUCKET\s*HAT|KAOS\s*KAKI|SOCKS?|"
+    r"BANTAL|CUSHION|PLUSH|BONEKA|KEY\s*CHAIN|KEYCHAIN|GANTUNGAN|SANDAL|SANDALS|SLIPPER|SNEAKERS|SLIP\s*ON|BALLERINA|"
+    r"FLIP\s*FLOPS|MULE\s+SANDALS|PIRING|PLATE\s+ONYX|PAKAIAN\s+DALAM|UNDERWEAR|BRIEF)\b",
     re.I,
 )
 
-# Pola kode artikel resmi SUKO per segmen (termasuk generasi baru, *MEN/*LAD, & Disney *SM/*SL/*SB/*SG)
-BOY_ART_RE = re.compile(r"^CBS|^[A-Z]\d?B\d|^[A-Z]{2,4}SB\d", re.I)
-GIRL_ART_RE = re.compile(r"^CGS|^[A-Z]\d?G\d|^[A-Z]{2,4}SG\d", re.I)
-MEN_ART_RE = re.compile(r"^[A-Z]\d?MEN|^[A-Z]\d?M\d|^[A-Z]{2}M\d|^[A-Z]{2,4}SM\d|^M\d|^SM\d", re.I)
+# Pola kode artikel resmi SUKO per segmen (karakter ke-3 adalah gender: M=Men, L=Ladies, G=Girls, B=Boys, P/W di Sports=SUKO GO)
+BOY_ART_RE = re.compile(r"^CBS\d|^[A-Z]\dB\d{2,}|^[A-Z]{2,4}SB\d", re.I)
+GIRL_ART_RE = re.compile(r"^CGS\d|^[A-Z]\dG\d{2,}|^[A-Z]{2,4}SG\d", re.I)
+MEN_ART_RE = re.compile(
+    r"^[A-Z]\dMEN|^[A-Z]\dM[0-9A-Z]{2,}|^[A-Z]{2,4}SM\d|^CSM\d|^W\dWB\d|^SM\d",
+    re.I,
+)
 LADIES_ART_RE = re.compile(
-    r"^[A-Z]\d?LAD|^[A-Z]\d?[LW]\d|^[A-Z]{2}[LW]\d|^[A-Z]{2,4}SL\d|^[LW]\d|^SL\d|"
-    r"^S[12]WT\d|^T[1-4]KT\d|^O[123]CR\d|^R\dKL\d",
+    r"^[A-Z]\d(?:LAD|LEN)|^[A-Z]\dL[0-9A-Z]{2,}|^[A-Z]{2,4}SL\d|^CSL\d|^SL\d|"
+    r"^S[12]WT\d|^T[1-4]KT\d|^O[123]CR\d|^R\d[A-Z0-9]{2,}",
     re.I,
 )
 
 SUKO_GO_RE = re.compile(
-    r"\b(SUKO\s*GO|SUKO\s*SPORTS?|CLIMAFLEX|CLIMA\s*TECH|QUICK\s*DRY|QUICKDRY|"
-    r"DRI[\-\s]?FIT|ACTIVEWEAR|GYM|YOGA|RUNNING|TRAINING|JOGGING|TENNIS|ATHLETIC|WINDBREAKER)\b",
+    r"\b(SUKO\s*GO|SUKO\s*SPORTS?|SPECTRUM\s*SPORTS?|SPORTS?\s+SLIT|SPORTS?\s+SS|CLIMAFLEX|CLIMA\s*TECH|"
+    r"DRI[\-\s]?FIT|ACTIVEWEAR|GYM|YOGA|RUNNING|TRAINING|ATHLETIC|WINDBREAKER)\b",
     re.I,
 )
 LADIES_DESC_RE = re.compile(
-    r"\b(WANITA|LADIES|WOMEN|WOMAN|DRESS|GAUN|BLOUSE|BLUS|ROK|SKIRT|KULOT|CULOTTE|"
-    r"CARDIGAN|TUNIC|TUNIK|KAMISOL|CAMISOLE|LEGGING|CROP\s*TOP|BRA|CIPUT|HIJAB|ABAYA|GAMIS|3/4\s+OVERSIZED|3/4\s+MANDARIN|AURORA|FRILL)\b",
+    r"\b(WANITA|LADIES|WOMEN|WOMAN|DRESS|GAUN|BLOUSE|BLUS|BLUES|ROK|SKIRT|SKORT|KULOT|CULOTTE|"
+    r"TUNIC|TUNIK|KAMISOL|CAMISOLE|LEGGING|CROP\s*TOP|CROP\s+T-SHIRT|CROP\s+GRAPHIC|PEPLUM|EYELET|"
+    r"BRA|CIPUT|HIJAB|ABAYA|GAMIS|AURORA|FRILL)\b",
     re.I,
 )
 MEN_DESC_RE = re.compile(r"\b(PRIA|MEN|MAN|KOKO|BOXER)\b", re.I)
@@ -213,51 +222,58 @@ def is_ignored_suko_row(row: Dict[str, Any]) -> bool:
 
 
 def classify_single_suko_row(row: Dict[str, Any]) -> str:
-    """Klasifikasi level baris SKU khusus SUKO (sebelum dikonsolidasi kanonik per artikel)."""
+    """Klasifikasi level baris SKU khusus SUKO yang SANGAT VALID (sebelum konsolidasi kanonik per artikel)."""
     dept = _clean_text(row.get("dept")).upper()
     brand = _clean_text(row.get("brand")).upper()
     art = _clean_text(row.get("article")).upper()
     desc = _clean_text(row.get("description")).upper()
     size = _clean_text(row.get("size")).upper()
 
-    # 1. Non-Apparel WAJIB dicek paling pertama agar Handuk/Tumbler/Tas tidak nyasar ke SUKO GO / Casual!
+    # 1. Non-Apparel, Footwear (Sepatu/Sandal), Aksesoris, & Innerwear murni WAJIB disaring paling pertama!
     if dept in NON_APPAREL_DEPTS or NON_APPAREL_ART_RE.match(art) or NON_APPAREL_DESC_RE.search(desc):
+        return "OTHER_SUKO"
+    if dept in ("SUKO SLEEPWEAR",):
         return "OTHER_SUKO"
 
     # 2. Kids Boy & Kids Girl (dept eksplisit, kata kunci anak, atau kode artikel anak)
-    is_kids_size = size in {"100", "110", "120", "130", "140", "150", "160", "4-5", "5-6", "6-7", "7-8", "8-9", "9-10", "10-11", "11-12", "12-13"}
+    is_kids_size = size in {
+        "100", "110", "120", "130", "140", "150", "160",
+        "4-5", "5-6", "6-7", "7-8", "8-9", "9-10", "10-11", "11-12", "12-13",
+    }
     if "BOYS" in dept or "BOYS" in brand or "ANAK LAKI" in desc or BOY_ART_RE.match(art):
         return "KIDS_BOY"
     if "GIRLS" in dept or "GIRLS" in brand or "ANAK PEREMPUAN" in desc or GIRL_ART_RE.match(art):
         return "KIDS_GIRL"
 
-    # 3. SUKO GO (Sports / Active / Clima / Quick Dry khusus pakaian)
+    # 3. SUKO GO (Departemen resmi SUKO SPORTS MEN / LADIES atau lini aktif/Clima/Sports)
     if "SPORT" in dept or "GO" in dept.split() or SUKO_GO_RE.search(desc):
         return "SUKO_GO"
 
-    # 4. Underwear / Sleepwear dasar yang murni innerwear tanpa sinyal casual luar
-    if dept in ("SUKO UNDERWEAR",) and not (LADIES_DESC_RE.search(desc) or MEN_DESC_RE.search(desc)):
-        return "OTHER_SUKO"
-
-    # 5. Ladies Casual vs Men Casual (prioritaskan dept eksplisit -> kode artikel -> kata kunci deskripsi)
-    if "LADIES" in dept or "LADIES" in brand:
+    # 4. Ladies Casual vs Men Casual:
+    #    Prioritaskan: (a) Departemen eksplisit -> (b) Gender eksplisit di nama resmi katalog (WANITA vs PRIA)
+    #    -> (c) Pola huruf ke-3 kode artikel resmi SUKO (*L* vs *M*)
+    if "LADIES" in dept or "WOMEN" in dept or "LADIES" in brand:
         return "LADIES_CASUAL"
     if "MEN" in dept or "MEN" in brand:
         return "MEN_CASUAL"
+
+    has_ladies_word = bool(LADIES_DESC_RE.search(desc))
+    has_men_word = bool(MEN_DESC_RE.search(desc))
+    if has_ladies_word and not has_men_word:
+        return "LADIES_CASUAL"
+    if has_men_word and not has_ladies_word:
+        return "MEN_CASUAL"
+
     if LADIES_ART_RE.match(art):
         return "LADIES_CASUAL"
     if MEN_ART_RE.match(art):
         return "MEN_CASUAL"
-    if LADIES_DESC_RE.search(desc) and not MEN_DESC_RE.search(desc):
-        return "LADIES_CASUAL"
-    if MEN_DESC_RE.search(desc):
-        return "MEN_CASUAL"
 
     # Fallback ukuran anak bila masih belum tertangkap
     if is_kids_size:
-        return "KIDS_GIRL" if ("FRILL" in desc or "RIBBON" in desc) else "KIDS_BOY"
+        return "KIDS_GIRL" if ("FRILL" in desc or "RIBBON" in desc or "PUFF" in desc) else "KIDS_BOY"
 
-    # Jika di SUKO CASUAL / WORKWEAR / APPAREL (mis. jaket/kemeja unisex/oversized men seperti S4001352, T2DN23J1, O2J27352)
+    # Jika masih di SUKO CASUAL / WORKWEAR / APPAREL tanpa penanda gender wanita
     if dept in ("SUKO CASUAL", "SUKO WORKWEAR", "SUKO APPAREL"):
         return "MEN_CASUAL"
 
@@ -1424,6 +1440,7 @@ def run_stock_movement_engine(
         session_slots_ready = 0
         worker_shard_summary: List[Dict[str, Any]] = []
         live_stock_results: Dict[str, int] = {}
+        confirmed_empty_skus: set = set()
 
         if not rebuild_only and total_skus > 0:
             session_slots = min(10, max(4, workers // 5))
@@ -1491,6 +1508,12 @@ def run_stock_movement_engine(
                 def _record_live_qty(sku_k: str, new_q: int) -> None:
                     with results_lock:
                         live_stock_results[sku_k] = int(new_q)
+                        confirmed_empty_skus.discard(sku_k)
+
+                def _record_confirmed_empty(sku_k: str) -> None:
+                    with results_lock:
+                        if sku_k not in live_stock_results:
+                            confirmed_empty_skus.add(sku_k)
 
                 def _maybe_push_progress(stage_txt: str, base_pct: int, span_pct: int, done_n: int, tot_n: int) -> None:
                     now_t = time.time()
@@ -1545,6 +1568,8 @@ def run_stock_movement_engine(
                                     with results_lock:
                                         healed_bc_counter[0] += 1
                                 ok_local += 1
+                            elif st_c == "empty":
+                                _record_confirmed_empty(p_it["sku"])
                             if checked_local % 15 == 0:
                                 _maybe_push_progress(
                                     f"50 Worker menelusuri SKU SUKO satu per satu ({len(live_stock_results):,}/{total_skus:,} SKU)...",
@@ -1678,6 +1703,8 @@ def run_stock_movement_engine(
                                         with results_lock:
                                             healed_bc_counter[0] += 1
                                     hit += 1
+                                elif st_fb == "empty":
+                                    _record_confirmed_empty(f_it["sku"])
                                 if hit % 10 == 0:
                                     _maybe_push_progress(
                                         f"Tahap 2/3 Self-Heal SKU & UPC ({len(live_stock_results):,}/{total_skus:,} SKU)...",
@@ -1692,22 +1719,40 @@ def run_stock_movement_engine(
                             list(ex.map(lambda p_arg: _worker_fb_shard(p_arg[0], p_arg[1]), enumerate(fb_shards)))
 
                 pinged_skus = len(live_stock_results)
+                delisted_empty_count = len(confirmed_empty_skus)
+                inspected_skus = pinged_skus + delisted_empty_count
                 healed_via_barcode = healed_bc_counter[0]
-                coverage_pct = round((pinged_skus / max(1, total_skus)) * 100.0, 1)
+                coverage_pct = round((inspected_skus / max(1, total_skus)) * 100.0, 1)
+                active_match_pct = round((pinged_skus / max(1, total_skus)) * 100.0, 1)
 
                 # Perbarui stok berubah ke Turso DB `Product` + `CatalogArticle` (delta-only)
+                # Termasuk men-zero-kan stok hantu pada SKU lama yang terkonfirmasi 100% sudah dihapus dari master server (`confirmed_empty_skus`)
                 stock_db_updates: List[Tuple[int, str, str]] = []
                 changed_art_codes: set = set()
+                cleaned_ghost_skus = 0
+                allow_ghost_zero = (not stop_flag.is_set()) and active_match_pct >= 85.0
                 for p in products:
                     sku = p["sku"]
                     if sku in live_stock_results:
                         new_q = int(live_stock_results[sku])
+                        p["_verifiedLive"] = True
                         if new_q != int(p["stok"]):
                             p["stok"] = new_q
                             stock_db_updates.append((new_q, now_iso, sku))
                             if p["article"]:
                                 changed_art_codes.add(p["article"])
                             changed_skus += 1
+                    elif allow_ghost_zero and sku in confirmed_empty_skus:
+                        p["_verifiedLive"] = False
+                        if int(p["stok"]) != 0:
+                            p["stok"] = 0
+                            stock_db_updates.append((0, now_iso, sku))
+                            if p["article"]:
+                                changed_art_codes.add(p["article"])
+                            cleaned_ghost_skus += 1
+                            changed_skus += 1
+                if cleaned_ghost_skus > 0:
+                    print(f"🧹 [GHOST STOCK CLEANER] Menertibkan {cleaned_ghost_skus} SKU lama/delisted yang tidak ada lagi di server menjadi stok 0.")
 
                 if stock_db_updates:
                     art_totals_map: Dict[str, Tuple[int, str]] = {}
@@ -1822,7 +1867,9 @@ def run_stock_movement_engine(
             "totalTargetSkus": total_skus,
             "pingedSkus": pinged_skus,
             "healedViaBarcode": healed_via_barcode,
-            "coveragePct": round((pinged_skus / max(1, total_skus)) * 100, 1) if pinged_skus > 0 else 100.0 if rebuild_only else 0.0,
+            "coveragePct": round(((pinged_skus + len(confirmed_empty_skus)) / max(1, total_skus)) * 100, 1) if (pinged_skus + len(confirmed_empty_skus)) > 0 else 100.0 if rebuild_only else 0.0,
+            "activeVerifiedSkus": pinged_skus,
+            "delistedArchivedSkus": len(confirmed_empty_skus),
             "changedSkus": changed_skus,
             "elapsedSec": elapsed_sec,
             "speedSkusPerSec": round(pinged_skus / max(0.1, elapsed_sec), 1) if pinged_skus > 0 else 0.0,
