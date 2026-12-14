@@ -20,10 +20,11 @@ import {
   Loader2,
   CheckCircle2,
   Clock,
+  BookmarkCheck,
+  CalendarRange,
 } from "lucide-react";
 
 type DivisionKey = "ALL" | "MEN_CASUAL" | "LADIES_CASUAL" | "SUKO_GO" | "KIDS_GIRL" | "KIDS_BOY";
-type PeriodKey = "today" | "7d" | "30d";
 type Top10TabKey = "top10Out" | "top10In" | "top10Critical" | "top10HighestStock";
 
 interface ArticleMovementItem {
@@ -41,15 +42,11 @@ interface ArticleMovementItem {
   variantCount: number;
   colors: string[];
   sizes: string[];
-  openingStock: number;
+  baseStock: number;
   currentStock: number;
-  dayOut: number;
-  dayIn: number;
   weekOut: number;
   weekIn: number;
-  monthOut: number;
-  monthIn: number;
-  netToday: number;
+  netChange: number;
   movedVariantCount: number;
 }
 
@@ -62,15 +59,11 @@ interface SkuMovementItem {
   dept: string;
   color: string;
   size: string;
-  openingStock: number;
+  baseStock: number;
   currentStock: number;
-  dayOut: number;
-  dayIn: number;
   weekOut: number;
   weekIn: number;
-  monthOut: number;
-  monthIn: number;
-  netToday: number;
+  netChange: number;
   hargaNormal: number;
   hargaPromo?: number | null;
   diskon?: string | null;
@@ -82,15 +75,11 @@ interface DivisionSummary {
   label: string;
   totalArticles: number;
   totalSkus: number;
-  openingStock: number;
+  baseStock: number;
   currentStock: number;
-  dayOut: number;
-  dayIn: number;
   weekOut: number;
   weekIn: number;
-  monthOut: number;
-  monthIn: number;
-  movedArticlesToday: number;
+  movedArticles: number;
   criticalArticles: number;
   outOfStockArticles: number;
 }
@@ -98,6 +87,7 @@ interface DivisionSummary {
 interface LiveStatus {
   status: string;
   mode?: string;
+  setBase?: boolean;
   workers?: number;
   percent?: number;
   checkedSkus?: number;
@@ -110,7 +100,7 @@ interface LiveStatus {
 }
 
 const DIVISION_TABS: Array<{ key: DivisionKey; label: string; short: string; accent: string }> = [
-  { key: "ALL", label: "Semua 5 Divisi", short: "Semua (5)", accent: "from-slate-800 to-slate-900" },
+  { key: "ALL", label: "Semua 5 Divisi SUKO", short: "Semua (5)", accent: "from-slate-800 to-slate-900" },
   { key: "MEN_CASUAL", label: "Men Casual", short: "Men Casual", accent: "from-blue-600 to-indigo-700" },
   { key: "LADIES_CASUAL", label: "Ladies Casual", short: "Ladies Casual", accent: "from-rose-500 to-pink-600" },
   { key: "SUKO_GO", label: "SUKO GO", short: "SUKO GO", accent: "from-emerald-600 to-teal-700" },
@@ -157,15 +147,15 @@ export default function PergerakanStokPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [dispatching, setDispatching] = useState(false);
+  const [confirmResetBase, setConfirmResetBase] = useState(false);
   const [toast, setToast] = useState<{ msg: string; type: "success" | "error" | "info" } | null>(null);
 
   const [selectedDivision, setSelectedDivision] = useState<DivisionKey>("ALL");
-  const [period, setPeriod] = useState<PeriodKey>("today");
   const [top10Tab, setTop10Tab] = useState<Top10TabKey>("top10Out");
   const [pingMode, setPingMode] = useState<"hybrid" | "per-sku">("hybrid");
   const [workerCount, setWorkerCount] = useState<number>(50);
 
-  const [detailTab, setDetailTab] = useState<"articles" | "skus">("articles");
+  const [detailTab, setDetailTab] = useState<"articles" | "skus" | "archive">("articles");
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | "out" | "in" | "critical" | "empty">("all");
   const [page, setPage] = useState(1);
@@ -182,11 +172,15 @@ export default function PergerakanStokPage() {
       const res = await fetch("/api/admin/stock-movement", { cache: "no-store" });
       const data = await res.json();
       if (!res.ok || !data.success) {
-        setError(data.error || "Gagal memuat data pergerakan stok");
+        setError(data.error || "Gagal memuat data pergerakan stok SUKO");
       } else {
         setError("");
         setSummary(data.empty ? null : data.summary);
         setLiveStatus(data.liveStatus || null);
+        // Jika masih tahap Base Data (0 pergerakan), default tampilkan Top 10 Stok Terbanyak agar langsung terisi
+        if (data.summary?.kpis?.isBaseStage) {
+          setTop10Tab("top10HighestStock");
+        }
       }
     } catch {
       setError("Gagal terhubung ke server.");
@@ -219,7 +213,12 @@ export default function PergerakanStokPage() {
           setLiveStatus(data.liveStatus);
           if (data.liveStatus.status === "done") {
             fetchSummary(true);
-            showToast("Rekap pergerakan stok 50 worker selesai diperbarui!", "success");
+            showToast(
+              data.liveStatus.setBase
+                ? "Base Data Qty SUKO baru berhasil dikunci!"
+                : "Tarikan mingguan SUKO selesai & Top 10 diperbarui!",
+              "success"
+            );
           }
         }
       } catch {}
@@ -227,29 +226,35 @@ export default function PergerakanStokPage() {
     return () => clearInterval(timer);
   }, [isWorkerRunning, fetchSummary]);
 
-  const handleStartCrawl = async () => {
+  const triggerEngine = async (setBase: boolean) => {
     if (dispatching || isWorkerRunning) return;
+    setConfirmResetBase(false);
     setDispatching(true);
     try {
       const res = await fetch("/api/admin/stock-movement", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mode: pingMode, workers: workerCount }),
+        body: JSON.stringify({ mode: pingMode, workers: workerCount, setBase }),
       });
       const data = await res.json();
       if (res.ok && data.success) {
         showToast(
-          `Mesin ${workerCount} Worker (${pingMode === "per-sku" ? "Ping 1-per-1 Semua SKU" : "Cepat Matriks + Fallback SKU"}) berhasil dinyalakan!`,
+          setBase
+            ? `Menyalakan ${workerCount} Worker khusus SUKO untuk mengunci Base Data Qty baru!`
+            : `Menyalakan ${workerCount} Worker khusus SUKO untuk tarik data & hitung pergerakan mingguan!`,
           "success"
         );
         setLiveStatus({
           status: "queued",
           mode: pingMode,
+          setBase,
           workers: workerCount,
           percent: 4,
           checkedSkus: 0,
           totalSkus: summary?.kpis?.totalSukoSkus || 0,
-          stageLabel: `Menyiapkan ${workerCount} worker paralel untuk ping semua SKU di Server luqman.org...`,
+          stageLabel: setBase
+            ? `Menyiapkan ${workerCount} worker untuk mengunci Base Data Qty SUKO...`
+            : `Menyiapkan ${workerCount} worker untuk membandingkan qty live SUKO vs Base Data...`,
           updatedAt: new Date().toISOString(),
         });
       } else {
@@ -262,23 +267,22 @@ export default function PergerakanStokPage() {
     }
   };
 
-  const outKey = period === "today" ? "dayOut" : period === "7d" ? "weekOut" : "monthOut";
-  const inKey = period === "today" ? "dayIn" : period === "7d" ? "weekIn" : "monthIn";
-  const periodLabel = period === "today" ? "Hari Ini" : period === "7d" ? "7 Hari Terakhir" : "30 Hari Terakhir";
-
+  const kpis = summary?.kpis;
   const divisions: DivisionSummary[] = summary?.divisions || [];
+  const weeklyArchive: any[] = summary?.weeklyArchive || [];
+
   const activeDivStats = useMemo(() => {
-    if (!summary?.kpis) return null;
+    if (!kpis) return null;
     if (selectedDivision === "ALL") {
       return {
-        label: "Semua 5 Divisi",
-        totalArticles: summary.kpis.fiveDivisionsArticles,
-        totalSkus: summary.kpis.fiveDivisionsSkus,
-        currentStock: summary.kpis.totalCurrentStock,
-        openingStock: summary.kpis.totalOpeningStock,
-        outVal: summary.kpis[outKey] || 0,
-        inVal: summary.kpis[inKey] || 0,
-        criticalArticles: summary.kpis.criticalArticles || 0,
+        label: "Semua 5 Divisi SUKO",
+        totalArticles: kpis.fiveDivisionsArticles,
+        totalSkus: kpis.fiveDivisionsSkus,
+        baseStock: kpis.totalBaseStock,
+        currentStock: kpis.totalCurrentStock,
+        weekOut: kpis.weekOut || 0,
+        weekIn: kpis.weekIn || 0,
+        criticalArticles: kpis.criticalArticles || 0,
       };
     }
     const found = divisions.find((d) => d.division === selectedDivision);
@@ -287,15 +291,15 @@ export default function PergerakanStokPage() {
       label: found.label,
       totalArticles: found.totalArticles,
       totalSkus: found.totalSkus,
+      baseStock: found.baseStock,
       currentStock: found.currentStock,
-      openingStock: found.openingStock,
-      outVal: (found as any)[outKey] || 0,
-      inVal: (found as any)[inKey] || 0,
+      weekOut: found.weekOut || 0,
+      weekIn: found.weekIn || 0,
       criticalArticles: found.criticalArticles || 0,
     };
-  }, [summary, selectedDivision, divisions, outKey, inKey]);
+  }, [kpis, selectedDivision, divisions]);
 
-  const top10Bundle = summary?.top10ByDivision?.[selectedDivision]?.[period] || {
+  const top10Bundle = summary?.top10ByDivision?.[selectedDivision] || {
     top10Out: [],
     top10In: [],
     top10Critical: [],
@@ -308,8 +312,8 @@ export default function PergerakanStokPage() {
     const q = search.trim().toLowerCase();
     return raw.filter((a) => {
       if (selectedDivision !== "ALL" && a.division !== selectedDivision) return false;
-      if (statusFilter === "out" && Number((a as any)[outKey] || 0) <= 0) return false;
-      if (statusFilter === "in" && Number((a as any)[inKey] || 0) <= 0) return false;
+      if (statusFilter === "out" && a.weekOut <= 0) return false;
+      if (statusFilter === "in" && a.weekIn <= 0) return false;
       if (statusFilter === "critical" && !(a.currentStock >= 1 && a.currentStock <= 10)) return false;
       if (statusFilter === "empty" && a.currentStock > 0) return false;
       if (q) {
@@ -318,15 +322,15 @@ export default function PergerakanStokPage() {
       }
       return true;
     });
-  }, [summary, selectedDivision, statusFilter, search, outKey, inKey]);
+  }, [summary, selectedDivision, statusFilter, search]);
 
   const filteredSkus: SkuMovementItem[] = useMemo(() => {
     const raw: SkuMovementItem[] = summary?.skuMovements || [];
     const q = search.trim().toLowerCase();
     return raw.filter((s) => {
       if (selectedDivision !== "ALL" && s.division !== selectedDivision) return false;
-      if (statusFilter === "out" && Number((s as any)[outKey] || 0) <= 0) return false;
-      if (statusFilter === "in" && Number((s as any)[inKey] || 0) <= 0) return false;
+      if (statusFilter === "out" && s.weekOut <= 0) return false;
+      if (statusFilter === "in" && s.weekIn <= 0) return false;
       if (statusFilter === "critical" && !(s.currentStock >= 1 && s.currentStock <= 5)) return false;
       if (statusFilter === "empty" && s.currentStock > 0) return false;
       if (q) {
@@ -335,7 +339,7 @@ export default function PergerakanStokPage() {
       }
       return true;
     });
-  }, [summary, selectedDivision, statusFilter, search, outKey, inKey]);
+  }, [summary, selectedDivision, statusFilter, search]);
 
   const activeList = detailTab === "articles" ? filteredArticles : filteredSkus;
   const totalPages = Math.max(1, Math.ceil(activeList.length / PAGE_SIZE));
@@ -343,20 +347,20 @@ export default function PergerakanStokPage() {
 
   useEffect(() => {
     setPage(1);
-  }, [selectedDivision, statusFilter, search, detailTab, period]);
+  }, [selectedDivision, statusFilter, search, detailTab]);
 
   const handleExportCsv = () => {
     if (!filteredArticles.length) return;
     const headers = [
-      "Divisi",
+      "Divisi SUKO",
       "Artikel",
       "SKU Perwakilan",
       "Nama Produk",
       "Varian",
-      "Stok Awal Hari",
-      "Sisa Stok",
-      `Keluar (${periodLabel})`,
-      `Masuk (${periodLabel})`,
+      `Base Qty (${kpis?.baseDateWib || "-"})`,
+      "Live Qty Sekarang",
+      "Keluar Mingguan (-)",
+      "Masuk Mingguan (+)",
       "Harga Normal",
       "Harga Promo",
     ];
@@ -366,10 +370,10 @@ export default function PergerakanStokPage() {
       a.sku,
       `"${String(a.description || "").replace(/"/g, '""')}"`,
       a.variantCount,
-      a.openingStock,
+      a.baseStock,
       a.currentStock,
-      (a as any)[outKey] || 0,
-      (a as any)[inKey] || 0,
+      a.weekOut,
+      a.weekIn,
       a.hargaNormal,
       a.hargaPromo || "",
     ]);
@@ -378,7 +382,7 @@ export default function PergerakanStokPage() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `rekap-pergerakan-stok-${selectedDivision.toLowerCase()}-${summary?.dateWib || "latest"}.csv`;
+    link.download = `suko-pergerakan-mingguan-${selectedDivision.toLowerCase()}-${kpis?.baseDateWib || "base"}.csv`;
     link.click();
     URL.revokeObjectURL(url);
   };
@@ -387,15 +391,10 @@ export default function PergerakanStokPage() {
 
   return (
     <div className="min-h-screen bg-slate-50 pb-20">
-      {/* Toast */}
       {toast && (
         <div
           className={`fixed top-4 right-4 z-50 max-w-sm px-4 py-3 rounded-xl shadow-lg text-xs font-bold text-white flex items-center gap-2 ${
-            toast.type === "success"
-              ? "bg-emerald-600"
-              : toast.type === "error"
-              ? "bg-rose-600"
-              : "bg-slate-800"
+            toast.type === "success" ? "bg-emerald-600" : toast.type === "error" ? "bg-rose-600" : "bg-slate-800"
           }`}
         >
           {toast.type === "success" ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <Activity className="w-4 h-4 shrink-0" />}
@@ -403,9 +402,40 @@ export default function PergerakanStokPage() {
         </div>
       )}
 
+      {/* Modal Konfirmasi Set Base Data Baru */}
+      {confirmResetBase && (
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-5 shadow-2xl border border-slate-200">
+            <div className="flex items-center gap-2.5 text-amber-600 mb-2">
+              <BookmarkCheck className="w-6 h-6 shrink-0" />
+              <h3 className="text-base font-black text-slate-900">Set Base Data Qty Baru (Minggu Baru)?</h3>
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Sistem akan mem-ping seluruh SKU SUKO memakai <strong>{workerCount} Worker</strong>, mengarsipkan rekap minggu berjalan (jika sudah dibandingkan), lalu <strong>mengunci qty live saat ini sebagai Base Data Qty baru (0 keluar / 0 masuk)</strong> untuk dibandingkan pada tarikan Senin pagi berikutnya.
+            </p>
+            <div className="flex items-center justify-end gap-2 mt-5">
+              <button
+                type="button"
+                onClick={() => setConfirmResetBase(false)}
+                className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={() => triggerEngine(true)}
+                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-black cursor-pointer"
+              >
+                Ya, Kunci Base Data Baru
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <div className="max-w-6xl mx-auto px-3 sm:px-6 pt-4 flex flex-col gap-4">
         {/* Header Executive */}
-        <div className="bg-gradient-to-br from-slate-900 via-slate-900 to-indigo-950 rounded-2xl p-4 sm:p-5 text-white shadow-lg border border-slate-800">
+        <div className="bg-gradient-to-br from-slate-900 via-[#0E2439] to-[#0E3A5D] rounded-2xl p-4 sm:p-5 text-white shadow-lg border border-slate-800">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
             <div className="flex items-start gap-3">
               <Link
@@ -417,24 +447,15 @@ export default function PergerakanStokPage() {
               <div>
                 <div className="flex flex-wrap items-center gap-2">
                   <h1 className="text-lg sm:text-xl font-black tracking-tight">
-                    Rekap Pergerakan Stok &amp; Top 10
+                    Rekap Pergerakan Stok Mingguan SUKO &amp; Top 10
                   </h1>
                   <span className="px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 text-[10px] font-black uppercase tracking-wider">
-                    50 Workers • 5 Divisi
+                    Khusus SUKO • 50 Workers
                   </span>
                 </div>
                 <p className="text-xs text-slate-300 mt-1">
-                  Menelusuri seluruh artikel &amp; SKU di Server luqman.org secara paralel — fokus <strong>Men Casual, Ladies Casual, SUKO GO, Kids Girl, &amp; Kids Boy</strong>.
+                  Siklus mingguan (Base Data Qty → Update Senin Pagi) di Server luqman.org — fokus <strong>Men Casual, Ladies Casual, SUKO GO, Kids Girl, &amp; Kids Boy</strong>.
                 </p>
-                {summary?.generatedAt && (
-                  <p className="text-[11px] text-slate-400 mt-1 flex items-center gap-1.5">
-                    <Clock className="w-3.5 h-3.5" />
-                    Update terakhir: <span className="text-slate-200 font-semibold">{formatWibDateTime(summary.generatedAt)}</span>
-                    {summary?.kpis?.runsToday > 0 && (
-                      <span className="text-emerald-300">• {summary.kpis.runsToday}× tarikan hari ini</span>
-                    )}
-                  </p>
-                )}
               </div>
             </div>
 
@@ -443,8 +464,7 @@ export default function PergerakanStokPage() {
               <select
                 value={pingMode}
                 onChange={(e) => setPingMode(e.target.value as "hybrid" | "per-sku")}
-                className="bg-slate-800 text-white text-xs font-bold px-3 py-2.5 rounded-xl border border-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-400"
-                title="Mode penelusuran SKU"
+                className="bg-slate-800/90 text-white text-xs font-bold px-3 py-2.5 rounded-xl border border-slate-700 focus:outline-none focus:ring-2 focus:ring-cyan-400"
               >
                 <option value="hybrid">⚡ Cepat (Matriks + Fallback SKU)</option>
                 <option value="per-sku">🔍 Strict Ping 1-per-1 Semua SKU</option>
@@ -453,8 +473,7 @@ export default function PergerakanStokPage() {
               <select
                 value={workerCount}
                 onChange={(e) => setWorkerCount(Number(e.target.value))}
-                className="bg-slate-800 text-white text-xs font-bold px-2.5 py-2.5 rounded-xl border border-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-400"
-                title="Jumlah worker paralel"
+                className="bg-slate-800/90 text-white text-xs font-bold px-2.5 py-2.5 rounded-xl border border-slate-700 focus:outline-none focus:ring-2 focus:ring-cyan-400"
               >
                 <option value={25}>25 Worker</option>
                 <option value={40}>40 Worker</option>
@@ -463,9 +482,10 @@ export default function PergerakanStokPage() {
 
               <button
                 type="button"
-                onClick={handleStartCrawl}
+                onClick={() => triggerEngine(false)}
                 disabled={dispatching || isWorkerRunning}
-                className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-black text-xs shadow-md transition-all disabled:opacity-60 cursor-pointer"
+                className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-emerald-400 to-teal-400 hover:from-emerald-300 hover:to-teal-300 text-slate-950 font-black text-xs shadow-md transition-all disabled:opacity-60 cursor-pointer"
+                title="Tarik qty live sekarang lalu bandingkan dengan Base Data Qty aktif (mis. setiap Senin pagi)"
               >
                 {dispatching || isWorkerRunning ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -474,16 +494,25 @@ export default function PergerakanStokPage() {
                 )}
                 {isWorkerRunning
                   ? `Berjalan (${liveStatus?.percent || 0}%)...`
-                  : dispatching
-                  ? "Menyalakan..."
-                  : `Tarik Stok (${workerCount} Worker)`}
+                  : "Tarik Data Mingguan"}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setConfirmResetBase(true)}
+                disabled={dispatching || isWorkerRunning}
+                className="flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-400/35 text-xs font-extrabold transition-colors disabled:opacity-50 cursor-pointer"
+                title="Kunci qty live sekarang sebagai Base Data baru (mulai minggu baru dari 0)"
+              >
+                <BookmarkCheck className="w-4 h-4" />
+                <span>Set Base Baru</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => fetchSummary(false)}
                 className="p-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer"
-                title="Muat ulang laporan"
+                title="Muat ulang"
               >
                 <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
               </button>
@@ -501,13 +530,47 @@ export default function PergerakanStokPage() {
             </div>
           </div>
 
+          {/* Banner Status Base Data Mingguan */}
+          {kpis && (
+            <div
+              className={`mt-4 rounded-xl p-3 border flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs ${
+                kpis.isBaseStage
+                  ? "bg-amber-500/15 border-amber-400/40 text-amber-100"
+                  : "bg-emerald-500/15 border-emerald-400/40 text-emerald-100"
+              }`}
+            >
+              <div className="flex items-center gap-2.5">
+                <CalendarRange className="w-4 h-4 shrink-0" />
+                <div>
+                  <span className="font-black">
+                    Base Data Qty Aktif: {formatWibDateTime(kpis.baseCapturedAt)}
+                  </span>
+                  <span className="mx-2 opacity-60">|</span>
+                  {kpis.isBaseStage ? (
+                    <span>
+                      Status: <strong>Titik Nol (Base Terkunci — {formatNumber(kpis.totalBaseStock)} pcs di 5 divisi)</strong>. Klik <strong>Tarik Data Mingguan</strong> di Senin pagi untuk melihat pergerakan &amp; Top 10!
+                    </span>
+                  ) : (
+                    <span>
+                      Dibandingkan dengan Tarikan Live: <strong>{formatWibDateTime(kpis.lastComparedAt)}</strong> ({kpis.compareRunsCount}× tarikan).
+                    </span>
+                  )}
+                </div>
+              </div>
+              <span className="text-[11px] font-mono text-white/80 shrink-0 flex items-center gap-1">
+                <Clock className="w-3.5 h-3.5" />
+                Base: {kpis.baseDateWib}
+              </span>
+            </div>
+          )}
+
           {/* Live Progress Bar 50 Worker */}
           {isWorkerRunning && liveStatus && (
-            <div className="mt-4 bg-slate-800/80 rounded-xl p-3 border border-emerald-500/30">
+            <div className="mt-3 bg-slate-900/80 rounded-xl p-3 border border-emerald-400/40">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs mb-1.5">
                 <span className="font-bold text-emerald-300 flex items-center gap-2">
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  {liveStatus.stageLabel || "50 Worker sedang menelusuri SKU di Server luqman.org..."}
+                  {liveStatus.stageLabel || "50 Worker sedang menelusuri SKU SUKO di Server luqman.org..."}
                 </span>
                 <span className="font-mono font-bold text-slate-200">
                   {formatNumber(liveStatus.checkedSkus)} / {formatNumber(liveStatus.totalSkus)} SKU
@@ -528,7 +591,7 @@ export default function PergerakanStokPage() {
         {loading ? (
           <div className="bg-white rounded-2xl border border-slate-200 p-14 flex flex-col items-center gap-3">
             <Loader2 className="w-8 h-8 animate-spin text-indigo-600" />
-            <p className="text-sm font-bold text-slate-600">Memuat rekap pergerakan stok &amp; Top 10...</p>
+            <p className="text-sm font-bold text-slate-600">Memuat Base Data &amp; Pergerakan Mingguan SUKO...</p>
           </div>
         ) : error ? (
           <div className="bg-rose-50 border border-rose-200 rounded-2xl p-6 text-center text-rose-700 font-bold text-sm">
@@ -539,126 +602,106 @@ export default function PergerakanStokPage() {
             <div className="w-14 h-14 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
               <Cpu className="w-7 h-7" />
             </div>
-            <h2 className="font-black text-slate-800 text-base">Belum Ada Data Rekap Pergerakan Stok</h2>
+            <h2 className="font-black text-slate-800 text-base">Belum Ada Base Data Mingguan SUKO</h2>
             <p className="text-xs text-slate-500 max-w-md">
-              Tekan tombol <strong>Tarik Stok (50 Worker)</strong> di atas agar sistem menganalisis seluruh artikel &amp; SKU DB, mem-ping stok live di Server luqman.org secara paralel, lalu menyusun Top 10 untuk 5 divisi.
+              Klik <strong>Set Base Baru</strong> untuk menarik &amp; mengunci Base Data Qty seluruh SKU SUKO saat ini, lalu klik <strong>Tarik Data Mingguan</strong> pada Senin pagi untuk melihat Top 10 pergerakan stok!
             </p>
           </div>
         ) : (
           <>
-            {/* 5 KPI Cards Utama */}
+            {/* 5 KPI Cards Khusus SUKO */}
             <div className="grid grid-cols-2 lg:grid-cols-5 gap-2.5 sm:gap-3">
               <div className="bg-white rounded-2xl p-3.5 border border-slate-200 shadow-2xs">
                 <div className="flex items-center justify-between text-slate-500 mb-1">
-                  <span className="text-[10px] font-black uppercase tracking-wider">Analisis DB (5 Divisi)</span>
+                  <span className="text-[10px] font-black uppercase tracking-wider">Cakupan SUKO</span>
                   <Layers className="w-4 h-4 text-indigo-500" />
                 </div>
                 <p className="text-xl sm:text-2xl font-black text-slate-900 tabular-nums">
                   {formatNumber(activeDivStats?.totalArticles)} <span className="text-xs font-bold text-slate-500">Art</span>
                 </p>
                 <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
-                  {formatNumber(activeDivStats?.totalSkus)} SKU • Total DB {formatNumber(summary.kpis?.totalDbSkus)} SKU
+                  {formatNumber(activeDivStats?.totalSkus)} SKU • Total SUKO {formatNumber(kpis?.totalSukoSkus)} SKU
+                </p>
+              </div>
+
+              <div className="bg-white rounded-2xl p-3.5 border border-amber-200/80 shadow-2xs">
+                <div className="flex items-center justify-between text-amber-700 mb-1">
+                  <span className="text-[10px] font-black uppercase tracking-wider">Base Data Qty</span>
+                  <BookmarkCheck className="w-4 h-4" />
+                </div>
+                <p className="text-xl sm:text-2xl font-black text-slate-900 tabular-nums">
+                  {formatNumber(activeDivStats?.baseStock)} <span className="text-xs font-bold text-slate-500">pcs</span>
+                </p>
+                <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                  Stok sekarang: <strong>{formatNumber(activeDivStats?.currentStock)} pcs</strong>
                 </p>
               </div>
 
               <div className="bg-white rounded-2xl p-3.5 border border-rose-200/80 shadow-2xs">
                 <div className="flex items-center justify-between text-rose-600 mb-1">
-                  <span className="text-[10px] font-black uppercase tracking-wider">Stok Keluar ({periodLabel})</span>
+                  <span className="text-[10px] font-black uppercase tracking-wider">Keluar (Minggu Ini)</span>
                   <TrendingDown className="w-4 h-4" />
                 </div>
                 <p className="text-xl sm:text-2xl font-black text-rose-600 tabular-nums">
-                  -{formatNumber(activeDivStats?.outVal)} <span className="text-xs font-bold">pcs</span>
+                  -{formatNumber(activeDivStats?.weekOut)} <span className="text-xs font-bold">pcs</span>
                 </p>
                 <p className="text-[11px] text-slate-500 mt-0.5">
-                  Pergerakan berkurang / terjual
+                  {kpis?.isBaseStage ? "Menunggu tarikan Senin pagi" : `Sejak Base ${kpis?.baseDateWib}`}
                 </p>
               </div>
 
               <div className="bg-white rounded-2xl p-3.5 border border-emerald-200/80 shadow-2xs">
                 <div className="flex items-center justify-between text-emerald-600 mb-1">
-                  <span className="text-[10px] font-black uppercase tracking-wider">Stok Masuk ({periodLabel})</span>
+                  <span className="text-[10px] font-black uppercase tracking-wider">Masuk (Minggu Ini)</span>
                   <TrendingUp className="w-4 h-4" />
                 </div>
                 <p className="text-xl sm:text-2xl font-black text-emerald-600 tabular-nums">
-                  +{formatNumber(activeDivStats?.inVal)} <span className="text-xs font-bold">pcs</span>
+                  +{formatNumber(activeDivStats?.weekIn)} <span className="text-xs font-bold">pcs</span>
                 </p>
                 <p className="text-[11px] text-slate-500 mt-0.5">
-                  Restock / barang masuk baru
-                </p>
-              </div>
-
-              <div className="bg-white rounded-2xl p-3.5 border border-slate-200 shadow-2xs">
-                <div className="flex items-center justify-between text-slate-500 mb-1">
-                  <span className="text-[10px] font-black uppercase tracking-wider">Sisa Stok Fisik</span>
-                  <Boxes className="w-4 h-4 text-amber-500" />
-                </div>
-                <p className="text-xl sm:text-2xl font-black text-slate-900 tabular-nums">
-                  {formatNumber(activeDivStats?.currentStock)} <span className="text-xs font-bold text-slate-500">pcs</span>
-                </p>
-                <p className="text-[11px] text-amber-600 font-semibold mt-0.5 tabular-nums">
-                  {formatNumber(activeDivStats?.criticalArticles)} artikel stok kritis (1–10 pcs)
+                  Restock / barang baru masuk
                 </p>
               </div>
 
               <div className="col-span-2 lg:col-span-1 bg-gradient-to-br from-indigo-50 to-white rounded-2xl p-3.5 border border-indigo-200 shadow-2xs">
                 <div className="flex items-center justify-between text-indigo-700 mb-1">
-                  <span className="text-[10px] font-black uppercase tracking-wider">Mesin Worker</span>
+                  <span className="text-[10px] font-black uppercase tracking-wider">50 Worker SUKO</span>
                   <Cpu className="w-4 h-4" />
                 </div>
                 <p className="text-xl sm:text-2xl font-black text-indigo-950 tabular-nums">
-                  {telemetry?.workersConfigured || 50} <span className="text-xs font-bold text-indigo-600">Worker</span>
+                  {telemetry?.pingedSkus > 0 ? `${telemetry.coveragePct}%` : "Siap"}
                 </p>
                 <p className="text-[11px] text-slate-600 mt-0.5 tabular-nums">
                   {telemetry?.pingedSkus > 0
-                    ? `${formatNumber(telemetry.pingedSkus)} SKU (${telemetry.speedSkusPerSec} SKU/dtk • ${telemetry.elapsedSec}d)`
-                    : "Siap dijalankan (baseline DB aktif)"}
+                    ? `${formatNumber(telemetry.pingedSkus)} SKU • ${telemetry.speedSkusPerSec} SKU/dtk (${telemetry.elapsedSec}d)`
+                    : "50 worker paralel siap pakai"}
                 </p>
               </div>
             </div>
 
-            {/* Filter 5 Divisi + Periode */}
+            {/* Selector 5 Divisi SUKO */}
             <div className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-2xs flex flex-col gap-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <Activity className="w-4 h-4 text-indigo-600" />
+                  <Boxes className="w-4 h-4 text-indigo-600" />
                   <h2 className="text-xs font-black text-slate-800 uppercase tracking-wider">
-                    Ringkasan &amp; Filter 5 Divisi Target
+                    5 Divisi Target SUKO (Base Qty • Keluar • Masuk)
                   </h2>
                 </div>
-                <div className="inline-flex bg-slate-100 p-1 rounded-xl border border-slate-200">
-                  {(
-                    [
-                      { k: "today", l: "Hari Ini" },
-                      { k: "7d", l: "7 Hari" },
-                      { k: "30d", l: "30 Hari" },
-                    ] as Array<{ k: PeriodKey; l: string }>
-                  ).map((pOpt) => (
-                    <button
-                      key={pOpt.k}
-                      type="button"
-                      onClick={() => setPeriod(pOpt.k)}
-                      className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                        period === pOpt.k
-                          ? "bg-slate-900 text-white shadow-2xs"
-                          : "text-slate-600 hover:text-slate-900"
-                      }`}
-                    >
-                      {pOpt.l}
-                    </button>
-                  ))}
-                </div>
+                <span className="text-[11px] font-semibold text-slate-400">
+                  Klik divisi untuk fokus Top 10 &amp; tabel
+                </span>
               </div>
 
-              {/* Grid 6 Kartu Divisi (ALL + 5 Divisi) */}
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
                 {DIVISION_TABS.map((tab) => {
                   const isActive = selectedDivision === tab.key;
                   const dRow = tab.key === "ALL" ? null : divisions.find((x) => x.division === tab.key);
-                  const arts = tab.key === "ALL" ? summary.kpis?.fiveDivisionsArticles : dRow?.totalArticles || 0;
-                  const skus = tab.key === "ALL" ? summary.kpis?.fiveDivisionsSkus : dRow?.totalSkus || 0;
-                  const outV = tab.key === "ALL" ? summary.kpis?.[outKey] || 0 : (dRow as any)?.[outKey] || 0;
-                  const inV = tab.key === "ALL" ? summary.kpis?.[inKey] || 0 : (dRow as any)?.[inKey] || 0;
-                  const stk = tab.key === "ALL" ? summary.kpis?.totalCurrentStock || 0 : dRow?.currentStock || 0;
+                  const arts = tab.key === "ALL" ? kpis?.fiveDivisionsArticles : dRow?.totalArticles || 0;
+                  const skus = tab.key === "ALL" ? kpis?.fiveDivisionsSkus : dRow?.totalSkus || 0;
+                  const outV = tab.key === "ALL" ? kpis?.weekOut || 0 : dRow?.weekOut || 0;
+                  const inV = tab.key === "ALL" ? kpis?.weekIn || 0 : dRow?.weekIn || 0;
+                  const stk = tab.key === "ALL" ? kpis?.totalCurrentStock || 0 : dRow?.currentStock || 0;
 
                   return (
                     <button
@@ -680,7 +723,7 @@ export default function PergerakanStokPage() {
                       <div className="flex items-center justify-between gap-1 mt-2 pt-1.5 border-t border-current/15 text-[10px] font-black tabular-nums">
                         <span className={isActive ? "text-rose-200" : "text-rose-600"}>-{formatNumber(outV)}</span>
                         <span className={isActive ? "text-emerald-200" : "text-emerald-600"}>+{formatNumber(inV)}</span>
-                        <span className={isActive ? "text-white/90" : "text-slate-600"}>{formatNumber(stk)}</span>
+                        <span className={isActive ? "text-white/90" : "text-slate-700"}>{formatNumber(stk)}</span>
                       </div>
                     </button>
                   );
@@ -697,10 +740,12 @@ export default function PergerakanStokPage() {
                   </div>
                   <div>
                     <h2 className="text-sm sm:text-base font-black text-slate-900">
-                      Top 10 — {activeDivStats?.label || "Semua 5 Divisi"} ({periodLabel})
+                      Top 10 — {activeDivStats?.label || "Semua 5 Divisi SUKO"}
                     </h2>
                     <p className="text-[11px] text-slate-500">
-                      Peringkat otomatis dihitung Python dari hasil ping seluruh SKU &amp; artikel.
+                      {kpis?.isBaseStage
+                        ? `Base Data Qty dikunci (${kpis.baseDateWib}) — Top 10 Pergerakan Keluar/Masuk otomatis terisi saat tarikan Senin pagi.`
+                        : `Perbandingan Base ${kpis?.baseDateWib} → Live ${formatWibDateTime(kpis?.lastComparedAt)}`}
                     </p>
                   </div>
                 </div>
@@ -734,22 +779,20 @@ export default function PergerakanStokPage() {
                 <div className="rounded-xl bg-slate-50 border border-dashed border-slate-200 p-8 text-center flex flex-col items-center gap-2">
                   <AlertTriangle className="w-7 h-7 text-amber-500" />
                   <p className="text-sm font-bold text-slate-700">
-                    {top10Tab === "top10Out"
-                      ? `Belum ada pergerakan stok keluar tercatat untuk ${activeDivStats?.label} pada periode ${periodLabel}.`
-                      : top10Tab === "top10In"
-                      ? `Belum ada stok masuk tercatat untuk ${activeDivStats?.label} pada periode ${periodLabel}.`
-                      : "Belum ada data pada kategori ini."}
+                    {kpis?.isBaseStage
+                      ? `Base Data Qty SUKO sudah terkunci rapi (${formatNumber(activeDivStats?.baseStock)} pcs)!`
+                      : `Belum ada data pada kategori ini untuk ${activeDivStats?.label}.`}
                   </p>
                   <p className="text-xs text-slate-500 max-w-md">
-                    Jalankan <strong>Tarik Stok (50 Worker)</strong> minimal 2× (misal pagi &amp; sore/malam) agar sistem mendeteksi selisih penurunan/penambahan stok secara real-time, atau lihat tab <strong>Top 10 Stok Terbanyak</strong> / <strong>Top 10 Kritis</strong>.
+                    {kpis?.isBaseStage
+                      ? "Nanti di hari Senin pagi, cukup klik tombol Tarik Data Mingguan di atas — sistem 50 worker langsung menghitung selisih keluar/masuk dan mengisi Top 10 ini secara otomatis."
+                      : "Lihat tab Top 10 Stok Terbanyak atau Top 10 Kritis untuk memantau posisi stok saat ini."}
                   </p>
                 </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                   {activeTop10List.map((item, idx) => {
                     const rank = item.rank || idx + 1;
-                    const outVal = Number((item as any)[outKey] || 0);
-                    const inVal = Number((item as any)[inKey] || 0);
                     const rankColor =
                       rank === 1
                         ? "bg-amber-400 text-amber-950"
@@ -763,14 +806,12 @@ export default function PergerakanStokPage() {
                         key={`${item.division}-${item.article}-${rank}`}
                         className="flex items-center gap-3 p-3 rounded-xl border border-slate-200 bg-white hover:border-indigo-300 hover:shadow-sm transition-all"
                       >
-                        {/* Rank */}
                         <div
                           className={`w-8 h-8 rounded-xl font-black text-xs flex items-center justify-center shrink-0 ${rankColor}`}
                         >
                           #{rank}
                         </div>
 
-                        {/* Foto Produk */}
                         <div className="w-12 h-14 rounded-lg bg-slate-100 border border-slate-200 overflow-hidden shrink-0 flex items-center justify-center">
                           {item.imageUrl ? (
                             <img
@@ -785,7 +826,6 @@ export default function PergerakanStokPage() {
                           )}
                         </div>
 
-                        {/* Info Produk */}
                         <div className="flex-1 min-w-0">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="font-mono text-[10px] font-black bg-slate-900 text-white px-1.5 py-0.5 rounded">
@@ -807,7 +847,7 @@ export default function PergerakanStokPage() {
                           </p>
                           <div className="flex flex-wrap items-center gap-2 mt-1 text-[11px] text-slate-500">
                             <span>
-                              Awal <strong className="text-slate-700">{formatNumber(item.openingStock)}</strong> → Sisa{" "}
+                              Base <strong className="text-slate-700">{formatNumber(item.baseStock)}</strong> → Live{" "}
                               <strong className={item.currentStock <= 5 ? "text-rose-600" : "text-slate-900"}>
                                 {formatNumber(item.currentStock)} pcs
                               </strong>
@@ -820,16 +860,15 @@ export default function PergerakanStokPage() {
                           </div>
                         </div>
 
-                        {/* Angka Highlight */}
                         <div className="flex flex-col items-end shrink-0 gap-1">
                           {top10Tab === "top10Out" && (
                             <span className="px-2.5 py-1 rounded-lg bg-rose-100 text-rose-700 font-black text-sm tabular-nums">
-                              -{formatNumber(outVal)}
+                              -{formatNumber(item.weekOut)}
                             </span>
                           )}
                           {top10Tab === "top10In" && (
                             <span className="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-700 font-black text-sm tabular-nums">
-                              +{formatNumber(inVal)}
+                              +{formatNumber(item.weekIn)}
                             </span>
                           )}
                           {top10Tab === "top10Critical" && (
@@ -842,9 +881,9 @@ export default function PergerakanStokPage() {
                               {formatNumber(item.currentStock)} pcs
                             </span>
                           )}
-                          {(outVal > 0 || inVal > 0) && top10Tab !== "top10Out" && top10Tab !== "top10In" && (
+                          {(item.weekOut > 0 || item.weekIn > 0) && top10Tab !== "top10Out" && top10Tab !== "top10In" && (
                             <span className="text-[10px] font-bold text-slate-500 tabular-nums">
-                              -{formatNumber(outVal)} / +{formatNumber(inVal)}
+                              -{formatNumber(item.weekOut)} / +{formatNumber(item.weekIn)}
                             </span>
                           )}
                         </div>
@@ -855,10 +894,10 @@ export default function PergerakanStokPage() {
               )}
             </div>
 
-            {/* Tabel Detail Lengkap Artikel & SKU */}
+            {/* Tabel Detail Artikel, Varian SKU, & Arsip Mingguan */}
             <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
               <div className="p-3.5 border-b border-slate-200 flex flex-col md:flex-row md:items-center justify-between gap-3">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     onClick={() => setDetailTab("articles")}
@@ -866,7 +905,7 @@ export default function PergerakanStokPage() {
                       detailTab === "articles" ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
                     }`}
                   >
-                    Semua Artikel ({formatNumber(filteredArticles.length)})
+                    Artikel SUKO ({formatNumber(filteredArticles.length)})
                   </button>
                   <button
                     type="button"
@@ -875,154 +914,186 @@ export default function PergerakanStokPage() {
                       detailTab === "skus" ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
                     }`}
                   >
-                    Detail Varian SKU ({formatNumber(filteredSkus.length)})
+                    Detail SKU ({formatNumber(filteredSkus.length)})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDetailTab("archive")}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-black cursor-pointer transition-colors ${
+                      detailTab === "archive" ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                    }`}
+                  >
+                    Arsip Mingguan ({weeklyArchive.length})
                   </button>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
-                  <div className="relative flex-1 sm:w-64">
-                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="text"
-                      value={search}
-                      onChange={(e) => setSearch(e.target.value)}
-                      placeholder="Cari artikel, SKU, nama..."
-                      className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                    />
+                {detailTab !== "archive" && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="relative flex-1 sm:w-64">
+                      <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={search}
+                        onChange={(e) => setSearch(e.target.value)}
+                        placeholder="Cari artikel, SKU, nama..."
+                        className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      />
+                    </div>
+                    <select
+                      value={statusFilter}
+                      onChange={(e) => setStatusFilter(e.target.value as any)}
+                      className="px-3 py-2 text-xs font-bold bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    >
+                      <option value="all">Semua Status</option>
+                      <option value="out">Ada Keluar (-)</option>
+                      <option value="in">Ada Masuk (+)</option>
+                      <option value="critical">Stok Kritis</option>
+                      <option value="empty">Stok Habis (0)</option>
+                    </select>
                   </div>
-                  <select
-                    value={statusFilter}
-                    onChange={(e) => setStatusFilter(e.target.value as any)}
-                    className="px-3 py-2 text-xs font-bold bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  >
-                    <option value="all">Semua Status</option>
-                    <option value="out">Ada Stok Keluar (-)</option>
-                    <option value="in">Ada Stok Masuk (+)</option>
-                    <option value="critical">Stok Kritis</option>
-                    <option value="empty">Stok Habis (0)</option>
-                  </select>
-                </div>
+                )}
               </div>
 
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="bg-slate-50 text-[10px] font-black uppercase tracking-wider text-slate-500 border-b border-slate-200">
-                      <th className="py-2.5 px-3">Produk</th>
-                      <th className="py-2.5 px-3">Divisi</th>
-                      {detailTab === "skus" && <th className="py-2.5 px-3">Warna / Size</th>}
-                      <th className="py-2.5 px-3 text-right">Awal Hari</th>
-                      <th className="py-2.5 px-3 text-right">Sisa Stok</th>
-                      <th className="py-2.5 px-3 text-right">Keluar ({periodLabel})</th>
-                      <th className="py-2.5 px-3 text-right">Masuk ({periodLabel})</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 text-xs">
-                    {pagedList.length === 0 ? (
-                      <tr>
-                        <td colSpan={detailTab === "skus" ? 7 : 6} className="py-10 text-center text-slate-400 font-semibold">
-                          Tidak ada data yang cocok dengan filter.
-                        </td>
-                      </tr>
-                    ) : (
-                      pagedList.map((row: any, i: number) => {
-                        const outV = Number(row[outKey] || 0);
-                        const inV = Number(row[inKey] || 0);
-                        return (
-                          <tr key={`${row.sku}-${row.article}-${i}`} className="hover:bg-slate-50/80">
-                            <td className="py-2.5 px-3">
-                              <div className="flex items-center gap-2.5">
-                                <div className="w-9 h-10 rounded-lg bg-slate-100 border border-slate-200 overflow-hidden shrink-0 flex items-center justify-center">
-                                  {row.imageUrl ? (
-                                    <img
-                                      src={row.imageUrl}
-                                      alt={row.description}
-                                      className="w-full h-full object-cover object-top"
-                                      loading="lazy"
-                                      referrerPolicy="no-referrer"
-                                    />
-                                  ) : (
-                                    <Package className="w-4 h-4 text-slate-300" />
-                                  )}
-                                </div>
-                                <div className="min-w-0">
-                                  <p className="font-bold text-slate-800 truncate max-w-[240px] sm:max-w-sm">
-                                    {row.description}
-                                  </p>
-                                  <p className="text-[10px] font-mono text-slate-500">
-                                    ART: <strong>{row.article}</strong> • SKU: {row.sku}
-                                    {detailTab === "articles" && row.variantCount ? ` • ${row.variantCount} varian` : ""}
-                                  </p>
-                                </div>
-                              </div>
-                            </td>
-                            <td className="py-2.5 px-3 whitespace-nowrap">
-                              <span
-                                className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
-                                  DIVISION_BADGE_STYLES[row.division] || "bg-slate-100 text-slate-700 border-slate-200"
-                                }`}
-                              >
-                                {row.divisionLabel}
-                              </span>
-                            </td>
-                            {detailTab === "skus" && (
-                              <td className="py-2.5 px-3 whitespace-nowrap font-semibold text-slate-600">
-                                {row.color} • {row.size}
-                              </td>
-                            )}
-                            <td className="py-2.5 px-3 text-right font-semibold text-slate-600 tabular-nums">
-                              {formatNumber(row.openingStock)}
-                            </td>
-                            <td className="py-2.5 px-3 text-right font-black tabular-nums">
-                              <span className={row.currentStock <= 0 ? "text-rose-600" : row.currentStock <= 5 ? "text-amber-600" : "text-slate-900"}>
-                                {formatNumber(row.currentStock)}
-                              </span>
-                            </td>
-                            <td className="py-2.5 px-3 text-right font-black tabular-nums">
-                              {outV > 0 ? (
-                                <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-700">-{formatNumber(outV)}</span>
-                              ) : (
-                                <span className="text-slate-300">0</span>
-                              )}
-                            </td>
-                            <td className="py-2.5 px-3 text-right font-black tabular-nums">
-                              {inV > 0 ? (
-                                <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-700">+{formatNumber(inV)}</span>
-                              ) : (
-                                <span className="text-slate-300">0</span>
-                              )}
+              {detailTab === "archive" ? (
+                <div className="p-4">
+                  {weeklyArchive.length === 0 ? (
+                    <p className="text-xs text-slate-500 text-center py-8">
+                      Belum ada arsip minggu sebelumnya. Arsip otomatis tersimpan setiap kali Anda menekan <strong>Set Base Baru</strong> setelah perbandingan mingguan selesai.
+                    </p>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      {weeklyArchive.map((arc: any, idx: number) => (
+                        <div key={idx} className="p-3.5 rounded-xl border border-slate-200 bg-slate-50">
+                          <div className="flex items-center justify-between text-xs font-black text-slate-800">
+                            <span>Periode: {arc.baseDateWib} → {arc.comparedDateWib}</span>
+                            <span className="text-rose-600">-{formatNumber(arc.weekOut)} pcs</span>
+                          </div>
+                          <p className="text-[11px] text-slate-500 mt-1">
+                            Base {formatNumber(arc.totalBaseStock)} pcs → Akhir {formatNumber(arc.totalCurrentStock)} pcs • Masuk +{formatNumber(arc.weekIn)} pcs
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="bg-slate-50 text-[10px] font-black uppercase tracking-wider text-slate-500 border-b border-slate-200">
+                          <th className="py-2.5 px-3">Produk SUKO</th>
+                          <th className="py-2.5 px-3">Divisi</th>
+                          {detailTab === "skus" && <th className="py-2.5 px-3">Warna / Size</th>}
+                          <th className="py-2.5 px-3 text-right">Base Qty</th>
+                          <th className="py-2.5 px-3 text-right">Live Qty</th>
+                          <th className="py-2.5 px-3 text-right">Keluar (-)</th>
+                          <th className="py-2.5 px-3 text-right">Masuk (+)</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 text-xs">
+                        {pagedList.length === 0 ? (
+                          <tr>
+                            <td colSpan={detailTab === "skus" ? 7 : 6} className="py-10 text-center text-slate-400 font-semibold">
+                              Tidak ada data yang cocok dengan filter.
                             </td>
                           </tr>
-                        );
-                      })
-                    )}
-                  </tbody>
-                </table>
-              </div>
+                        ) : (
+                          pagedList.map((row: any, i: number) => (
+                            <tr key={`${row.sku}-${row.article}-${i}`} className="hover:bg-slate-50/80">
+                              <td className="py-2.5 px-3">
+                                <div className="flex items-center gap-2.5">
+                                  <div className="w-9 h-10 rounded-lg bg-slate-100 border border-slate-200 overflow-hidden shrink-0 flex items-center justify-center">
+                                    {row.imageUrl ? (
+                                      <img
+                                        src={row.imageUrl}
+                                        alt={row.description}
+                                        className="w-full h-full object-cover object-top"
+                                        loading="lazy"
+                                        referrerPolicy="no-referrer"
+                                      />
+                                    ) : (
+                                      <Package className="w-4 h-4 text-slate-300" />
+                                    )}
+                                  </div>
+                                  <div className="min-w-0">
+                                    <p className="font-bold text-slate-800 truncate max-w-[240px] sm:max-w-sm">
+                                      {row.description}
+                                    </p>
+                                    <p className="text-[10px] font-mono text-slate-500">
+                                      ART: <strong>{row.article}</strong> • SKU: {row.sku}
+                                      {detailTab === "articles" && row.variantCount ? ` • ${row.variantCount} varian` : ""}
+                                    </p>
+                                  </div>
+                                </div>
+                              </td>
+                              <td className="py-2.5 px-3 whitespace-nowrap">
+                                <span
+                                  className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
+                                    DIVISION_BADGE_STYLES[row.division] || "bg-slate-100 text-slate-700 border-slate-200"
+                                  }`}
+                                >
+                                  {row.divisionLabel}
+                                </span>
+                              </td>
+                              {detailTab === "skus" && (
+                                <td className="py-2.5 px-3 whitespace-nowrap font-semibold text-slate-600">
+                                  {row.color} • {row.size}
+                                </td>
+                              )}
+                              <td className="py-2.5 px-3 text-right font-semibold text-slate-600 tabular-nums">
+                                {formatNumber(row.baseStock)}
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-black tabular-nums">
+                                <span className={row.currentStock <= 0 ? "text-rose-600" : row.currentStock <= 5 ? "text-amber-600" : "text-slate-900"}>
+                                  {formatNumber(row.currentStock)}
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-black tabular-nums">
+                                {row.weekOut > 0 ? (
+                                  <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-700">-{formatNumber(row.weekOut)}</span>
+                                ) : (
+                                  <span className="text-slate-300">0</span>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-black tabular-nums">
+                                {row.weekIn > 0 ? (
+                                  <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-700">+{formatNumber(row.weekIn)}</span>
+                                ) : (
+                                  <span className="text-slate-300">0</span>
+                                )}
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
 
-              {/* Pagination */}
-              {totalPages > 1 && (
-                <div className="p-3 border-t border-slate-200 bg-slate-50 flex items-center justify-between text-xs">
-                  <button
-                    type="button"
-                    disabled={page <= 1}
-                    onClick={() => setPage((p) => Math.max(1, p - 1))}
-                    className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 font-bold text-slate-700 disabled:opacity-40 cursor-pointer"
-                  >
-                    Sebelumnya
-                  </button>
-                  <span className="font-bold text-slate-500">
-                    Hal {page} dari {totalPages} ({formatNumber(activeList.length)} item)
-                  </span>
-                  <button
-                    type="button"
-                    disabled={page >= totalPages}
-                    onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                    className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 font-bold text-slate-700 disabled:opacity-40 cursor-pointer"
-                  >
-                    Selanjutnya
-                  </button>
-                </div>
+                  {totalPages > 1 && (
+                    <div className="p-3 border-t border-slate-200 bg-slate-50 flex items-center justify-between text-xs">
+                      <button
+                        type="button"
+                        disabled={page <= 1}
+                        onClick={() => setPage((p) => Math.max(1, p - 1))}
+                        className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 font-bold text-slate-700 disabled:opacity-40 cursor-pointer"
+                      >
+                        Sebelumnya
+                      </button>
+                      <span className="font-bold text-slate-500">
+                        Hal {page} dari {totalPages} ({formatNumber(activeList.length)} item)
+                      </span>
+                      <button
+                        type="button"
+                        disabled={page >= totalPages}
+                        onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                        className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 font-bold text-slate-700 disabled:opacity-40 cursor-pointer"
+                      >
+                        Selanjutnya
+                      </button>
+                    </div>
+                  )}
+                </>
               )}
             </div>
           </>

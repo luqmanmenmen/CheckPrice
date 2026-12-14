@@ -94,12 +94,14 @@ export async function POST(request: Request) {
     const body = await request.json().catch(() => ({}));
     const mode = body.mode === 'per-sku' ? 'per-sku' : 'hybrid';
     const workers = Math.max(10, Math.min(60, Number(body.workers) || 50));
+    const setBase = Boolean(body.setBase);
 
     const result = await dispatchToGitHubRunner({
       action: 'stock-movement',
       force: true,
       movementMode: mode,
       workers,
+      setBase,
       userId: auth.user.id,
     });
 

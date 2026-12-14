@@ -28,9 +28,10 @@ export async function dispatchToGitHubRunner(params: {
   sessionCookie?: string;
   movementMode?: 'hybrid' | 'per-sku';
   workers?: number;
+  setBase?: boolean;
   userId?: string | null;
 }) {
-  const { action, force = true, promoUrl = '', sessionCookie = '', movementMode = 'hybrid', workers = 50, userId = null } = params;
+  const { action, force = true, promoUrl = '', sessionCookie = '', movementMode = 'hybrid', workers = 50, setBase = false, userId = null } = params;
   const cleanMode = movementMode === 'per-sku' ? 'per-sku' : 'hybrid';
   const cleanWorkers = String(Math.max(4, Math.min(64, Number(workers) || 50)));
 
@@ -58,13 +59,16 @@ export async function dispatchToGitHubRunner(params: {
         JSON.stringify({
           status: 'queued',
           mode: cleanMode,
+          setBase: Boolean(setBase),
           workers: Number(cleanWorkers),
           percent: 3,
           checkedSkus: 0,
           totalSkus: 0,
           changedSkus: 0,
           speedPerSec: 0,
-          stageLabel: `Menyalakan ${cleanWorkers} Worker paralel (${cleanMode === 'per-sku' ? 'Ping 1-per-1 Semua SKU' : 'Turbo Matrix + Fallback Per-SKU'})...`,
+          stageLabel: setBase
+            ? `Menyalakan ${cleanWorkers} Worker khusus SUKO untuk mengunci Base Data Qty baru...`
+            : `Menyalakan ${cleanWorkers} Worker khusus SUKO (${cleanMode === 'per-sku' ? 'Ping 1-per-1 Semua SKU' : 'Cepat Matriks + Fallback Per-SKU'})...`,
           startedAt: nowIso,
           updatedAt: nowIso,
         }),
@@ -119,6 +123,7 @@ export async function dispatchToGitHubRunner(params: {
         session_cookie: mdsCookie,
         movement_mode: cleanMode,
         workers: cleanWorkers,
+        set_base: String(Boolean(setBase)),
       },
     }),
   });
@@ -134,13 +139,16 @@ export async function dispatchToGitHubRunner(params: {
         JSON.stringify({
           status: 'queued',
           mode: cleanMode,
+          setBase: Boolean(setBase),
           workers: Number(cleanWorkers),
           percent: 3,
           checkedSkus: 0,
           totalSkus: 0,
           changedSkus: 0,
           speedPerSec: 0,
-          stageLabel: `Menyalakan ${cleanWorkers} Worker paralel (${cleanMode === 'per-sku' ? 'Ping 1-per-1 Semua SKU' : 'Turbo Matrix + Fallback Per-SKU'})...`,
+          stageLabel: setBase
+            ? `Menyalakan ${cleanWorkers} Worker khusus SUKO untuk mengunci Base Data Qty baru...`
+            : `Menyalakan ${cleanWorkers} Worker khusus SUKO (${cleanMode === 'per-sku' ? 'Ping 1-per-1 Semua SKU' : 'Cepat Matriks + Fallback Per-SKU'})...`,
           startedAt: nowIso,
           updatedAt: nowIso,
         }),
@@ -242,13 +250,16 @@ export async function dispatchToGitHubRunner(params: {
         JSON.stringify({
           status: 'queued',
           mode: cleanMode,
+          setBase: Boolean(setBase),
           workers: Number(cleanWorkers),
           percent: 3,
           checkedSkus: 0,
           totalSkus: 0,
           changedSkus: 0,
           speedPerSec: 0,
-          stageLabel: `Menyalakan ${cleanWorkers} Worker paralel (${cleanMode === 'per-sku' ? 'Ping 1-per-1 Semua SKU' : 'Turbo Matrix + Fallback Per-SKU'})...`,
+          stageLabel: setBase
+            ? `Menyalakan ${cleanWorkers} Worker khusus SUKO untuk mengunci Base Data Qty baru...`
+            : `Menyalakan ${cleanWorkers} Worker khusus SUKO (${cleanMode === 'per-sku' ? 'Ping 1-per-1 Semua SKU' : 'Cepat Matriks + Fallback Per-SKU'})...`,
           startedAt: nowIso,
           updatedAt: nowIso,
         }),

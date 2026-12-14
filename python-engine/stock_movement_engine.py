@@ -1,39 +1,32 @@
 """
 stock_movement_engine.py
 =============================================================================
-MESIN REKAP PERGERAKAN STOK ALL-SKU & TOP 10 (50 WORKER PARALEL)
+MESIN REKAP PERGERAKAN STOK MINGGUAN KHUSUS SUKO & TOP 10 (50 WORKER PARALEL)
 Arsitektur: PYTHON (BACKEND) YANG MIKIR, VERCEL HANYA DISPLAY.
 
-Fungsi Utama:
-1. Analisis menyeluruh isi database Turso (total Artikel & SKU keseluruhan +
-   khusus SUKO terpetakan ke 5 Divisi Target):
-   - MEN_CASUAL    : Men Casual
-   - LADIES_CASUAL : Ladies Casual
-   - SUKO_GO       : SUKO GO (Sports / Active / Quick Dry / ClimaFlex)
-   - KIDS_GIRL     : Kids Girl
-   - KIDS_BOY      : Kids Boy
-2. Multi-Session 50-Worker Pool:
-   - Membuka pool sesi login paralel (multi-tab session) memakai akun role aktif
-     sehingga 50 worker berjalan serentak tanpa rebutan 1 koneksi.
-   - Mode `hybrid` (default, ~15-40 dtk untuk 10.899 SKU):
-     Tahap 1 -> 50 worker mem-ping seluruh artikel via checkItemStock (matriks
-                penuh semua warna x ukuran dalam 1 request).
-     Tahap 2 -> 50 worker mem-ping 1-per-1 via checkItemDetail untuk seluruh
-                SKU orphan / SKU yang tidak masuk matriks agar cakupan 100%.
-   - Mode `per-sku` (`--mode=per-sku`):
-     Membagi seluruh SKU DB ke 50 worker dan mem-ping SATU PER SATU langsung
-     ke item-checker secara paralel (~2-3 menit untuk 10.899 SKU).
-3. Pelacakan Pergerakan Stok Nyata (Delta-Only):
-   - Membandingkan stok live vs snapshot sebelumnya + baseline awal hari (WIB).
-   - Menghitung stok keluar (stockOut), stok masuk/restock (stockIn), dan
-     akumulasi Harian (today), 7 Hari (7d), serta 30 Hari (30d).
-   - Menyimpan delta stok berubah ke tabel `Product` (delta-only writes).
-4. Rekap Top 10 per Divisi (5 Divisi Target + Gabungan ALL 5 Divisi):
-   - Top 10 Pergerakan Keluar, Top 10 Stok Masuk, Top 10 Stok Kritis,
-     & Top 10 Sisa Stok Terbanyak -> diunggah ke Turso Storage
-     `analytics/stock-movement-summary.json` (1 row read di Vercel!).
+Alur Siklus Mingguan (Weekly Base -> Live Comparison):
+1. SET BASE DATA (`--set-base`):
+   - 50 Worker mem-ping seluruh SKU SUKO di DB dan mengunci qty live saat itu
+     sebagai **Base Data Qty** awal minggu (`analytics/stock-movement-baseline.json`).
+   - Pergerakan minggu baru dimulai bersih dari 0 (0 keluar, 0 masuk) sambil
+     mengarsipkan rekap minggu sebelumnya (jika ada).
+2. TARIK DATA MINGGUAN (default, mis. setiap Senin pagi):
+   - 50 Worker mem-ping seluruh SKU SUKO di DB (mode `hybrid` cepat atau
+     `per-sku` 1-per-1).
+   - Membandingkan langsung setiap SKU: `baseQty` -> `liveQty`:
+     * `liveQty < baseQty` -> Stok Keluar (`weekOut = baseQty - liveQty`)
+     * `liveQty > baseQty` -> Stok Masuk / Restock (`weekIn = liveQty - baseQty`)
+   - Mengelola hasil menjadi **Top 10** khusus 5 Divisi SUKO:
+     1. MEN_CASUAL    (Men Casual)
+     2. LADIES_CASUAL (Ladies Casual)
+     3. SUKO_GO       (SUKO GO)
+     4. KIDS_GIRL     (Kids Girl)
+     5. KIDS_BOY      (Kids Boy)
+   - Memperbarui stok live berubah ke tabel `Product` (delta-only writes) dan
+     mengunggah JSON matang `analytics/stock-movement-summary.json` (1 row read).
 
 Penggunaan CLI:
+  python python-engine/stock_movement_engine.py --set-base --workers=50
   python python-engine/stock_movement_engine.py --workers=50 --mode=hybrid
   python python-engine/stock_movement_engine.py --workers=50 --mode=per-sku
   python python-engine/stock_movement_engine.py --rebuild-only
@@ -69,13 +62,13 @@ load_dotenv(os.path.join(os.path.dirname(__file__), "..", ".env.local"))
 from turso_db import (  # noqa: E402
     connect_turso,
     is_turso_configured,
+    storage_download,
     storage_download_json,
-    storage_list,
     storage_upload,
 )
 
 # ---------------------------------------------------------------------------
-# KONSTANTA 5 DIVISI TARGET & KLASIFIKASI DETERMINISTIK
+# KONSTANTA 5 DIVISI TARGET KHUSUS SUKO
 # ---------------------------------------------------------------------------
 TARGET_DIVISIONS: List[Tuple[str, str]] = [
     ("MEN_CASUAL", "Men Casual"),
@@ -115,11 +108,8 @@ NON_APPAREL_DEPTS = {
 
 SUMMARY_STORAGE_PATH = "analytics/stock-movement-summary.json"
 BASELINE_STORAGE_PATH = "analytics/stock-movement-baseline.json"
-HISTORY_STORAGE_PREFIX = "analytics/stock-movement-history"
+WEEKLY_ARCHIVE_PATH = "analytics/stock-movement-weekly-archive.json"
 LIVE_STATUS_STORAGE_PATH = "logs/stock-movement-live.json"
-
-# Batas wajar penurunan 1 SKU dalam 1 tarikan agar transfer gudang besar tidak dianggap penjualan normal
-MAX_NORMAL_SINGLE_SKU_OUT = 60
 
 
 def _wib_now() -> datetime:
@@ -145,36 +135,24 @@ def _sanitize_price(val: Any) -> float:
 
 
 def classify_suko_division(row: Dict[str, Any]) -> str:
-    """Klasifikasi 100% deterministik ke 5 divisi utama user + OTHER_SUKO."""
+    """Klasifikasi 100% deterministik khusus SUKO ke 5 divisi utama + OTHER_SUKO."""
     dept = _clean_text(row.get("dept")).upper()
     brand = _clean_text(row.get("brand")).upper()
     art = _clean_text(row.get("article")).upper()
     desc = _clean_text(row.get("description")).upper()
 
-    # 1. Kids Boy
     if "BOYS" in dept or "BOYS" in brand or "ANAK LAKI" in desc or BOY_ART_RE.match(art):
         return "KIDS_BOY"
-
-    # 2. Kids Girl
     if "GIRLS" in dept or "GIRLS" in brand or "ANAK PEREMPUAN" in desc or GIRL_ART_RE.match(art):
         return "KIDS_GIRL"
-
-    # 3. SUKO GO (Sports / Active / SUKO GO)
     if "SPORT" in dept or "GO" in dept.split() or SUKO_GO_RE.search(desc):
         return "SUKO_GO"
-
-    # 4. Non-Apparel (Home Living, Toys, Accs, Bag)
     if dept in NON_APPAREL_DEPTS:
         return "OTHER_SUKO"
-
-    # 5. Ladies Casual
     if "LADIES" in dept or "LADIES" in brand or LADIES_DESC_RE.search(desc) or LADIES_ART_RE.match(art):
         return "LADIES_CASUAL"
-
-    # 6. Men Casual
     if "MEN" in dept or "MEN" in brand or MEN_DESC_RE.search(desc) or MEN_ART_RE.match(art):
         return "MEN_CASUAL"
-
     return "OTHER_SUKO"
 
 
@@ -182,12 +160,9 @@ def classify_suko_division(row: Dict[str, Any]) -> str:
 # MULTI-SESSION POOL (50 WORKER PARALEL — SEPERTI 50 TAB LOGIN BERSAMAAN)
 # ---------------------------------------------------------------------------
 class MultiSessionStockClient:
-    """
-    Mengelola pool sesi login independen (multi-tab) agar hingga 50 worker
-    dapat mem-ping SKU secara paralel penuh tanpa antre 1 session tunggal.
-    """
+    """Pool sesi login paralel (multi-tab) khusus akun role SUKO untuk 50 worker serentak."""
 
-    def __init__(self, session_slots: int = 8):
+    def __init__(self, session_slots: int = 10):
         self.base_url = "https://storehub.mdsretailing.id"
         self.login_url = f"{self.base_url}/login?next=%2F"
         self.checker_url = f"{self.base_url}/item-checker"
@@ -310,7 +285,6 @@ class MultiSessionStockClient:
             return self._cookies[idx]
 
     def init_pool(self, fallback_cookie: str = "") -> int:
-        """Membuka pool sesi login paralel sekaligus (seperti buka banyak tab)."""
         self.resolve_actions()
         ready = 0
         with ThreadPoolExecutor(max_workers=self.session_slots) as ex:
@@ -333,7 +307,6 @@ class MultiSessionStockClient:
         return ready
 
     def probe_online(self, probe_sku: str) -> Tuple[bool, str]:
-        """Uji koneksi server stok dengan 1 SKU valid."""
         st, _ = self.query_stock_matrix(probe_sku, slot_idx=0)
         if st == "ok":
             return True, "ONLINE"
@@ -349,7 +322,6 @@ class MultiSessionStockClient:
         return True, "ONLINE_EMPTY_PROBE"
 
     def query_stock_matrix(self, identifier: str, slot_idx: int = 0) -> Tuple[str, List[Dict[str, Any]]]:
-        """Tarik matriks penuh 1 artikel (semua warna x ukuran) via slot sesi worker."""
         idx = slot_idx % self.session_slots
         sess = self._sessions[idx]
         cookie = self._cookies[idx] or next((c for c in self._cookies if c), "")
@@ -416,7 +388,6 @@ class MultiSessionStockClient:
         return ("empty", [])
 
     def query_single_sku(self, sku: str, slot_idx: int = 0) -> Tuple[str, Optional[int]]:
-        """Ping 1 SKU spesifik langsung ke endpoint item-checker dan ambil StockOnHand."""
         idx = slot_idx % self.session_slots
         sess = self._sessions[idx]
         cookie = self._cookies[idx] or next((c for c in self._cookies if c), "")
@@ -548,7 +519,7 @@ def _match_matrix_qty(matrix_rows: List[Dict[str, Any]], color: Any, size: Any) 
 
 
 # ---------------------------------------------------------------------------
-# TURSO DB LOADER & LIVE PROGRESS TELEMETRY
+# TURSO DB LOADER & LIVE PROGRESS TELEMETRY (100% KHUSUS SUKO)
 # ---------------------------------------------------------------------------
 def _publish_live_status(payload: Dict[str, Any]) -> None:
     try:
@@ -559,15 +530,10 @@ def _publish_live_status(payload: Dict[str, Any]) -> None:
 
 
 def load_suko_inventory_from_turso() -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
-    """Muat seluruh SKU SUKO + statistik ringkas seluruh DB dari Turso Cloud."""
+    """Muat 100% khusus SKU SUKO dari Turso Cloud + analisis jumlah artikel & SKU per 5 divisi."""
     conn = connect_turso(timeout=60)
     cur = conn.cursor()
     try:
-        # Ringkasan total semua toko dari manifest / CatalogArticle (ringan!)
-        manifest = storage_download_json("offline-db/manifest.json") or {}
-        total_db_skus = int(manifest.get("totalSkus") or 0)
-        total_db_articles = int(manifest.get("totalModels") or 0)
-
         cur.execute(
             '''
             SELECT sku, barcode, article, description, brand, dept, color, size,
@@ -628,8 +594,7 @@ def load_suko_inventory_from_turso() -> Tuple[List[Dict[str, Any]], Dict[str, An
         div_arts[div].add(key_art)
 
     db_analysis = {
-        "totalDbSkus": total_db_skus or len(products),
-        "totalDbArticles": total_db_articles or len(article_set),
+        "brandScope": "SUKO_ONLY",
         "totalSukoSkus": len(products),
         "totalSukoArticles": len(article_set),
         "fiveDivisionsSkus": sum(div_skus[k] for k, _ in TARGET_DIVISIONS),
@@ -652,7 +617,6 @@ def load_suko_inventory_from_turso() -> Tuple[List[Dict[str, Any]], Dict[str, An
 
 
 def flush_stock_deltas_to_turso(stock_updates: List[Tuple[int, str, str]]) -> int:
-    """Update stok berubah secara delta-only ke Turso DB."""
     if not stock_updates:
         return 0
     saved = 0
@@ -672,139 +636,29 @@ def flush_stock_deltas_to_turso(stock_updates: List[Tuple[int, str, str]]) -> in
 
 
 # ---------------------------------------------------------------------------
-# BASELINE & HISTORY MANAGER (AKUMULASI HARIAN / 7 HARI / 30 HARI)
+# SUMMARY BUILDER: PERBANDINGAN BASE DATA MINGGUAN -> LIVE QTY (5 DIVISI)
 # ---------------------------------------------------------------------------
-def load_baseline_and_history(today_wib: str, products: List[Dict[str, Any]]) -> Tuple[Dict[str, Any], Dict[str, Any], List[Dict[str, Any]]]:
-    """
-    Memuat:
-    1. baseline (`analytics/stock-movement-baseline.json`): menyimpan stok terakhir
-       per SKU (`lastStockBySku`) & stok awal hari ini (`openingStockBySku`).
-    2. today_history (`analytics/stock-movement-history/{today}.json`): akumulasi
-       keluar/masuk hari ini per SKU.
-    3. recent_histories: arsip hingga 30 hari terakhir untuk agregasi 7 hari & 30 hari.
-    """
-    baseline = storage_download_json(BASELINE_STORAGE_PATH) or {}
-    if not isinstance(baseline, dict):
-        baseline = {}
-
-    last_stock_map: Dict[str, int] = {
-        str(k): int(v) for k, v in (baseline.get("lastStockBySku") or {}).items()
-    }
-    opening_date = str(baseline.get("openingDate") or "")
-    opening_stock_map: Dict[str, int] = {
-        str(k): int(v) for k, v in (baseline.get("openingStockBySku") or {}).items()
-    }
-
-    # Seed stok awal dari DB jika belum pernah ada baseline atau sudah ganti hari
-    if not last_stock_map:
-        for p in products:
-            last_stock_map[p["sku"]] = int(p["stok"])
-
-    if opening_date != today_wib or not opening_stock_map:
-        opening_date = today_wib
-        opening_stock_map = {p["sku"]: int(last_stock_map.get(p["sku"], p["stok"])) for p in products}
-    else:
-        for p in products:
-            if p["sku"] not in opening_stock_map:
-                opening_stock_map[p["sku"]] = int(last_stock_map.get(p["sku"], p["stok"]))
-
-    baseline["openingDate"] = opening_date
-    baseline["openingStockBySku"] = opening_stock_map
-    baseline["lastStockBySku"] = last_stock_map
-
-    today_path = f"{HISTORY_STORAGE_PREFIX}/{today_wib}.json"
-    today_hist = storage_download_json(today_path) or {}
-    if not isinstance(today_hist, dict):
-        today_hist = {}
-    today_hist.setdefault("date", today_wib)
-    today_hist.setdefault("runsCount", 0)
-    today_hist.setdefault("skuMovements", {})
-
-    # Ambil daftar arsip harian 30 hari terakhir
-    recent_histories: List[Dict[str, Any]] = []
-    try:
-        items = storage_list(HISTORY_STORAGE_PREFIX)
-        cutoff_30 = (_wib_now() - timedelta(days=30)).strftime("%Y-%m-%d")
-        valid_names = []
-        for it in items:
-            nm = str(it.get("name") or "").strip()
-            if re.match(r"^\d{4}-\d{2}-\d{2}\.json$", nm):
-                d_str = nm[:10]
-                if d_str >= cutoff_30 and d_str != today_wib:
-                    valid_names.append(d_str)
-        valid_names.sort(reverse=True)
-        for d_str in valid_names[:29]:
-            h_obj = storage_download_json(f"{HISTORY_STORAGE_PREFIX}/{d_str}.json")
-            if isinstance(h_obj, dict) and h_obj.get("date"):
-                recent_histories.append(h_obj)
-    except Exception:
-        pass
-
-    return baseline, today_hist, recent_histories
-
-
-def build_summary_payload(
+def build_weekly_summary_payload(
     products: List[Dict[str, Any]],
     db_analysis: Dict[str, Any],
     baseline: Dict[str, Any],
-    today_hist: Dict[str, Any],
-    recent_histories: List[Dict[str, Any]],
+    weekly_archive: List[Dict[str, Any]],
     worker_telemetry: Dict[str, Any],
 ) -> Dict[str, Any]:
     """
-    Menyusun JSON final `analytics/stock-movement-summary.json` yang siap
-    langsung ditampilkan oleh UI Vercel (0 kalkulasi berat di Vercel!).
+    Menghitung pergerakan stok murni mingguan:
+      baseStock (Base Data Qty) -> currentStock (Tarikan Live Terbaru)
+    Khusus 100% SUKO & fokus 5 Divisi Target + Top 10 masing-masing divisi.
     """
     today_wib = _today_wib_str()
-    cutoff_7d = (_wib_now() - timedelta(days=6)).strftime("%Y-%m-%d")
-    opening_map = baseline.get("openingStockBySku") or {}
-    today_sku_movs = today_hist.get("skuMovements") or {}
+    base_stock_map: Dict[str, int] = baseline.get("baseStockBySku") or {}
+    base_captured_at = baseline.get("baseCapturedAt") or datetime.now(timezone.utc).isoformat()
+    base_date_wib = baseline.get("baseDateWib") or today_wib
+    last_compared_at = baseline.get("lastComparedAt")
+    compare_runs_count = int(baseline.get("compareRunsCount") or 0)
+    is_base_stage = compare_runs_count == 0
 
-    # Gabungkan akumulasi 7 hari & 30 hari per SKU
-    week_out_by_sku: Dict[str, int] = defaultdict(int)
-    week_in_by_sku: Dict[str, int] = defaultdict(int)
-    month_out_by_sku: Dict[str, int] = defaultdict(int)
-    month_in_by_sku: Dict[str, int] = defaultdict(int)
-
-    all_hists = [today_hist] + recent_histories
-    daily_trend_map: Dict[str, Dict[str, Any]] = {}
-
-    sku_to_div = {p["sku"]: p["division"] for p in products}
     target_div_set = {k for k, _ in TARGET_DIVISIONS}
-
-    for h in all_hists:
-        d_str = str(h.get("date") or "")
-        if not d_str:
-            continue
-        sk_map = h.get("skuMovements") or {}
-        d_out = 0
-        d_in = 0
-        d_moved = 0
-        for s_k, mv in sk_map.items():
-            so = int((mv or {}).get("out") or 0)
-            si = int((mv or {}).get("in") or 0)
-            month_out_by_sku[s_k] += so
-            month_in_by_sku[s_k] += si
-            if d_str >= cutoff_7d:
-                week_out_by_sku[s_k] += so
-                week_in_by_sku[s_k] += si
-            if sku_to_div.get(s_k) in target_div_set:
-                d_out += so
-                d_in += si
-                if so > 0 or si > 0:
-                    d_moved += 1
-        daily_trend_map[d_str] = {
-            "date": d_str,
-            "stockOut": d_out,
-            "stockIn": d_in,
-            "netChange": d_in - d_out,
-            "movedSkus": d_moved,
-            "runsCount": int(h.get("runsCount") or 0),
-        }
-
-    daily_trend = [daily_trend_map[k] for k in sorted(daily_trend_map.keys())]
-
-    # Kelompokkan per Artikel (dengan divisi) agar Top 10 & tabel bersih, akurat, dan punya galeri/warna/size
     articles_agg: Dict[str, Dict[str, Any]] = {}
     sku_movements_detail: List[Dict[str, Any]] = []
 
@@ -813,17 +667,18 @@ def build_summary_payload(
         div = p["division"]
         art = p["article"] or sku
         cur_stok = int(p["stok"])
-        open_stok = int(opening_map.get(sku, cur_stok))
-        t_mv = today_sku_movs.get(sku) or {}
-        day_out = int(t_mv.get("out") or 0)
-        day_in = int(t_mv.get("in") or 0)
-        wk_out = int(week_out_by_sku.get(sku, 0))
-        wk_in = int(week_in_by_sku.get(sku, 0))
-        mo_out = int(month_out_by_sku.get(sku, 0))
-        mo_in = int(month_in_by_sku.get(sku, 0))
+        base_stok = int(base_stock_map.get(sku, cur_stok))
 
-        # Simpan detail level SKU yang bergerak atau stok kritis untuk 5 divisi target
-        if div in target_div_set and (day_out > 0 or day_in > 0 or wk_out > 0 or (1 <= cur_stok <= 5)):
+        # Pergerakan murni sejak Base Data dikunci
+        if is_base_stage:
+            week_out = 0
+            week_in = 0
+        else:
+            diff = cur_stok - base_stok
+            week_out = abs(diff) if diff < 0 and base_stok > 0 and cur_stok >= 0 else 0
+            week_in = diff if diff > 0 else 0
+
+        if div in target_div_set and (week_out > 0 or week_in > 0 or (1 <= cur_stok <= 5)):
             sku_movements_detail.append({
                 "sku": sku,
                 "article": art,
@@ -833,15 +688,11 @@ def build_summary_payload(
                 "dept": p["dept"],
                 "color": p["color"] or "-",
                 "size": p["size"] or "-",
-                "openingStock": open_stok,
+                "baseStock": base_stok,
                 "currentStock": cur_stok,
-                "dayOut": day_out,
-                "dayIn": day_in,
-                "weekOut": wk_out,
-                "weekIn": wk_in,
-                "monthOut": mo_out,
-                "monthIn": mo_in,
-                "netToday": cur_stok - open_stok,
+                "weekOut": week_out,
+                "weekIn": week_in,
+                "netChange": cur_stok - base_stok,
                 "hargaNormal": p["hargaNormal"],
                 "hargaPromo": p["hargaPromo"],
                 "diskon": p["diskon"],
@@ -866,14 +717,10 @@ def build_summary_payload(
                 "variantCount": 0,
                 "colors": set(),
                 "sizes": set(),
-                "openingStock": 0,
+                "baseStock": 0,
                 "currentStock": 0,
-                "dayOut": 0,
-                "dayIn": 0,
                 "weekOut": 0,
                 "weekIn": 0,
-                "monthOut": 0,
-                "monthIn": 0,
                 "movedVariantCount": 0,
             }
             articles_agg[a_key] = agg
@@ -891,18 +738,13 @@ def build_summary_payload(
         if p["hargaNormal"] > 0 and agg["hargaNormal"] <= 0:
             agg["hargaNormal"] = p["hargaNormal"]
 
-        agg["openingStock"] += max(0, open_stok)
+        agg["baseStock"] += max(0, base_stok)
         agg["currentStock"] += max(0, cur_stok)
-        agg["dayOut"] += day_out
-        agg["dayIn"] += day_in
-        agg["weekOut"] += wk_out
-        agg["weekIn"] += wk_in
-        agg["monthOut"] += mo_out
-        agg["monthIn"] += mo_in
-        if day_out > 0 or day_in > 0:
+        agg["weekOut"] += week_out
+        agg["weekIn"] += week_in
+        if week_out > 0 or week_in > 0:
             agg["movedVariantCount"] += 1
 
-    # Finalisasi list artikel
     final_articles: List[Dict[str, Any]] = []
     for agg in articles_agg.values():
         final_articles.append({
@@ -919,55 +761,45 @@ def build_summary_payload(
             "variantCount": agg["variantCount"],
             "colors": sorted(agg["colors"])[:12],
             "sizes": sorted(agg["sizes"])[:12],
-            "openingStock": agg["openingStock"],
+            "baseStock": agg["baseStock"],
             "currentStock": agg["currentStock"],
-            "dayOut": agg["dayOut"],
-            "dayIn": agg["dayIn"],
             "weekOut": agg["weekOut"],
             "weekIn": agg["weekIn"],
-            "monthOut": agg["monthOut"],
-            "monthIn": agg["monthIn"],
-            "netToday": agg["currentStock"] - agg["openingStock"],
+            "netChange": agg["currentStock"] - agg["baseStock"],
             "movedVariantCount": agg["movedVariantCount"],
         })
 
-    # Ringkasan 5 Divisi Target + Top 10 per Divisi & per Periode (today / 7d / 30d)
-    def _make_top10_for_list(art_list: List[Dict[str, Any]], period_out_key: str, period_in_key: str) -> Dict[str, List[Dict[str, Any]]]:
-        def _rank_slice(sorted_items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-            return [{"rank": idx + 1, **it} for idx, it in enumerate(sorted_items[:10])]
+    def _make_top10(art_list: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
+        def _rank(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+            return [{"rank": idx + 1, **it} for idx, it in enumerate(items[:10])]
 
-        moving_out = [a for a in art_list if a[period_out_key] > 0]
-        moving_out.sort(key=lambda a: (-a[period_out_key], -a["dayOut"], -a["currentStock"], a["article"]))
+        moving_out = [a for a in art_list if a["weekOut"] > 0]
+        moving_out.sort(key=lambda a: (-a["weekOut"], -a["currentStock"], a["article"]))
 
-        moving_in = [a for a in art_list if a[period_in_key] > 0]
-        moving_in.sort(key=lambda a: (-a[period_in_key], -a["dayIn"], -a["currentStock"], a["article"]))
+        moving_in = [a for a in art_list if a["weekIn"] > 0]
+        moving_in.sort(key=lambda a: (-a["weekIn"], -a["currentStock"], a["article"]))
 
         critical = [a for a in art_list if 1 <= a["currentStock"] <= 10]
-        critical.sort(key=lambda a: (-a[period_out_key], a["currentStock"], -a["variantCount"], a["article"]))
+        critical.sort(key=lambda a: (-a["weekOut"], a["currentStock"], -a["variantCount"], a["article"]))
 
         highest = [a for a in art_list if a["currentStock"] > 0]
-        highest.sort(key=lambda a: (-a["currentStock"], a[period_out_key], a["article"]))
+        highest.sort(key=lambda a: (-a["currentStock"], -a["weekOut"], a["article"]))
 
         return {
-            "top10Out": _rank_slice(moving_out),
-            "top10In": _rank_slice(moving_in),
-            "top10Critical": _rank_slice(critical),
-            "top10HighestStock": _rank_slice(highest),
+            "top10Out": _rank(moving_out),
+            "top10In": _rank(moving_in),
+            "top10Critical": _rank(critical),
+            "top10HighestStock": _rank(highest),
         }
 
     five_div_articles = [a for a in final_articles if a["division"] in target_div_set]
     division_summaries: List[Dict[str, Any]] = []
-    top10_by_division: Dict[str, Dict[str, Any]] = {}
+    top10_by_division: Dict[str, Dict[str, List[Dict[str, Any]]]] = {}
 
-    for div_key, div_label in [("ALL", "Semua 5 Divisi")] + list(TARGET_DIVISIONS):
+    for div_key, div_label in [("ALL", "Semua 5 Divisi SUKO")] + list(TARGET_DIVISIONS):
         subset = five_div_articles if div_key == "ALL" else [a for a in five_div_articles if a["division"] == div_key]
         div_prods = [p for p in products if (p["division"] in target_div_set if div_key == "ALL" else p["division"] == div_key)]
-
-        top10_by_division[div_key] = {
-            "today": _make_top10_for_list(subset, "dayOut", "dayIn"),
-            "7d": _make_top10_for_list(subset, "weekOut", "weekIn"),
-            "30d": _make_top10_for_list(subset, "monthOut", "monthIn"),
-        }
+        top10_by_division[div_key] = _make_top10(subset)
 
         if div_key != "ALL":
             division_summaries.append({
@@ -975,51 +807,45 @@ def build_summary_payload(
                 "label": div_label,
                 "totalArticles": len(subset),
                 "totalSkus": len(div_prods),
-                "openingStock": sum(a["openingStock"] for a in subset),
+                "baseStock": sum(a["baseStock"] for a in subset),
                 "currentStock": sum(a["currentStock"] for a in subset),
-                "dayOut": sum(a["dayOut"] for a in subset),
-                "dayIn": sum(a["dayIn"] for a in subset),
                 "weekOut": sum(a["weekOut"] for a in subset),
                 "weekIn": sum(a["weekIn"] for a in subset),
-                "monthOut": sum(a["monthOut"] for a in subset),
-                "monthIn": sum(a["monthIn"] for a in subset),
-                "movedArticlesToday": sum(1 for a in subset if a["dayOut"] > 0 or a["dayIn"] > 0),
+                "movedArticles": sum(1 for a in subset if a["weekOut"] > 0 or a["weekIn"] > 0),
                 "criticalArticles": sum(1 for a in subset if 1 <= a["currentStock"] <= 10),
                 "outOfStockArticles": sum(1 for a in subset if a["currentStock"] <= 0),
             })
 
-    # Urutkan tabel artikel (pergerakan terbesar di atas, lalu stok terbanyak)
     five_div_articles.sort(
-        key=lambda a: (-(a["dayOut"] + a["dayIn"]), -a["weekOut"], -a["currentStock"], a["article"])
+        key=lambda a: (-(a["weekOut"] + a["weekIn"]), -a["currentStock"], a["article"])
     )
     sku_movements_detail.sort(
-        key=lambda s: (-(s["dayOut"] + s["dayIn"]), -s["weekOut"], s["currentStock"], s["sku"])
+        key=lambda s: (-(s["weekOut"] + s["weekIn"]), s["currentStock"], s["sku"])
     )
 
     kpis = {
+        "brandScope": "SUKO",
         "dateWib": today_wib,
-        "totalDbSkus": db_analysis["totalDbSkus"],
-        "totalDbArticles": db_analysis["totalDbArticles"],
+        "baseDateWib": base_date_wib,
+        "baseCapturedAt": base_captured_at,
+        "lastComparedAt": last_compared_at,
+        "compareRunsCount": compare_runs_count,
+        "isBaseStage": is_base_stage,
         "totalSukoSkus": db_analysis["totalSukoSkus"],
         "totalSukoArticles": db_analysis["totalSukoArticles"],
         "fiveDivisionsSkus": db_analysis["fiveDivisionsSkus"],
         "fiveDivisionsArticles": db_analysis["fiveDivisionsArticles"],
-        "totalOpeningStock": sum(d["openingStock"] for d in division_summaries),
+        "totalBaseStock": sum(d["baseStock"] for d in division_summaries),
         "totalCurrentStock": sum(d["currentStock"] for d in division_summaries),
-        "dayOut": sum(d["dayOut"] for d in division_summaries),
-        "dayIn": sum(d["dayIn"] for d in division_summaries),
         "weekOut": sum(d["weekOut"] for d in division_summaries),
         "weekIn": sum(d["weekIn"] for d in division_summaries),
-        "monthOut": sum(d["monthOut"] for d in division_summaries),
-        "monthIn": sum(d["monthIn"] for d in division_summaries),
-        "movedArticlesToday": sum(d["movedArticlesToday"] for d in division_summaries),
+        "movedArticles": sum(d["movedArticles"] for d in division_summaries),
         "criticalArticles": sum(d["criticalArticles"] for d in division_summaries),
-        "runsToday": int(today_hist.get("runsCount") or 0),
     }
 
     return {
         "success": True,
-        "source": "PYTHON_STOCK_MOVEMENT_50W",
+        "source": "PYTHON_SUKO_WEEKLY_50W",
         "generatedAt": datetime.now(timezone.utc).isoformat(),
         "dateWib": today_wib,
         "kpis": kpis,
@@ -1027,18 +853,19 @@ def build_summary_payload(
         "workerTelemetry": worker_telemetry,
         "divisions": division_summaries,
         "top10ByDivision": top10_by_division,
-        "dailyTrend": daily_trend,
+        "weeklyArchive": weekly_archive[:12],
         "articles": five_div_articles,
         "skuMovements": sku_movements_detail[:600],
     }
 
 
 # ---------------------------------------------------------------------------
-# EKSEKUSI UTAMA 50-WORKER STOCK MOVEMENT CRAWLER
+# EKSEKUSI UTAMA 50-WORKER WEEKLY STOCK MOVEMENT (KHUSUS SUKO)
 # ---------------------------------------------------------------------------
 def run_stock_movement_engine(
     workers: int = 50,
     mode: str = "hybrid",
+    set_base: bool = False,
     rebuild_only: bool = False,
     max_minutes: int = 25,
 ) -> Dict[str, Any]:
@@ -1047,9 +874,10 @@ def run_stock_movement_engine(
     workers = max(4, min(64, int(workers)))
     mode = "per-sku" if str(mode).strip().lower() in ("per-sku", "persku", "strict") else "hybrid"
 
+    action_label = "SET BASE DATA QTY MINGGUAN (TITIK NOL)" if set_base else "TARIK DATA MINGGUAN & HITUNG PERGERAKAN"
     print("=" * 80)
-    print(f"🚀 [REKAP PERGERAKAN STOK ALL SKU — {workers} WORKER PARALEL | MODE: {mode.upper()}]")
-    print(f"📅 Tanggal WIB: {today_wib} | Target: Men Casual, Ladies Casual, SUKO GO, Kids Girl, Kids Boy")
+    print(f"🚀 [SUKO WEEKLY STOCK ENGINE — {workers} WORKER | {action_label} | MODE: {mode.upper()}]")
+    print(f"📅 Tanggal WIB: {today_wib} | Khusus SUKO: Men Casual, Ladies Casual, SUKO GO, Kids Girl, Kids Boy")
     print("=" * 80)
 
     if not is_turso_configured():
@@ -1059,49 +887,50 @@ def run_stock_movement_engine(
     _publish_live_status({
         "status": "running",
         "mode": mode,
+        "setBase": set_base,
         "workers": workers,
         "percent": 5,
         "checkedSkus": 0,
         "totalSkus": 0,
         "changedSkus": 0,
         "speedPerSec": 0,
-        "stageLabel": "Menganalisis seluruh artikel & SKU di database...",
+        "stageLabel": "Menganalisis seluruh artikel & SKU SUKO di database...",
         "startedAt": started_iso,
         "updatedAt": started_iso,
     })
 
-    # 1. Analisis DB Lengkap
     products, db_analysis = load_suko_inventory_from_turso()
-    print(f"📊 [ANALISIS DB]")
-    print(f"   • Total Seluruh DB : {db_analysis['totalDbSkus']:,} SKU | {db_analysis['totalDbArticles']:,} Artikel")
+    print(f"📊 [ANALISIS DB KHUSUS SUKO]")
     print(f"   • Total SUKO di DB : {db_analysis['totalSukoSkus']:,} SKU | {db_analysis['totalSukoArticles']:,} Artikel")
+    print(f"   • Fokus 5 Divisi   : {db_analysis['fiveDivisionsSkus']:,} SKU | {db_analysis['fiveDivisionsArticles']:,} Artikel")
     for dk, dl in TARGET_DIVISIONS:
         info = db_analysis["byDivision"][dk]
         print(f"     - {dl:15s}: {info['skus']:5,} SKU | {info['articles']:4,} Artikel")
     print(f"     - SUKO Lainnya   : {db_analysis['otherSuko']['skus']:5,} SKU | {db_analysis['otherSuko']['articles']:4,} Artikel")
 
-    baseline, today_hist, recent_histories = load_baseline_and_history(today_wib, products)
-    last_stock_map: Dict[str, int] = baseline["lastStockBySku"]
-    today_sku_movs: Dict[str, Dict[str, int]] = today_hist["skuMovements"]
+    # Muat baseline mingguan & arsip mingguan sebelumnya
+    existing_baseline = storage_download_json(BASELINE_STORAGE_PATH) or {}
+    if not isinstance(existing_baseline, dict):
+        existing_baseline = {}
+    weekly_archive = storage_download_json(WEEKLY_ARCHIVE_PATH) or []
+    if not isinstance(weekly_archive, list):
+        weekly_archive = []
 
     total_skus = len(products)
     pinged_skus = 0
     changed_skus = 0
-    run_out_pcs = 0
-    run_in_pcs = 0
     run_status = "REBUILT_FROM_DB"
     session_slots_ready = 0
     worker_shard_summary: List[Dict[str, Any]] = []
+    live_stock_results: Dict[str, int] = {}
 
     if not rebuild_only and total_skus > 0:
         session_slots = min(10, max(4, workers // 5))
         client = MultiSessionStockClient(session_slots=session_slots)
 
-        # Fallback cookie bila login awal sedang melambat
         fallback_cookie = (os.getenv("MDS_SESSION_COOKIE") or "").strip()
         if not fallback_cookie:
             try:
-                from turso_db import storage_download
                 raw_ck = storage_download("secrets/mds_cookie.txt")
                 if raw_ck:
                     fallback_cookie = raw_ck.decode("utf-8", errors="ignore").strip()
@@ -1111,41 +940,38 @@ def run_stock_movement_engine(
         _publish_live_status({
             "status": "running",
             "mode": mode,
+            "setBase": set_base,
             "workers": workers,
             "percent": 10,
             "checkedSkus": 0,
             "totalSkus": total_skus,
             "changedSkus": 0,
             "speedPerSec": 0,
-            "stageLabel": f"Membuka {session_slots} sesi paralel & menyiapkan {workers} worker...",
+            "stageLabel": f"Membuka {session_slots} sesi paralel & menyalakan {workers} worker khusus SUKO...",
             "startedAt": started_iso,
             "updatedAt": datetime.now(timezone.utc).isoformat(),
         })
 
         session_slots_ready = client.init_pool(fallback_cookie=fallback_cookie)
-        print(f"🔐 [MULTI-SESSION POOL] {session_slots_ready}/{session_slots} sesi paralel siap dipakai {workers} worker!")
+        print(f"🔐 [MULTI-SESSION POOL SUKO] {session_slots_ready}/{session_slots} sesi paralel siap dipakai {workers} worker!")
 
-        # Probe koneksi server
         probe_prod = next((p for p in products if p["stok"] > 0), products[0])
         is_online, probe_state = client.probe_online(probe_prod["sku"]) if session_slots_ready > 0 else (False, "NO_SESSION")
 
         if not is_online:
             run_status = f"SERVER_OFFLINE_{probe_state}"
-            print(f"⚠️ Server stok sedang offline / tidak merespons ({probe_state}). Menyusun laporan dari stok tersimpan terakhir.")
+            print(f"⚠️ Server stok SUKO sedang offline / tidak merespons ({probe_state}).")
         else:
-            run_status = "LIVE_PING_COMPLETE"
+            run_status = "BASE_DATA_LOCKED" if set_base else "WEEKLY_COMPARE_COMPLETE"
             now_iso = datetime.now(timezone.utc).isoformat()
-            live_stock_results: Dict[str, int] = {}
             results_lock = threading.Lock()
-            worker_counters = [0] * workers
             offline_events = [0]
             stop_flag = threading.Event()
             last_telemetry_ts = [time.time()]
 
-            def _record_live_qty(sku_k: str, new_q: int, w_idx: int) -> None:
+            def _record_live_qty(sku_k: str, new_q: int) -> None:
                 with results_lock:
                     live_stock_results[sku_k] = int(new_q)
-                    worker_counters[w_idx % workers] += 1
 
             def _maybe_push_progress(stage_txt: str, base_pct: int, span_pct: int, done_n: int, tot_n: int) -> None:
                 now_t = time.time()
@@ -1157,6 +983,7 @@ def run_stock_movement_engine(
                 _publish_live_status({
                     "status": "running",
                     "mode": mode,
+                    "setBase": set_base,
                     "workers": workers,
                     "percent": pct,
                     "checkedSkus": len(live_stock_results),
@@ -1169,8 +996,7 @@ def run_stock_movement_engine(
                 })
 
             if mode == "per-sku":
-                # STRICT PING 1-PER-1 SEMUA SKU DIBAGI RATA KE 50 WORKER!
-                print(f"⚡ [MODE STRICT PER-SKU] Membagi {total_skus:,} SKU ke {workers} worker (~{math.ceil(total_skus/workers)} SKU/worker)...")
+                print(f"⚡ [MODE STRICT PER-SKU SUKO] Membagi {total_skus:,} SKU ke {workers} worker (~{math.ceil(total_skus/workers)} SKU/worker)...")
                 shards: List[List[Dict[str, Any]]] = [[] for _ in range(workers)]
                 for idx_p, p in enumerate(products):
                     shards[idx_p % workers].append(p)
@@ -1190,11 +1016,11 @@ def run_stock_movement_engine(
                                     stop_flag.set()
                             continue
                         if st_c == "ok" and qty_val is not None:
-                            _record_live_qty(p_it["sku"], qty_val, w_id)
+                            _record_live_qty(p_it["sku"], qty_val)
                             ok_local += 1
                         if checked_local % 15 == 0:
                             _maybe_push_progress(
-                                f"50 Worker menelusuri SKU satu per satu ({len(live_stock_results):,}/{total_skus:,} SKU)...",
+                                f"50 Worker menelusuri SKU SUKO satu per satu ({len(live_stock_results):,}/{total_skus:,} SKU)...",
                                 15,
                                 75,
                                 len(live_stock_results),
@@ -1214,9 +1040,6 @@ def run_stock_movement_engine(
                             "matched": ok_loc,
                         })
             else:
-                # MODE HYBRID (SUPER CEPAT):
-                # TAHAP 1: 50 Worker sapu seluruh artikel via checkItemStock (matriks semua warna x size)
-                # TAHAP 2: 50 Worker ping 1-per-1 untuk setiap SKU yang belum ter-cover matriks!
                 art_groups: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
                 orphan_items: List[Dict[str, Any]] = []
                 for p in products:
@@ -1226,15 +1049,9 @@ def run_stock_movement_engine(
                         orphan_items.append(p)
 
                 art_list = list(art_groups.items())
-                art_list.sort(
-                    key=lambda kv: (
-                        0 if any(x["stok"] > 0 for x in kv[1]) else 1,
-                        -len(kv[1]),
-                        kv[0],
-                    )
-                )
+                art_list.sort(key=lambda kv: (0 if any(x["stok"] > 0 for x in kv[1]) else 1, -len(kv[1]), kv[0]))
                 print(
-                    f"⚡ [MODE HYBRID 50-WORKER] Tahap 1: {len(art_list):,} Artikel ({total_skus - len(orphan_items):,} SKU) "
+                    f"⚡ [MODE HYBRID 50-WORKER SUKO] Tahap 1: {len(art_list):,} Artikel ({total_skus - len(orphan_items):,} SKU) "
                     f"+ Tahap 2 Fallback Per-SKU ({len(orphan_items):,} orphan awal)..."
                 )
 
@@ -1267,14 +1084,14 @@ def run_stock_movement_engine(
                         for sib in rows:
                             q_val = _match_matrix_qty(mat_rows, sib.get("color"), sib.get("size"))
                             if q_val is not None:
-                                _record_live_qty(sib["sku"], q_val, w_id)
+                                _record_live_qty(sib["sku"], q_val)
                                 skus_ok += 1
                             else:
                                 with missed_lock:
                                     missed_skus_pool.append(sib)
                         if arts_done % 5 == 0:
                             _maybe_push_progress(
-                                f"50 Worker menyapu matriks artikel ({len(live_stock_results):,}/{total_skus:,} SKU)...",
+                                f"50 Worker menyapu matriks artikel SUKO ({len(live_stock_results):,}/{total_skus:,} SKU)...",
                                 15,
                                 55,
                                 len(live_stock_results),
@@ -1294,7 +1111,6 @@ def run_stock_movement_engine(
                             "matched": s_ok,
                         })
 
-                # TAHAP 2: Ping 1-per-1 semua SKU yang belum ter-cover oleh matriks (prioritas stok > 0 duluan!)
                 dedup_missed: Dict[str, Dict[str, Any]] = {}
                 for m_item in missed_skus_pool:
                     if m_item["sku"] not in live_stock_results:
@@ -1302,7 +1118,7 @@ def run_stock_movement_engine(
                 fallback_list = sorted(dedup_missed.values(), key=lambda x: (0 if x["stok"] > 0 else 1, -x["stok"], x["sku"]))
 
                 if fallback_list and not stop_flag.is_set() and (time.time() - t0) / 60.0 < max_minutes:
-                    print(f"🔄 [TAHAP 2 PER-SKU FALLBACK] 50 Worker mem-ping 1-per-1 sisa {len(fallback_list):,} SKU...")
+                    print(f"🔄 [TAHAP 2 PER-SKU FALLBACK SUKO] 50 Worker mem-ping 1-per-1 sisa {len(fallback_list):,} SKU...")
                     fb_shards: List[List[Dict[str, Any]]] = [[] for _ in range(workers)]
                     for idx_f, fb_it in enumerate(fallback_list):
                         fb_shards[idx_f % workers].append(fb_it)
@@ -1320,11 +1136,11 @@ def run_stock_movement_engine(
                                         stop_flag.set()
                                 continue
                             if st_c == "ok" and q_val is not None:
-                                _record_live_qty(f_it["sku"], q_val, w_id)
+                                _record_live_qty(f_it["sku"], q_val)
                                 hit += 1
                             if hit % 10 == 0:
                                 _maybe_push_progress(
-                                    f"Tahap 2: 50 Worker ping 1-per-1 sisa SKU ({len(live_stock_results):,}/{total_skus:,} SKU)...",
+                                    f"Tahap 2: 50 Worker ping 1-per-1 sisa SKU SUKO ({len(live_stock_results):,}/{total_skus:,} SKU)...",
                                     70,
                                     20,
                                     len(live_stock_results),
@@ -1335,58 +1151,95 @@ def run_stock_movement_engine(
                     with ThreadPoolExecutor(max_workers=workers) as ex:
                         list(ex.map(lambda p_arg: _worker_fb_shard(p_arg[0], p_arg[1]), enumerate(fb_shards)))
 
-            # Hitung delta pergerakan & perbarui stok produk
             pinged_skus = len(live_stock_results)
             if stop_flag.is_set():
                 run_status = "PARTIAL_SERVER_OFFLINE"
 
+            # Perbarui stok berubah ke Turso DB `Product` (delta-only)
             stock_db_updates: List[Tuple[int, str, str]] = []
             for p in products:
                 sku = p["sku"]
-                if sku not in live_stock_results:
-                    continue
-                new_q = int(live_stock_results[sku])
-                prev_q = int(last_stock_map.get(sku, p["stok"]))
-                db_old_q = int(p["stok"])
-
-                if new_q != prev_q:
-                    delta = new_q - prev_q
-                    mv = today_sku_movs.setdefault(sku, {"out": 0, "in": 0, "lastStock": new_q})
-                    if delta < 0:
-                        qty_out = abs(delta)
-                        if prev_q > 0 and new_q >= 0 and qty_out <= MAX_NORMAL_SINGLE_SKU_OUT:
-                            mv["out"] = int(mv.get("out") or 0) + qty_out
-                            run_out_pcs += qty_out
-                    elif delta > 0:
-                        mv["in"] = int(mv.get("in") or 0) + delta
-                        run_in_pcs += delta
-                    mv["lastStock"] = new_q
-                    last_stock_map[sku] = new_q
-
-                if new_q != db_old_q:
-                    p["stok"] = new_q
-                    stock_db_updates.append((new_q, now_iso, sku))
-                    changed_skus += 1
+                if sku in live_stock_results:
+                    new_q = int(live_stock_results[sku])
+                    if new_q != int(p["stok"]):
+                        p["stok"] = new_q
+                        stock_db_updates.append((new_q, now_iso, sku))
+                        changed_skus += 1
 
             if stock_db_updates:
                 saved_n = flush_stock_deltas_to_turso(stock_db_updates)
-                print(f"💾 [TURSO DELTA WRITE] {saved_n:,} SKU berubah stok berhasil diperbarui di DB.")
+                print(f"💾 [TURSO DELTA WRITE] {saved_n:,} SKU SUKO berubah stok diperbarui di DB.")
 
-            today_hist["runsCount"] = int(today_hist.get("runsCount") or 0) + 1
-            today_hist["updatedAt"] = now_iso
-            baseline["updatedAt"] = now_iso
+            # Kelola siklus Base Data Mingguan
+            has_existing_base = bool(existing_baseline.get("baseStockBySku"))
+            if set_base or not has_existing_base:
+                # Jika sebelumnya sudah ada perbandingan mingguan, arsipkan dulu sebelum reset base baru!
+                if has_existing_base and int(existing_baseline.get("compareRunsCount") or 0) > 0:
+                    prev_summary = storage_download_json(SUMMARY_STORAGE_PATH)
+                    if isinstance(prev_summary, dict) and prev_summary.get("kpis"):
+                        pk = prev_summary["kpis"]
+                        weekly_archive.insert(0, {
+                            "baseDateWib": pk.get("baseDateWib"),
+                            "comparedDateWib": pk.get("dateWib"),
+                            "baseCapturedAt": pk.get("baseCapturedAt"),
+                            "lastComparedAt": pk.get("lastComparedAt"),
+                            "totalBaseStock": pk.get("totalBaseStock", 0),
+                            "totalCurrentStock": pk.get("totalCurrentStock", 0),
+                            "weekOut": pk.get("weekOut", 0),
+                            "weekIn": pk.get("weekIn", 0),
+                            "divisions": prev_summary.get("divisions", []),
+                        })
+                        weekly_archive = weekly_archive[:12]
+                        storage_upload(
+                            WEEKLY_ARCHIVE_PATH,
+                            json.dumps(weekly_archive, separators=(",", ":"), ensure_ascii=False).encode("utf-8"),
+                            content_type="application/json",
+                        )
 
-            # Simpan baseline & arsip harian ke Turso Storage
+                new_base_map = {p["sku"]: int(p["stok"]) for p in products}
+                existing_baseline = {
+                    "brandScope": "SUKO",
+                    "baseDateWib": today_wib,
+                    "baseCapturedAt": now_iso,
+                    "lastComparedAt": None,
+                    "compareRunsCount": 0,
+                    "baseTotalSkus": len(new_base_map),
+                    "baseTotalQty": sum(max(0, v) for v in new_base_map.values()),
+                    "baseStockBySku": new_base_map,
+                }
+                print(
+                    f"📌 [BASE DATA QTY DIKUNCI] Tanggal {today_wib} | "
+                    f"{len(new_base_map):,} SKU SUKO | Total Base Qty: {existing_baseline['baseTotalQty']:,} pcs"
+                )
+            else:
+                # Mode Perbandingan Mingguan: jaga baseStockBySku tetap terkunci, naikkan compareRunsCount
+                base_map = existing_baseline.get("baseStockBySku") or {}
+                for p in products:
+                    if p["sku"] not in base_map:
+                        base_map[p["sku"]] = int(p["stok"])
+                existing_baseline["baseStockBySku"] = base_map
+                existing_baseline["lastComparedAt"] = now_iso
+                existing_baseline["compareRunsCount"] = int(existing_baseline.get("compareRunsCount") or 0) + 1
+
             storage_upload(
                 BASELINE_STORAGE_PATH,
-                json.dumps(baseline, separators=(",", ":"), ensure_ascii=False).encode("utf-8"),
+                json.dumps(existing_baseline, separators=(",", ":"), ensure_ascii=False).encode("utf-8"),
                 content_type="application/json",
             )
-            storage_upload(
-                f"{HISTORY_STORAGE_PREFIX}/{today_wib}.json",
-                json.dumps(today_hist, separators=(",", ":"), ensure_ascii=False).encode("utf-8"),
-                content_type="application/json",
-            )
+    elif not existing_baseline.get("baseStockBySku"):
+        # Jika rebuild_only tapi belum ada baseline sama sekali, seed dari DB
+        now_iso = datetime.now(timezone.utc).isoformat()
+        new_base_map = {p["sku"]: int(p["stok"]) for p in products}
+        existing_baseline = {
+            "brandScope": "SUKO",
+            "baseDateWib": today_wib,
+            "baseCapturedAt": now_iso,
+            "lastComparedAt": None,
+            "compareRunsCount": 0,
+            "baseTotalSkus": len(new_base_map),
+            "baseTotalQty": sum(max(0, v) for v in new_base_map.values()),
+            "baseStockBySku": new_base_map,
+        }
 
     elapsed_sec = round(time.time() - t0, 2)
     worker_shard_summary.sort(key=lambda x: x["workerId"])
@@ -1394,25 +1247,23 @@ def run_stock_movement_engine(
         "workersConfigured": workers,
         "sessionSlotsActive": session_slots_ready,
         "mode": mode,
+        "setBase": set_base,
         "status": run_status,
         "totalTargetSkus": total_skus,
         "pingedSkus": pinged_skus,
         "coveragePct": round((pinged_skus / max(1, total_skus)) * 100, 1) if pinged_skus > 0 else 0.0,
         "changedSkus": changed_skus,
-        "runStockOutPcs": run_out_pcs,
-        "runStockInPcs": run_in_pcs,
         "elapsedSec": elapsed_sec,
         "speedSkusPerSec": round(pinged_skus / max(0.1, elapsed_sec), 1) if pinged_skus > 0 else 0.0,
         "completedAt": datetime.now(timezone.utc).isoformat(),
         "shardsSample": worker_shard_summary[:10],
     }
 
-    summary = build_summary_payload(
+    summary = build_weekly_summary_payload(
         products=products,
         db_analysis=db_analysis,
-        baseline=baseline,
-        today_hist=today_hist,
-        recent_histories=recent_histories,
+        baseline=existing_baseline,
+        weekly_archive=weekly_archive,
         worker_telemetry=worker_telemetry,
     )
 
@@ -1420,9 +1271,11 @@ def run_stock_movement_engine(
     storage_upload(SUMMARY_STORAGE_PATH, summary_bytes, content_type="application/json")
     print(f"📤 [STORAGE CDN] Unggah {SUMMARY_STORAGE_PATH} ({len(summary_bytes) / 1024:.1f} KB)")
 
+    kpis = summary["kpis"]
     _publish_live_status({
         "status": "done",
         "mode": mode,
+        "setBase": set_base,
         "workers": workers,
         "percent": 100,
         "checkedSkus": pinged_skus if not rebuild_only else total_skus,
@@ -1430,10 +1283,9 @@ def run_stock_movement_engine(
         "changedSkus": changed_skus,
         "speedPerSec": worker_telemetry["speedSkusPerSec"],
         "stageLabel": (
-            f"Selesai dalam {elapsed_sec:.1f}d • {pinged_skus:,}/{total_skus:,} SKU dicek • "
-            f"Keluar -{run_out_pcs:,} pcs / Masuk +{run_in_pcs:,} pcs"
-            if not rebuild_only
-            else f"Ringkasan 5 divisi siap ({total_skus:,} SKU dianalisis)"
+            f"Base Data Qty SUKO dikunci ({kpis['totalBaseStock']:,} pcs di 5 divisi • {elapsed_sec:.1f}d). Siap dibandingkan Senin pagi!"
+            if set_base
+            else f"Selesai dalam {elapsed_sec:.1f}d • Keluar -{kpis['weekOut']:,} pcs / Masuk +{kpis['weekIn']:,} pcs sejak Base {kpis['baseDateWib']}"
         ),
         "startedAt": started_iso,
         "updatedAt": datetime.now(timezone.utc).isoformat(),
@@ -1441,25 +1293,27 @@ def run_stock_movement_engine(
 
     print("=" * 80)
     print(
-        f"✅ SELESAI REKAP PERGERAKAN STOK ({elapsed_sec:.1f}s) | Status: {run_status} | "
+        f"✅ SELESAI SUKO WEEKLY ENGINE ({elapsed_sec:.1f}s) | Status: {run_status} | "
         f"Ping: {pinged_skus:,}/{total_skus:,} SKU ({worker_telemetry['speedSkusPerSec']} SKU/s) | "
-        f"Keluar: -{run_out_pcs:,} pcs | Masuk: +{run_in_pcs:,} pcs"
+        f"Base Qty 5 Divisi: {kpis['totalBaseStock']:,} pcs | Keluar: -{kpis['weekOut']:,} pcs | Masuk: +{kpis['weekIn']:,} pcs"
     )
     print("=" * 80)
     return summary
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="50-Worker Parallel Stock Movement & Top 10 Engine")
+    parser = argparse.ArgumentParser(description="50-Worker SUKO Weekly Stock Movement & Top 10 Engine")
     parser.add_argument("--workers", type=int, default=50, help="Jumlah worker paralel (default 50)")
-    parser.add_argument("--mode", type=str, default="hybrid", choices=["hybrid", "per-sku"], help="Mode ping: hybrid (cepat) atau per-sku (1-per-1)")
-    parser.add_argument("--rebuild-only", action="store_true", help="Susun ulang summary JSON dari DB & riwayat tanpa ping server")
+    parser.add_argument("--mode", type=str, default="hybrid", choices=["hybrid", "per-sku"], help="Mode ping: hybrid atau per-sku")
+    parser.add_argument("--set-base", action="store_true", help="Kunci hasil tarikan live sebagai Base Data Qty baru (mulai minggu baru dari 0)")
+    parser.add_argument("--rebuild-only", action="store_true", help="Susun ulang summary JSON dari DB & baseline tanpa ping server")
     parser.add_argument("--minutes", type=int, default=25, help="Batas durasi maksimal dalam menit")
     args = parser.parse_args()
 
     run_stock_movement_engine(
         workers=args.workers,
         mode=args.mode,
+        set_base=args.set_base,
         rebuild_only=args.rebuild_only,
         max_minutes=args.minutes,
     )
