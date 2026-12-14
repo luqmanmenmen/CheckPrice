@@ -24,7 +24,7 @@ on:
           - suko-stock
           - muku-stock
           - photos
-          - suko-sales
+          - stock-movement
           - promo
           - upcoming-promo
           - catalog
@@ -45,14 +45,19 @@ on:
         required: false
         default: ''
         type: string
-      sales_date:
-        description: 'Tanggal buku sales YYYY-MM-DD (opsional, mis. susulan kemarin jika lupa tarik sales)'
+      movement_mode:
+        description: 'Mode ping 50 worker: hybrid (cepat matriks+fallback) atau per-sku (1-per-1 semua SKU)'
         required: false
-        default: ''
+        default: 'hybrid'
+        type: string
+      workers:
+        description: 'Jumlah worker paralel (default 50)'
+        required: false
+        default: '50'
         type: string
 
   repository_dispatch:
-    types: [trigger-sync-engine, trigger-scrab, trigger-mds-bisa, trigger-muku-scrab, trigger-stock-only, trigger-suko-stock, trigger-muku-stock, trigger-suko-sales, trigger-photos, trigger-promo, trigger-upcoming-promo, trigger-catalog, trigger-analytics]
+    types: [trigger-sync-engine, trigger-scrab, trigger-mds-bisa, trigger-muku-scrab, trigger-stock-only, trigger-suko-stock, trigger-muku-stock, trigger-stock-movement, trigger-photos, trigger-promo, trigger-upcoming-promo, trigger-catalog, trigger-analytics]
 
 concurrency:
   group: retail-sync-group
@@ -148,19 +153,23 @@ jobs:
           GITHUB_RUN_ID: ${{ github.run_id }}
           GITHUB_RUN_NUMBER: ${{ github.run_number }}
 
-      - name: ⚡ [KATEGORI 2 - UPDATE STOCK & SALES SUKO] Turbo Matrix Stock & Rekap Penjualan SUKO
-        if: ${{ github.event.inputs.action == 'stock-only' || github.event.inputs.action == 'suko-stock' || github.event.inputs.action == 'suko-sales' || github.event.inputs.action == 'all' || github.event.action == 'trigger-stock-only' || github.event.action == 'trigger-suko-stock' || github.event.action == 'trigger-suko-sales' || github.event.action == 'trigger-sync-engine' }}
+      - name: 📊 [KATEGORI 2M - REKAP PERGERAKAN STOK 50-WORKER & TOP 10] Ping All SKU SUKO (5 Divisi)
+        if: ${{ github.event.inputs.action == 'stock-movement' || github.event.action == 'trigger-stock-movement' }}
         run: |
-          SALES_DATE="${{ github.event.inputs.sales_date }}"
-          SALES_DATE_FLAG=""
-          if [ -n "$SALES_DATE" ]; then
-            SALES_DATE_FLAG="--sales-date=$SALES_DATE"
-          fi
-          if [ "${{ github.event.inputs.action }}" = "suko-sales" ] || [ "${{ github.event.action }}" = "trigger-suko-sales" ]; then
-            python -u python-engine/runner_guardian.py --step "KATEGORI 2: Tarik Sales & Stok SUKO Cepat" --action "suko-sales" --max-retries 3 -- python python-engine/morning_full_sweep.py --account=suko --suko-sales-only --minutes=20 $SALES_DATE_FLAG
-          else
-            python -u python-engine/runner_guardian.py --step "KATEGORI 2: Update Stock Live SUKO (Turbo Matrix)" --action "${{ github.event.inputs.action || github.event.action || 'all' }}" --max-retries 3 -- python python-engine/morning_full_sweep.py --account=suko --stock-only --minutes=15 $SALES_DATE_FLAG
-          fi
+          MV_MODE="${{ github.event.inputs.movement_mode || 'hybrid' }}"
+          MV_WORKERS="${{ github.event.inputs.workers || '50' }}"
+          python -u python-engine/runner_guardian.py --step "KATEGORI 2M: Rekap Pergerakan Stok 50-Worker (5 Divisi + Top 10)" --action "stock-movement" --max-retries 2 -- python python-engine/stock_movement_engine.py --workers="$MV_WORKERS" --mode="$MV_MODE" --minutes=25
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          MDS_SESSION_COOKIE: ${{ github.event.inputs.session_cookie || secrets.MDS_SESSION_COOKIE }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_RUN_NUMBER: ${{ github.run_number }}
+
+      - name: ⚡ [KATEGORI 2 - UPDATE STOCK SUKO] Turbo Matrix Stock SUKO
+        if: ${{ github.event.inputs.action == 'stock-only' || github.event.inputs.action == 'suko-stock' || github.event.inputs.action == 'all' || github.event.action == 'trigger-stock-only' || github.event.action == 'trigger-suko-stock' || github.event.action == 'trigger-sync-engine' }}
+        run: |
+          python -u python-engine/runner_guardian.py --step "KATEGORI 2: Update Stock Live SUKO (Turbo Matrix)" --action "${{ github.event.inputs.action || github.event.action || 'all' }}" --max-retries 3 -- python python-engine/morning_full_sweep.py --account=suko --stock-only --minutes=15
         env:
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
@@ -231,7 +240,7 @@ jobs:
           GITHUB_RUN_NUMBER: ${{ github.run_number }}
 
       - name: 🧠 [KATEGORI 4 - CATALOG BRAIN & OFFLINE SNAPSHOT] Susun CatalogArticle + Kompilasi DB Offline .json.gz
-        if: ${{ (success() && github.event.inputs.action != 'analytics' && github.event.inputs.action != 'trigger-analytics' && github.event.inputs.action != 'upcoming-promo' && github.event.inputs.action != 'trigger-upcoming-promo' && github.event.inputs.action != 'suko-sales' && github.event.action != 'trigger-suko-sales') || github.event.inputs.action == 'catalog' || github.event.action == 'trigger-catalog' }}
+        if: ${{ (success() && github.event.inputs.action != 'analytics' && github.event.inputs.action != 'trigger-analytics' && github.event.inputs.action != 'upcoming-promo' && github.event.inputs.action != 'trigger-upcoming-promo' && github.event.inputs.action != 'stock-movement' && github.event.action != 'trigger-stock-movement') || github.event.inputs.action == 'catalog' || github.event.action == 'trigger-catalog' }}
         run: |
           if [ -n "$TURSO_DATABASE_URL" ]; then
             STOCK_ONLY_FLAG=""

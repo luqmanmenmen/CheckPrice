@@ -2501,22 +2501,19 @@ def execute_live_stock_sync(
             "SUCCESS",
         )
 
-    # Langsung segarkan JSON matang CDN (0 beban RAM Postgres saat halaman Laporan Sales dibuka!)
+    # Segarkan JSON matang Pergerakan Stok & Saran PO (0 beban RAM Vercel)
     try:
         import run_admin_analytics
-        from build_offline_snapshot import _connect_postgres, _storage_upload, _supabase_credentials
+        import stock_movement_engine
+        from build_offline_snapshot import _connect_postgres
         conn_an = _connect_postgres()
-        s_url, s_key = _supabase_credentials()
         try:
             run_admin_analytics.generate_po_suggestions(conn_an)
-            sales_payload = run_admin_analytics.build_sales_report_summary_payload(conn_an)
-            sales_bytes = json.dumps(sales_payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-            _storage_upload(s_url, s_key, "analytics/sales-report-summary.json", sales_bytes, "application/json", "max-age=300")
-            print(f"   📊 [ANALYTICS CDN] analytics/sales-report-summary.json diperbarui ({len(sales_bytes)/1024:.1f} KB)")
         finally:
             conn_an.close()
+        stock_movement_engine.run_stock_movement_engine(rebuild_only=True)
     except Exception as an_err:
-        print(f"⚠️ Lewati refresh analytics CDN otomatis: {an_err}")
+        print(f"⚠️ Lewati refresh analytics pergerakan stok otomatis: {an_err}")
     print("\n" + "=" * 80)
     print(f"🎉 SELESAI UPDATE STOK & SALES SUKO! Terperiksa: {checked_count:,} SKU | Diperbarui: {changed_count:,} SKU | Terjual: {sold_qty:,} pcs (Rp {sold_omzet:,.0f})")
     print("=" * 80 + "\n")
@@ -2957,8 +2954,6 @@ if __name__ == "__main__":
         print("🗺️ Mengekspor seluruh jalur mapping 84.763+ SKU dari Supabase ke mapped_sku_paths.json.gz...")
         cat, _, _ = load_existing_catalog_full()
         save_mapped_paths_registry(cat)
-    elif "--suko-sales-only" in args:
-        execute_live_stock_sync(max_minutes=max_min_arg or 45, suko_sales_only=True, sales_date=sales_date_arg)
     elif "--stock-only" in args:
         execute_live_stock_sync(max_minutes=max_min_arg or 45, suko_sales_only=False, sales_date=sales_date_arg)
     elif "--census-sku" in args or "--brutal" in args or "--run-once" in args or "--force" in args or "--upc-first" in args or custom_range_arg or is_gh_actions:

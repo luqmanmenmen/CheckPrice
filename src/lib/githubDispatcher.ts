@@ -5,7 +5,7 @@
  * Mengirim sinyal `workflow_dispatch` ke `.github/workflows/retail-sync-engine.yml`
  * untuk 4 Kategori Utama:
  * 1. KATEGORI 1 — SCRAB (`scrab` | `mds-bisa` | `muku-scrab` | `photos`)
- * 2. KATEGORI 2 — TURBO MATRIX STOCK (`stock-only` | `suko-stock` | `muku-stock` | `suko-sales`)
+ * 2. KATEGORI 2 — TURBO MATRIX STOCK & PERGERAKAN 50-WORKER (`stock-only` | `suko-stock` | `muku-stock` | `stock-movement`)
  * 3. KATEGORI 3 — UPDATE PROMO EMAIL (`promo` | `upcoming-promo`)
  * 4. KATEGORI 4 — CATALOG BRAIN & SNAPSHOT (`catalog` | `analytics` | `all`)
  * ============================================================================
@@ -19,18 +19,20 @@ const REPO_OWNER = 'luqmanmenmen';
 const REPO_NAME = 'CheckPrice';
 const WORKFLOW_ID = 'retail-sync-engine.yml';
 
-export type SyncActionType = 'scrab' | 'mds-bisa' | 'muku-scrab' | 'stock-only' | 'suko-stock' | 'muku-stock' | 'photos' | 'suko-sales' | 'promo' | 'upcoming-promo' | 'catalog' | 'analytics' | 'all';
+export type SyncActionType = 'scrab' | 'mds-bisa' | 'muku-scrab' | 'stock-only' | 'suko-stock' | 'muku-stock' | 'stock-movement' | 'photos' | 'promo' | 'upcoming-promo' | 'catalog' | 'analytics' | 'all';
 
 export async function dispatchToGitHubRunner(params: {
   action: SyncActionType;
   force?: boolean;
   promoUrl?: string;
   sessionCookie?: string;
-  salesDate?: string;
+  movementMode?: 'hybrid' | 'per-sku';
+  workers?: number;
   userId?: string | null;
 }) {
-  const { action, force = true, promoUrl = '', sessionCookie = '', salesDate = '', userId = null } = params;
-  const cleanSalesDate = /^\d{4}-\d{2}-\d{2}$/.test(salesDate.trim()) ? salesDate.trim() : '';
+  const { action, force = true, promoUrl = '', sessionCookie = '', movementMode = 'hybrid', workers = 50, userId = null } = params;
+  const cleanMode = movementMode === 'per-sku' ? 'per-sku' : 'hybrid';
+  const cleanWorkers = String(Math.max(4, Math.min(64, Number(workers) || 50)));
 
   let githubToken = process.env.GITHUB_TOKEN || process.env.GH_PAT;
 
@@ -47,7 +49,31 @@ export async function dispatchToGitHubRunner(params: {
   }
 
   if (!githubToken) {
-    return {
+    if (action === 'stock-movement') {
+    try {
+      const { writeTursoStorage } = await import('@/lib/tursoStorage');
+      const nowIso = new Date().toISOString();
+      await writeTursoStorage(
+        'logs/stock-movement-live.json',
+        JSON.stringify({
+          status: 'queued',
+          mode: cleanMode,
+          workers: Number(cleanWorkers),
+          percent: 3,
+          checkedSkus: 0,
+          totalSkus: 0,
+          changedSkus: 0,
+          speedPerSec: 0,
+          stageLabel: `Menyalakan ${cleanWorkers} Worker paralel (${cleanMode === 'per-sku' ? 'Ping 1-per-1 Semua SKU' : 'Turbo Matrix + Fallback Per-SKU'})...`,
+          startedAt: nowIso,
+          updatedAt: nowIso,
+        }),
+        'application/json'
+      );
+    } catch {}
+  }
+
+  return {
       ok: false,
       status: 400,
       payload: {
@@ -63,7 +89,7 @@ export async function dispatchToGitHubRunner(params: {
   let mdsCookie = sessionCookie;
   const isMukuAction = action === 'muku-scrab' || action === 'muku-stock';
   const cookiePath = isMukuAction ? 'secrets/mds_cookie_muku.txt' : 'secrets/mds_cookie.txt';
-  if (!mdsCookie && (isMukuAction || action === 'scrab' || action === 'mds-bisa' || action === 'stock-only' || action === 'suko-stock' || action === 'suko-sales' || action === 'all')) {
+  if (!mdsCookie && (isMukuAction || action === 'scrab' || action === 'mds-bisa' || action === 'stock-only' || action === 'suko-stock' || action === 'stock-movement' || action === 'all')) {
     try {
       const savedCookie = await readTursoStorageText(cookiePath);
       if (savedCookie && savedCookie.trim()) {
@@ -91,14 +117,39 @@ export async function dispatchToGitHubRunner(params: {
         promo_url: promoUrl,
         force: String(force),
         session_cookie: mdsCookie,
-        sales_date: cleanSalesDate,
+        movement_mode: cleanMode,
+        workers: cleanWorkers,
       },
     }),
   });
 
   if (!ghRes.ok) {
     const errText = await ghRes.text();
-    return {
+    if (action === 'stock-movement') {
+    try {
+      const { writeTursoStorage } = await import('@/lib/tursoStorage');
+      const nowIso = new Date().toISOString();
+      await writeTursoStorage(
+        'logs/stock-movement-live.json',
+        JSON.stringify({
+          status: 'queued',
+          mode: cleanMode,
+          workers: Number(cleanWorkers),
+          percent: 3,
+          checkedSkus: 0,
+          totalSkus: 0,
+          changedSkus: 0,
+          speedPerSec: 0,
+          stageLabel: `Menyalakan ${cleanWorkers} Worker paralel (${cleanMode === 'per-sku' ? 'Ping 1-per-1 Semua SKU' : 'Turbo Matrix + Fallback Per-SKU'})...`,
+          startedAt: nowIso,
+          updatedAt: nowIso,
+        }),
+        'application/json'
+      );
+    } catch {}
+  }
+
+  return {
       ok: false,
       status: ghRes.status,
       payload: {
@@ -115,8 +166,8 @@ export async function dispatchToGitHubRunner(params: {
     'stock-only': 'STOCK_SYNC_TRIGGER',
     'suko-stock': 'SUKO_STOCK_TRIGGER',
     'muku-stock': 'MUKU_STOCK_TRIGGER',
+    'stock-movement': 'STOCK_MOVEMENT_50W_TRIGGER',
     'photos': 'PHOTO_SYNC_TRIGGER',
-    'suko-sales': 'MDS_SALES_SYNC_TRIGGER',
     'promo': 'PROMO_SYNC_TRIGGER',
     'upcoming-promo': 'UPCOMING_POP_DRAFT_TRIGGER',
     'catalog': 'CATALOG_BUNDLE_TRIGGER',
@@ -129,10 +180,10 @@ export async function dispatchToGitHubRunner(params: {
     'mds-bisa': `KATEGORI 1A: Scrab Data & Barcode SUKO Saja [v${APP_VERSION}]`,
     'muku-scrab': `KATEGORI 1D: Scrab Produk Mu+Ku + Stok Turbo Matrix + Foto [v${APP_VERSION}]`,
     'stock-only': `KATEGORI 2: Update Stock Semua (SUKO + Mu+Ku • Turbo Matrix) [v${APP_VERSION}]`,
-    'suko-stock': `KATEGORI 2A: Update Stock SUKO Saja (Turbo Matrix + Sales) [v${APP_VERSION}]`,
+    'suko-stock': `KATEGORI 2A: Update Stock SUKO Saja (Turbo Matrix) [v${APP_VERSION}]`,
     'muku-stock': `KATEGORI 2B: Update Stock Mu+Ku Saja (Turbo Matrix + Promo Live) [v${APP_VERSION}]`,
+    'stock-movement': `KATEGORI 2M: Rekap Pergerakan Stok 50-Worker & Top 10 (5 Divisi) [v${APP_VERSION}]`,
     'photos': `KATEGORI 1C: Brutal Scrab Foto 7-Jalur & Pulihkan URL 404 [v${APP_VERSION}]`,
-    'suko-sales': `KATEGORI 2: Tarik Sales & Stok Cepat SUKO (Turso Cloud) [v${APP_VERSION}]`,
     'promo': `KATEGORI 3: Update Promo Email (Parser + Gemini AI) [v${APP_VERSION}]`,
     'upcoming-promo': `KATEGORI 6: Persiapan POP H-2/H-1 (Aman, Tidak Ubah Promo Berjalan) [v${APP_VERSION}]`,
     'catalog': `KATEGORI 4: Catalog Brain & Offline Snapshot (.json.gz) [v${APP_VERSION}]`,
@@ -177,6 +228,30 @@ export async function dispatchToGitHubRunner(params: {
       await writeTursoStorage(
         'logs/promo-sync-live.json',
         JSON.stringify(payloadLive),
+        'application/json'
+      );
+    } catch {}
+  }
+
+  if (action === 'stock-movement') {
+    try {
+      const { writeTursoStorage } = await import('@/lib/tursoStorage');
+      const nowIso = new Date().toISOString();
+      await writeTursoStorage(
+        'logs/stock-movement-live.json',
+        JSON.stringify({
+          status: 'queued',
+          mode: cleanMode,
+          workers: Number(cleanWorkers),
+          percent: 3,
+          checkedSkus: 0,
+          totalSkus: 0,
+          changedSkus: 0,
+          speedPerSec: 0,
+          stageLabel: `Menyalakan ${cleanWorkers} Worker paralel (${cleanMode === 'per-sku' ? 'Ping 1-per-1 Semua SKU' : 'Turbo Matrix + Fallback Per-SKU'})...`,
+          startedAt: nowIso,
+          updatedAt: nowIso,
+        }),
         'application/json'
       );
     } catch {}

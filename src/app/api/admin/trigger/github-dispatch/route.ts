@@ -44,18 +44,19 @@ export async function POST(req: Request) {
   try {
     const body = await req.json().catch(() => ({}));
     const rawAction = String(body.action || 'all').trim() as SyncActionType;
-    const validActions: SyncActionType[] = ['scrab', 'mds-bisa', 'muku-scrab', 'stock-only', 'suko-stock', 'muku-stock', 'photos', 'suko-sales', 'promo', 'upcoming-promo', 'catalog', 'analytics', 'all'];
+    const validActions: SyncActionType[] = ['scrab', 'mds-bisa', 'muku-scrab', 'stock-only', 'suko-stock', 'muku-stock', 'stock-movement', 'photos', 'promo', 'upcoming-promo', 'catalog', 'analytics', 'all'];
     const action: SyncActionType = validActions.includes(rawAction) ? rawAction : 'all';
 
-    const rawSalesDate = typeof body.salesDate === 'string' ? body.salesDate.trim() : typeof body.sales_date === 'string' ? body.sales_date.trim() : '';
-    const cleanSalesDate = /^\d{4}-\d{2}-\d{2}$/.test(rawSalesDate) ? rawSalesDate : '';
+    const movementMode = body.movementMode === 'per-sku' || body.mode === 'per-sku' ? 'per-sku' : 'hybrid';
+    const workers = Math.max(4, Math.min(64, Number(body.workers) || 50));
 
     const result = await dispatchToGitHubRunner({
       action,
       force: body.force !== false,
       promoUrl: body.promo_url || body.explicitUrl || '',
       sessionCookie: body.session_cookie || '',
-      salesDate: cleanSalesDate,
+      movementMode,
+      workers,
       userId: user?.id || null,
     });
 

@@ -7,8 +7,9 @@ Disk IO tinggi / N+1 query / risiko timeout:
   1. --clean-promo : Pembersihan promo expired WIB + sinkronisasi CatalogArticle bila berubah.
   2. --generate-po : Kalkulasi Safety Stock / Min-Max Saran PO dalam 1 SQL atomik.
   3. --analytics   : Kompilasi JSON matang:
-       - analytics/promo-analysis.json     (untuk /api/admin/promo-analysis)
-       - analytics/sales-report-summary.json (untuk /api/admin/sales-report)
+       - analytics/promo-analysis.json       (untuk /api/admin/promo-analysis)
+       - analytics/stock-movement-summary.json (untuk /api/admin/stock-movement)
+       - analytics/sku-audit-pivot.json      (untuk Pivot Audit Master Control)
      dan mengunggahnya ke Supabase Storage CDN (`excel-uploads/analytics/*.json`)
      sehingga API Vercel murni hanya membaca file jadi (< 40ms, ~0 Disk IO Postgres).
 =============================================================================
@@ -326,207 +327,6 @@ def build_promo_analysis_payload(conn) -> Dict[str, Any]:
     }
 
 
-def build_sales_report_summary_payload(conn) -> Dict[str, Any]:
-    """
-    Pre-compute agregasi Laporan Sales 100% di RAM Python menggunakan Index Scan ketat (`WHERE stok > 0` ~5.956 baris
-    + tabel kecil `DailySales`). Menghindari 4x Full Table Scan 310rb baris -> Hemat 99% Disk IO & 0 RAM Supabase!
-    """
-    cur = conn.cursor()
-
-    # 1. Total katalog + promo aktif dari CatalogArticle
-    if getattr(conn, "is_turso", False):
-        cur.execute('SELECT COUNT(*) FROM "Product"')
-        total_products = int((cur.fetchone() or [0])[0] or 0)
-        cur.execute('SELECT COUNT(*) FROM "CatalogArticle" WHERE "articleHasPromo" = 1')
-        total_with_promo = int((cur.fetchone() or [0])[0] or 0)
-    else:
-        cur.execute("SELECT GREATEST(reltuples::bigint, 0) FROM pg_class WHERE relname = 'Product' LIMIT 1")
-        total_products = int((cur.fetchone() or [0])[0] or 0)
-        cur.execute('SELECT COUNT(*) FROM "CatalogArticle" WHERE "articleHasPromo" = true')
-        total_with_promo = int((cur.fetchone() or [0])[0] or 0)
-
-    # 2. Tarik HANYA SKU SUKO/aktif dengan stok > 0 (~5.956 baris via index Product_stok_sku_idx -> < 200ms!)
-    cur.execute(
-        '''
-        SELECT id, sku, description, article, dept, brand, "hargaNormal", "hargaPromo",
-               diskon, stok, day_sales_unit, day_sales_retail,
-               sales_wtd, sales_wtd_retail, sales_mtd, sales_mtd_retail,
-               sales_ytd, sales_ytd_retail, eoh_retail, bom_unit, boy_unit, boy_retail
-        FROM "Product"
-        WHERE stok > 0
-        '''
-    )
-    rows_by_id: Dict[int, Dict[str, Any]] = {}
-    for r in cur.fetchall():
-        rows_by_id[int(r[0])] = {
-            "id": int(r[0]), "sku": r[1], "description": r[2] or "", "article": r[3],
-            "dept": (r[4] or "SUKO LAINNYA").strip(), "brand": r[5] or "",
-            "hargaNormal": float(r[6] or 0), "hargaPromo": float(r[7]) if r[7] is not None else None,
-            "diskon": r[8], "stok": int(r[9] or 0),
-            "day_sales_unit": int(r[10] or 0), "day_sales_retail": float(r[11] or 0),
-            "sales_wtd": int(r[12] or 0), "sales_wtd_retail": float(r[13] or 0),
-            "sales_mtd": int(r[14] or 0), "sales_mtd_retail": float(r[15] or 0),
-            "sales_ytd": int(r[16] or 0), "sales_ytd_retail": float(r[17] or 0),
-            "eoh_retail": float(r[18] or 0), "bom_unit": int(r[19] or 0),
-            "boy_unit": int(r[20] or 0), "boy_retail": float(r[21] or 0),
-        }
-
-    # 3. Tarik SKU yang terjual namun stoknya kini 0 (via DailySales -> index PK!) agar tidak hilang dari Top 10 & Stok Kritis (0 pcs)
-    cur.execute('SELECT DISTINCT "productId" FROM "DailySales"')
-    sold_pids = [int(r[0]) for r in cur.fetchall() if int(r[0]) not in rows_by_id]
-    if sold_pids:
-        sold_rows = []
-        if getattr(conn, "is_turso", False):
-            for i in range(0, len(sold_pids), 400):
-                chunk = sold_pids[i : i + 400]
-                ph = ", ".join(["?"] * len(chunk))
-                cur.execute(
-                    f'''
-                    SELECT id, sku, description, article, dept, brand, "hargaNormal", "hargaPromo",
-                           diskon, stok, day_sales_unit, day_sales_retail,
-                           sales_wtd, sales_wtd_retail, sales_mtd, sales_mtd_retail,
-                           sales_ytd, sales_ytd_retail, eoh_retail, bom_unit, boy_unit, boy_retail
-                    FROM "Product"
-                    WHERE id IN ({ph})
-                    ''',
-                    chunk,
-                )
-                sold_rows.extend(cur.fetchall())
-        else:
-            cur.execute(
-                '''
-                SELECT id, sku, description, article, dept, brand, "hargaNormal", "hargaPromo",
-                       diskon, stok, day_sales_unit, day_sales_retail,
-                       sales_wtd, sales_wtd_retail, sales_mtd, sales_mtd_retail,
-                       sales_ytd, sales_ytd_retail, eoh_retail, bom_unit, boy_unit, boy_retail
-                FROM "Product"
-                WHERE id = ANY(%s)
-                ''',
-                (sold_pids,),
-            )
-            sold_rows = cur.fetchall()
-        for r in sold_rows:
-            rows_by_id[int(r[0])] = {
-                "id": int(r[0]), "sku": r[1], "description": r[2] or "", "article": r[3],
-                "dept": (r[4] or "SUKO LAINNYA").strip(), "brand": r[5] or "",
-                "hargaNormal": float(r[6] or 0), "hargaPromo": float(r[7]) if r[7] is not None else None,
-                "diskon": r[8], "stok": max(0, int(r[9] or 0)),
-                "day_sales_unit": int(r[10] or 0), "day_sales_retail": float(r[11] or 0),
-                "sales_wtd": int(r[12] or 0), "sales_wtd_retail": float(r[13] or 0),
-                "sales_mtd": int(r[14] or 0), "sales_mtd_retail": float(r[15] or 0),
-                "sales_ytd": int(r[16] or 0), "sales_ytd_retail": float(r[17] or 0),
-                "eoh_retail": max(0.0, float(r[18] or 0)), "bom_unit": max(0, int(r[19] or 0)),
-                "boy_unit": max(0, int(r[20] or 0)), "boy_retail": max(0.0, float(r[21] or 0)),
-            }
-    cur.close()
-
-    # 4. Seluruh agregasi dikerjakan di RAM Python (0ms SQL, 0 RAM Supabase!)
-    all_rows = list(rows_by_id.values())
-    agg_summary = {
-        "day_sales_retail": sum(p["day_sales_retail"] for p in all_rows),
-        "day_sales_unit": sum(p["day_sales_unit"] for p in all_rows),
-        "sales_wtd": sum(p["sales_wtd"] for p in all_rows),
-        "sales_wtd_retail": sum(p["sales_wtd_retail"] for p in all_rows),
-        "sales_mtd": sum(p["sales_mtd"] for p in all_rows),
-        "sales_mtd_retail": sum(p["sales_mtd_retail"] for p in all_rows),
-        "sales_ytd": sum(p["sales_ytd"] for p in all_rows),
-        "sales_ytd_retail": sum(p["sales_ytd_retail"] for p in all_rows),
-        "eoh_retail": sum(p["eoh_retail"] for p in all_rows if p["stok"] > 0),
-        "stok": sum(p["stok"] for p in all_rows if p["stok"] > 0),
-        "bom_unit": sum(p["bom_unit"] for p in all_rows if p["bom_unit"] > 0),
-        "boy_unit": sum(p["boy_unit"] for p in all_rows if p["boy_unit"] > 0),
-        "boy_retail": sum(p["boy_retail"] for p in all_rows if p["boy_retail"] > 0),
-        "totalProducts": total_products,
-        "activeStockSkus": sum(1 for p in all_rows if p["stok"] > 0),
-        "totalWithPromo": total_with_promo,
-    }
-
-    dept_map: Dict[str, Dict[str, Any]] = {}
-    for p in all_rows:
-        d = dept_map.setdefault(
-            p["dept"],
-            {
-                "omzet": 0.0, "qty": 0, "omzet_hari_ini": 0.0, "qty_hari_ini": 0,
-                "omzet_wtd": 0.0, "qty_wtd": 0, "omzet_ytd": 0.0, "qty_ytd": 0,
-                "stok": 0, "eoh": 0.0, "bom_unit": 0, "boy_unit": 0,
-            },
-        )
-        d["omzet"] += p["sales_mtd_retail"]
-        d["qty"] += p["sales_mtd"]
-        d["omzet_hari_ini"] += p["day_sales_retail"]
-        d["qty_hari_ini"] += p["day_sales_unit"]
-        d["omzet_wtd"] += p["sales_wtd_retail"]
-        d["qty_wtd"] += p["sales_wtd"]
-        d["omzet_ytd"] += p["sales_ytd_retail"]
-        d["qty_ytd"] += p["sales_ytd"]
-        if p["stok"] > 0:
-            d["stok"] += p["stok"]
-            d["eoh"] += p["eoh_retail"]
-        if p["bom_unit"] > 0:
-            d["bom_unit"] += p["bom_unit"]
-        if p["boy_unit"] > 0:
-            d["boy_unit"] += p["boy_unit"]
-
-    dept_breakdown = dict(
-        sorted(dept_map.items(), key=lambda kv: (-kv[1]["omzet"], -kv[1]["stok"]))
-    )
-
-    # Top Slow Moving (stok >= 10 pcs, penjualan <= 2 pcs MTD, khusus non-MUKU/ZES)
-    slow_candidates = [
-        p for p in all_rows
-        if p["stok"] >= 10
-        and p["sales_mtd"] <= 2
-        and "MUKU" not in p["brand"].upper()
-        and "ZES" not in p["brand"].upper()
-    ]
-    slow_candidates.sort(key=lambda p: (-p["stok"], p["sales_mtd"]))
-    top_slow = [
-        {
-            "sku": p["sku"], "description": p["description"], "article": p["article"],
-            "dept": p["dept"], "brand": p["brand"], "hargaNormal": p["hargaNormal"],
-            "hargaPromo": p["hargaPromo"], "diskon": p["diskon"], "stok": p["stok"],
-            "sales_mtd": p["sales_mtd"], "sales_mtd_retail": p["sales_mtd_retail"],
-            "sales_ytd": p["sales_ytd"], "eoh_retail": p["eoh_retail"], "bom_unit": p["bom_unit"],
-        }
-        for p in slow_candidates[:20]
-    ]
-
-    # Top Stok Kritis (terjual >= 1 pcs MTD/hari ini namun sisa stok 0..5 pcs)
-    kritis_candidates = [
-        p for p in all_rows
-        if (p["sales_mtd"] >= 1 or p["day_sales_unit"] >= 1) and 0 <= p["stok"] <= 5
-    ]
-    kritis_candidates.sort(key=lambda p: (p["stok"], -p["sales_mtd"], -p["day_sales_unit"]))
-    top_kritis = [
-        {
-            "sku": p["sku"], "description": p["description"], "article": p["article"],
-            "dept": p["dept"], "hargaNormal": p["hargaNormal"], "hargaPromo": p["hargaPromo"],
-            "stok": p["stok"], "sales_mtd": p["sales_mtd"],
-            "sales_mtd_retail": p["sales_mtd_retail"], "day_sales_unit": p["day_sales_unit"],
-        }
-        for p in kritis_candidates[:20]
-    ]
-
-    # Top 10 Best Seller MTD
-    fast_candidates = [p for p in all_rows if p["sales_mtd"] > 0]
-    fast_candidates.sort(key=lambda p: (-p["sales_mtd"], -p["sales_mtd_retail"]))
-    top_fast_mtd = [
-        {"sku": p["sku"], "description": p["description"], "dept": p["dept"], "sales_qty": p["sales_mtd"], "omzet_total": p["sales_mtd_retail"]}
-        for p in fast_candidates[:10]
-    ]
-
-    return {
-        "success": True,
-        "source": "PYTHON_MDS_BISA_CDN",
-        "generatedAt": datetime.now(timezone.utc).isoformat(),
-        "aggSummary": agg_summary,
-        "deptBreakdown": dept_breakdown,
-        "topSlow": top_slow,
-        "topKritis": top_kritis,
-        "topFastMtd": top_fast_mtd,
-    }
-
-
 def build_sku_audit_pivot_payload(conn) -> Dict[str, Any]:
     """
     Menyusun Tabel Pivot Audit Kelengkapan SKU (Barcode, Gambar, Harga Normal) per Toko (SUKO / Mu+Ku / ZES)
@@ -674,10 +474,11 @@ def main() -> None:
             _storage_upload(supa_url, supa_key, "analytics/promo-analysis.json", promo_bytes, "application/json", "300")
             print(f"[PYTHON-ANALYTICS] Unggah analytics/promo-analysis.json ({len(promo_bytes)/1024:.1f} KB)")
 
-            sales_payload = build_sales_report_summary_payload(conn)
-            sales_bytes = json.dumps(sales_payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-            _storage_upload(supa_url, supa_key, "analytics/sales-report-summary.json", sales_bytes, "application/json", "300")
-            print(f"[PYTHON-ANALYTICS] Unggah analytics/sales-report-summary.json ({len(sales_bytes)/1024:.1f} KB)")
+            try:
+                import stock_movement_engine
+                stock_movement_engine.run_stock_movement_engine(rebuild_only=True)
+            except Exception as mv_err:
+                print(f"[PYTHON-ANALYTICS] Skip refresh stock-movement-summary.json: {mv_err}")
 
             audit_payload = build_sku_audit_pivot_payload(conn)
             audit_bytes = json.dumps(audit_payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")

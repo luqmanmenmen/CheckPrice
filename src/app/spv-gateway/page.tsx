@@ -89,7 +89,7 @@ export default function SpvGateway() {
             </div>
             <div className="ml-4 flex-grow">
               <h3 className="text-base font-bold text-slate-800 group-hover:text-indigo-700">Master Control</h3>
-              <p className="text-xs text-slate-500 mt-0.5">Laporan Sales, PO, Manajemen User & Promo</p>
+              <p className="text-xs text-slate-500 mt-0.5">Pergerakan Stok Top 10, PO, Manajemen User &amp; Promo</p>
             </div>
             <ArrowRight className="w-5 h-5 text-slate-300 group-hover:text-indigo-600 group-hover:translate-x-1 transition-all" />
           </button>

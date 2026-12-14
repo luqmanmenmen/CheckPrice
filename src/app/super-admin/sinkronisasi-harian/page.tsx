@@ -138,7 +138,7 @@ interface DbMetrics {
   totalArticles: number;
 }
 
-type TriggerAction = "scrab" | "mds-bisa" | "muku-scrab" | "stock-only" | "suko-stock" | "muku-stock" | "photos" | "promo" | "upcoming-promo" | "catalog" | "analytics" | "all";
+type TriggerAction = "scrab" | "mds-bisa" | "muku-scrab" | "stock-only" | "suko-stock" | "muku-stock" | "stock-movement" | "photos" | "promo" | "upcoming-promo" | "catalog" | "analytics" | "all";
 
 const MAX_FRONTEND_AUTO_RETRIES = 3;
 
@@ -738,7 +738,19 @@ export default function UpdateProdukPage() {
                 {isGhDispatching && activeAction === "stock-only" ? "Menyalakan..." : "Update Stock Semua (SUKO + Mu+Ku)"}
               </button>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-cyan-100/80">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-cyan-100/80">
+              <button
+                onClick={() => handleGitHubDispatch("stock-movement")}
+                disabled={isGhDispatching || isRunning}
+                className="flex items-center justify-center gap-1.5 px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold rounded-lg transition-colors disabled:opacity-50 cursor-pointer shadow-2xs"
+              >
+                {isGhDispatching && activeAction === "stock-movement" ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Zap className="w-3.5 h-3.5 text-emerald-100" />
+                )}
+                📊 Rekap Pergerakan (50 Worker)
+              </button>
               <button
                 onClick={() => handleGitHubDispatch("suko-stock")}
                 disabled={isGhDispatching || isRunning}

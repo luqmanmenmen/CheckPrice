@@ -123,7 +123,7 @@ Data ini akan diproses dan LANGSUNG DITAMPILKAN DI WEB VERCEL / FRONTEND PRICE C
 1. Layar Scanner / Cari Produk: butuh SKU, Barcode, Nama Produk rapi, Pil Varian Warna, Pil Ukuran, Harga Normal, Harga Promo, dan Stok Fisik (EOH Unit).
 2. Layar Promo Unik: butuh Departemen, Tipe Promo (Beli 1 Gratis 1 / Diskon %), Tanggal Periode.
 3. Layar Barang Baru: butuh Nama Model (Parent Name), Merk (Brand), dan tanggal masuk.
-4. Layar Laporan Penjualan & Omzet: butuh Omzet Harian (SPD / Day Sales Retail & Unit), Omzet Bulan Berjalan (MTD Retail & Unit), Omzet Minggu Ini (WTD).
+4. Layar Rekap Pergerakan Stok & Top 10: butuh pergerakan stok per divisi (Men Casual, Ladies Casual, SUKO GO, Kids Girl, Kids Boy).
 5. Layar Rekap Stok & Saran PO: butuh Stok Fisik (EOH Unit) dan Valuasi Inventori (EOH Retail).
 
 Informasi File Mentah:
@@ -204,7 +204,7 @@ PENTING:
         print("\n" + "="*70)
         print(f"🎓 [PANDAS ENGINE BERKONSULTASI SECARA KRITIS KE GEMINI AI]")
         print(f"📁 File: {file_name} ({folder}) | Kolom Terdeteksi: {len(detected_columns)}")
-        print(f"🎯 Fokus Target UI: Price Checker, Promo Unik, Laporan Penjualan (SPD/MTD), Rekap Stok")
+        print(f"🎯 Fokus Target UI: Price Checker, Promo Unik, Pergerakan Stok Top 10, Rekap Stok")
         print(f"❓ Pertanyaan Pandas: 'Dosen AI, bagaimana strategi paling akurat untuk mengelola data agar tampilan web Vercel 100% presisi dan tidak glitch?'")
         print("-" * 70)
         print(f"🤖 [JAWABAN & INSTRUKSI DOSEN GEMINI AI]:")

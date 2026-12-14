@@ -17,9 +17,10 @@ const VALID_ACTIONS: SyncActionType[] = [
   'mds-bisa',
   'muku-scrab',
   'muku-stock',
+  'suko-stock',
+  'stock-movement',
   'photos',
   'stock-only',
-  'suko-sales',
   'promo',
   'upcoming-promo',
   'catalog',
@@ -27,7 +28,7 @@ const VALID_ACTIONS: SyncActionType[] = [
   'all',
 ];
 
-const COOKIE_ACTIONS = new Set<SyncActionType>(['scrab', 'mds-bisa', 'muku-scrab', 'muku-stock', 'stock-only', 'suko-sales', 'all']);
+const COOKIE_ACTIONS = new Set<SyncActionType>(['scrab', 'mds-bisa', 'muku-scrab', 'muku-stock', 'suko-stock', 'stock-only', 'stock-movement', 'all']);
 
 async function cancelStuckGitHubRuns(): Promise<number[]> {
   let githubToken = (process.env.GITHUB_TOKEN || process.env.GH_PAT || '').trim();
