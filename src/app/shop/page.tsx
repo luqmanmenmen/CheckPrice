@@ -833,7 +833,7 @@ export default function SukoEcommerceShopPage() {
             </div>
           </div>
 
-          <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar">
+          <div className="flex gap-2 overflow-x-auto pb-1 [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]">
             {CATEGORY_STRIP.map((c, idx) => {
               const active = activeStripIdx === idx;
               return (
@@ -881,7 +881,7 @@ export default function SukoEcommerceShopPage() {
               </button>
             </div>
 
-            <div className="flex gap-2.5 overflow-x-auto pb-1.5">
+            <div className="flex gap-2.5 overflow-x-auto pb-1.5 [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]">
               {flashSale.map((item) => (
                 <button
                   key={`fs-${item.key}`}
@@ -920,14 +920,10 @@ export default function SukoEcommerceShopPage() {
         )}
 
         {/* =====================================================================
-            SORT & FILTER BAR PUTIH-BIRU SUKO (1 BARIS SCROLL HALUS DI HP)
+            SORT & FILTER BAR 1-BARIS HORIZONTAL SLIDE RINGKAS (PUTIH-BIRU SUKO)
            ===================================================================== */}
-        <section className="bg-white rounded-xl p-2.5 border border-blue-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2 shadow-2xs">
-          <div className="flex items-center gap-1.5 text-xs overflow-x-auto no-scrollbar pb-0.5 sm:pb-0">
-            <span className="hidden md:inline-flex items-center gap-1 text-slate-500 font-bold mr-1 shrink-0">
-              <ArrowUpDown className="w-3.5 h-3.5 text-[#0E4DA4]" />
-              Urutkan:
-            </span>
+        <section className="bg-white rounded-2xl px-2.5 py-2 border border-blue-100 shadow-2xs flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 text-xs overflow-x-auto [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none] flex-1 min-w-0">
             {(
               [
                 { k: "RECOMMENDED", label: "Rekomendasi" },
@@ -943,7 +939,7 @@ export default function SukoEcommerceShopPage() {
                   setSort(opt.k);
                   setPage(1);
                 }}
-                className={`h-8 px-3 rounded-lg font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                className={`h-8 px-3.5 rounded-full font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                   sort === opt.k
                     ? "bg-[#0E4DA4] text-white shadow-2xs"
                     : "bg-[#F4F7FB] text-slate-700 hover:bg-blue-50"
@@ -952,30 +948,31 @@ export default function SukoEcommerceShopPage() {
                 {opt.label}
               </button>
             ))}
-          </div>
 
-          <div className="flex items-center justify-between sm:justify-end gap-2 text-xs pt-1.5 sm:pt-0 border-t sm:border-t-0 border-slate-100">
+            <span className="h-4 w-px bg-slate-200 shrink-0 mx-0.5" />
+
             <button
               type="button"
               onClick={() => {
                 setOnlyReady((v) => !v);
                 setPage(1);
               }}
-              className={`h-8 px-3 rounded-lg font-extrabold border inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
+              className={`h-8 px-3.5 rounded-full font-extrabold border inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                 onlyReady
                   ? "bg-emerald-600 text-white border-emerald-600"
                   : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
               }`}
             >
-              <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
-              {onlyReady ? "Hanya Ready" : "Semua (Termasuk OOS)"}
+              <SlidersHorizontal className="w-3 h-3 shrink-0" />
+              <span>{onlyReady ? "Ready Saja" : "Semua"}</span>
             </button>
-            {meta && (
-              <span className="text-[11px] font-bold text-slate-500 whitespace-nowrap tabular-nums">
-                {Number(meta.total || 0).toLocaleString("id-ID")} produk
-              </span>
-            )}
           </div>
+
+          {meta && (
+            <span className="hidden md:inline text-[11px] font-bold text-slate-500 whitespace-nowrap tabular-nums shrink-0 pr-1">
+              {Number(meta.total || 0).toLocaleString("id-ID")} produk
+            </span>
+          )}
         </section>
 
         {/* =====================================================================
