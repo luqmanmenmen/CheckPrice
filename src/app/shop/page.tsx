@@ -296,6 +296,8 @@ export default function SukoEcommerceShopPage() {
     setDetailLoading(true);
     setLiveSyncDone(false);
     setLiveSyncing(false);
+    setSelectedColor("");
+    setSelectedSize("");
     setDetailQty(1);
     setActivePhotoIdx(0);
 
@@ -334,7 +336,7 @@ export default function SukoEcommerceShopPage() {
       const prod: ShopProductDetail = data.product;
       setActiveProduct(prod);
 
-      const firstReadyVar = prod.variants.find((v) => v.isReady) || prod.variants[0];
+      const firstReadyVar = prod.variants.find((v) => v.isReady) || null;
       const initColor = firstReadyVar?.color || prod.colors[0] || "";
       const initSize = firstReadyVar?.size || "";
       setSelectedColor(initColor);
@@ -435,13 +437,34 @@ export default function SukoEcommerceShopPage() {
     return activeProduct.variants.filter((v) => v.color === selectedColor);
   }, [activeProduct, selectedColor]);
 
+  // Pastikan pilihan warna & ukuran selalu mengarah ke varian READY (tidak pernah terkunci di OOS)
+  useEffect(() => {
+    if (!activeProduct || activeProduct.variants.length === 0) return;
+    const isCurrentReady = activeProduct.variants.some(
+      (v) => v.color === selectedColor && v.size === selectedSize && v.isReady
+    );
+    if (!isCurrentReady) {
+      const readySameColor = activeProduct.variants.find(
+        (v) => v.color === selectedColor && v.isReady
+      );
+      const anyReady = readySameColor || activeProduct.variants.find((v) => v.isReady);
+      if (anyReady) {
+        if (anyReady.color !== selectedColor) setSelectedColor(anyReady.color);
+        if (anyReady.size !== selectedSize) setSelectedSize(anyReady.size);
+      } else if (selectedSize !== "") {
+        setSelectedSize("");
+      }
+    }
+  }, [activeProduct, selectedColor, selectedSize]);
+
   const selectedVariant = useMemo(() => {
     if (!activeProduct) return null;
+    if (!selectedSize) {
+      return sizesForSelectedColor.find((v) => v.isReady) || null;
+    }
     return (
-      activeProduct.variants.find((v) => v.color === selectedColor && v.size === selectedSize) ||
+      activeProduct.variants.find((v) => v.color === selectedColor && v.size === selectedSize && v.isReady) ||
       sizesForSelectedColor.find((v) => v.isReady) ||
-      sizesForSelectedColor[0] ||
-      activeProduct.variants[0] ||
       null
     );
   }, [activeProduct, selectedColor, selectedSize, sizesForSelectedColor]);
@@ -455,14 +478,15 @@ export default function SukoEcommerceShopPage() {
   }, [activeProduct, selectedColor, selectedVariant]);
 
   const handleSelectColor = (col: string) => {
-    setSelectedColor(col);
-    setActivePhotoIdx(0);
     if (!activeProduct) return;
     const varsInCol = activeProduct.variants.filter((v) => v.color === col);
+    if (!varsInCol.some((v) => v.isReady)) return;
+    setSelectedColor(col);
+    setActivePhotoIdx(0);
     const sameSizeReady = varsInCol.find((v) => v.size === selectedSize && v.isReady);
     const anyReadyInCol = varsInCol.find((v) => v.isReady);
-    const chosen = sameSizeReady || anyReadyInCol || varsInCol[0];
-    if (chosen) setSelectedSize(chosen.size);
+    const chosen = sameSizeReady || anyReadyInCol || null;
+    setSelectedSize(chosen ? chosen.size : "");
   };
 
   const addToCart = (openCartAfter = false) => {
@@ -1092,21 +1116,29 @@ export default function SukoEcommerceShopPage() {
                         </span>
                       </div>
 
-                      {/* Tombol Tambah Produk / Pilih Varian */}
+                      {/* Tombol Tambah Produk / Out of Stock (OOS blok abu-abu teks merah, tidak bisa diklik) */}
                       <button
                         type="button"
+                        disabled={!item.isReady}
                         onClick={(e) => {
                           e.stopPropagation();
+                          if (!item.isReady) return;
                           openProductDetail(item);
                         }}
-                        className={`w-full h-8 rounded-lg text-[11px] font-black flex items-center justify-center gap-1 whitespace-nowrap transition-colors cursor-pointer ${
+                        className={`w-full h-8 rounded-lg text-[11px] font-black flex items-center justify-center gap-1 whitespace-nowrap transition-colors ${
                           item.isReady
-                            ? "bg-[#EFF6FF] hover:bg-[#0E4DA4] text-[#0B3B8C] hover:text-white border border-blue-200"
-                            : "bg-rose-50 text-rose-600 border border-rose-200 hover:bg-rose-100"
+                            ? "bg-[#EFF6FF] hover:bg-[#0E4DA4] text-[#0B3B8C] hover:text-white border border-blue-200 cursor-pointer"
+                            : "bg-slate-200 text-rose-600 border border-slate-300 cursor-not-allowed"
                         }`}
                       >
-                        <ShoppingCart className="w-3.5 h-3.5 shrink-0" />
-                        <span>{item.isReady ? "+ Keranjang" : "Cek Live"}</span>
+                        {item.isReady ? (
+                          <>
+                            <ShoppingCart className="w-3.5 h-3.5 shrink-0" />
+                            <span>+ Keranjang</span>
+                          </>
+                        ) : (
+                          <span>Out of Stock</span>
+                        )}
                       </button>
                     </div>
                   </div>
@@ -1342,7 +1374,7 @@ export default function SukoEcommerceShopPage() {
                   </div>
                 ) : (
                   <>
-                    {/* Pemilih Warna */}
+                    {/* Pemilih Warna (OOS: blok abu-abu, teks merah tanpa coret, tidak bisa diklik) */}
                     <div>
                       <p className="text-xs font-black text-slate-700 mb-2">
                         Pilih Warna:{" "}
@@ -1353,23 +1385,27 @@ export default function SukoEcommerceShopPage() {
                           const colHasReady = activeProduct.variants.some(
                             (v) => v.color === col && v.isReady
                           );
-                          const isSelected = selectedColor === col;
+                          const isSelected = selectedColor === col && colHasReady;
                           return (
                             <button
                               key={col}
                               type="button"
-                              onClick={() => handleSelectColor(col)}
-                              className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all flex items-center gap-1.5 cursor-pointer ${
-                                isSelected
-                                  ? "bg-[#EFF6FF] border-[#0E4DA4] text-[#0B3B8C] ring-2 ring-[#0E4DA4]/20"
-                                  : colHasReady
-                                  ? "bg-white border-slate-200 text-slate-700 hover:border-blue-300"
-                                  : "bg-rose-50/50 border-rose-200 text-rose-500"
+                              disabled={!colHasReady}
+                              onClick={() => {
+                                if (!colHasReady) return;
+                                handleSelectColor(col);
+                              }}
+                              className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all flex items-center gap-1.5 ${
+                                !colHasReady
+                                  ? "bg-slate-200 border-slate-300 text-rose-600 cursor-not-allowed"
+                                  : isSelected
+                                  ? "bg-[#EFF6FF] border-[#0E4DA4] text-[#0B3B8C] ring-2 ring-[#0E4DA4]/20 cursor-pointer"
+                                  : "bg-white border-slate-200 text-slate-700 hover:border-blue-300 cursor-pointer"
                               }`}
                             >
                               <span
                                 className={`w-2 h-2 rounded-full ${
-                                  colHasReady ? "bg-emerald-500" : "bg-rose-500"
+                                  colHasReady ? "bg-emerald-500" : "bg-rose-600"
                                 }`}
                               />
                               <span>{col}</span>
@@ -1379,7 +1415,7 @@ export default function SukoEcommerceShopPage() {
                       </div>
                     </div>
 
-                    {/* Pemilih Ukuran (Hijau = Ready, Merah = Out of Stock) */}
+                    {/* Pemilih Ukuran (Ready = Hijau, OOS = Blok Abu-Abu + Teks Merah Tanpa Coret & Tidak Bisa Diklik) */}
                     <div>
                       <div className="flex items-center justify-between mb-2">
                         <p className="text-xs font-black text-slate-700">
@@ -1391,38 +1427,40 @@ export default function SukoEcommerceShopPage() {
                             <span className="w-2 h-2 rounded-full bg-emerald-500" /> Ready
                           </span>
                           <span className="text-rose-600 flex items-center gap-1">
-                            <span className="w-2 h-2 rounded-full bg-rose-500" /> Out of Stock
+                            <span className="w-2 h-2 rounded-full bg-rose-600" /> Out of Stock
                           </span>
                         </div>
                       </div>
                       <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
                         {sizesForSelectedColor.map((v) => {
-                          const isSelected = selectedSize === v.size;
+                          const isSelected = selectedSize === v.size && v.isReady;
                           return (
                             <button
                               key={v.sku}
                               type="button"
-                              onClick={() => setSelectedSize(v.size)}
-                              className={`py-2 px-2 rounded-xl border text-center transition-all cursor-pointer flex flex-col items-center justify-center ${
-                                isSelected
-                                  ? v.isReady
-                                    ? "bg-emerald-600 border-emerald-600 text-white shadow-xs"
-                                    : "bg-rose-600 border-rose-600 text-white shadow-xs"
-                                  : v.isReady
-                                  ? "bg-emerald-50/70 border-emerald-200 text-emerald-800 hover:border-emerald-500"
-                                  : "bg-rose-50/70 border-rose-200 text-rose-500"
+                              disabled={!v.isReady}
+                              onClick={() => {
+                                if (!v.isReady) return;
+                                setSelectedSize(v.size);
+                              }}
+                              className={`py-2 px-2 rounded-xl border text-center transition-all flex flex-col items-center justify-center ${
+                                !v.isReady
+                                  ? "bg-slate-200 border-slate-300 text-rose-600 cursor-not-allowed"
+                                  : isSelected
+                                  ? "bg-emerald-600 border-emerald-600 text-white shadow-xs cursor-pointer"
+                                  : "bg-emerald-50/70 border-emerald-200 text-emerald-800 hover:border-emerald-500 cursor-pointer"
                               }`}
                             >
-                              <span className={`text-xs font-black ${!v.isReady ? "line-through" : ""}`}>
+                              <span className="text-xs font-black">
                                 {v.size}
                               </span>
                               <span
                                 className={`text-[9px] font-extrabold mt-0.5 ${
-                                  isSelected
+                                  !v.isReady
+                                    ? "text-rose-600"
+                                    : isSelected
                                     ? "text-white/90"
-                                    : v.isReady
-                                    ? "text-emerald-600"
-                                    : "text-rose-600"
+                                    : "text-emerald-600"
                                 }`}
                               >
                                 {v.isReady ? "READY" : "OOS"}
@@ -1477,20 +1515,28 @@ export default function SukoEcommerceShopPage() {
                 type="button"
                 disabled={!selectedVariant?.isReady || detailLoading}
                 onClick={() => addToCart(false)}
-                className="flex-1 min-w-0 h-11 px-2.5 sm:px-3 rounded-xl bg-[#EFF6FF] hover:bg-blue-100 border border-[#0E4DA4] text-[#0B3B8C] font-black text-xs sm:text-sm flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                className={`flex-1 min-w-0 h-11 px-2.5 sm:px-3 rounded-xl border font-black text-xs sm:text-sm flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
+                  !selectedVariant?.isReady || detailLoading
+                    ? "bg-slate-200 border-slate-300 text-rose-600 cursor-not-allowed"
+                    : "bg-[#EFF6FF] hover:bg-blue-100 border-[#0E4DA4] text-[#0B3B8C] cursor-pointer"
+                }`}
               >
                 <ShoppingCart className="w-4 h-4 shrink-0" />
-                <span className="truncate">+ Keranjang</span>
+                <span className="truncate">{!selectedVariant?.isReady && !detailLoading ? "Out of Stock" : "+ Keranjang"}</span>
               </button>
 
               <button
                 type="button"
                 disabled={!selectedVariant?.isReady || detailLoading}
                 onClick={() => addToCart(true)}
-                className="flex-1 min-w-0 h-11 px-2.5 sm:px-3 rounded-xl bg-[#0E4DA4] hover:bg-[#0B3B8C] text-white font-black text-xs sm:text-sm flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer shadow-xs transition-colors"
+                className={`flex-1 min-w-0 h-11 px-2.5 sm:px-3 rounded-xl border font-black text-xs sm:text-sm flex items-center justify-center gap-1.5 whitespace-nowrap shadow-xs transition-colors ${
+                  !selectedVariant?.isReady || detailLoading
+                    ? "bg-slate-200 border-slate-300 text-rose-600 cursor-not-allowed shadow-none"
+                    : "bg-[#0E4DA4] hover:bg-[#0B3B8C] border-[#0E4DA4] text-white cursor-pointer"
+                }`}
               >
                 <Tag className="w-4 h-4 shrink-0" />
-                <span className="truncate">Beli Sekarang</span>
+                <span className="truncate">{!selectedVariant?.isReady && !detailLoading ? "Out of Stock" : "Beli Sekarang"}</span>
               </button>
             </div>
           </div>
