@@ -1,6 +1,10 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  // Pastikan database wilayah resmi Kepmendagri 2025 + kode pos ter-bundle ke serverless /api/shop/regions
+  outputFileTracingIncludes: {
+    "/api/shop/regions": ["./src/data/indonesia_regions_2025.json.gz"],
+  },
   // Cegah browser (khususnya iOS Safari & PWA standalone) meng-cache HTML versi lama
   async headers() {
     return [

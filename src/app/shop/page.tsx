@@ -45,6 +45,7 @@ const ORDERS_STORAGE_KEY = "suko_ecommerce_orders_v1";
 interface RegionOption {
   id: string;
   name: string;
+  postalCode?: string;
 }
 
 const SHIPPING_METHODS = [
@@ -277,10 +278,8 @@ function ShopImage({
         }
 
         const dpr = Math.min(2, window.devicePixelRatio || 1);
-        const rawW = box.clientWidth || 300;
-        const rawH = box.clientHeight || Math.round(rawW * 1.25);
-        const cssW = Math.max(48, rawW);
-        const cssH = Math.max(48, rawH);
+        const cssW = Math.max(120, box.clientWidth || 300);
+        const cssH = Math.max(150, box.clientHeight || 375);
         canvas.width = Math.round(cssW * dpr);
         canvas.height = Math.round(cssH * dpr);
 
@@ -345,9 +344,8 @@ function ShopImage({
             ref={canvasRef}
             onContextMenu={(e) => e.preventDefault()}
             onDragStart={(e) => e.preventDefault()}
-            className={`w-full h-full block pointer-events-none transition-opacity duration-200 ${
-              status === "ready" ? "opacity-100" : "opacity-0"
-            }`}
+            className={`w-full h-full block transition-opacity duration-200 ${status === "ready" ? "opacity-100" : "opacity-0"
+              }`}
           />
           {status !== "ready" && (
             <div className="absolute inset-0 bg-slate-100 animate-pulse flex items-center justify-center">
@@ -500,19 +498,19 @@ export default function SukoEcommerceShopPage() {
           if (c.shippingMethod) setShippingMethod(String(c.shippingMethod));
         }
       }
-    } catch {}
+    } catch { }
   }, []);
 
   useEffect(() => {
     try {
       localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cart));
-    } catch {}
+    } catch { }
   }, [cart]);
 
   useEffect(() => {
     try {
       localStorage.setItem(ORDERS_STORAGE_KEY, JSON.stringify(orderHistory));
-    } catch {}
+    } catch { }
   }, [orderHistory]);
 
   useEffect(() => {
@@ -527,7 +525,7 @@ export default function SukoEcommerceShopPage() {
           shippingMethod,
         })
       );
-    } catch {}
+    } catch { }
   }, [customerName, memberNumber, streetDetail, fulfillmentType, shippingMethod]);
 
   // Muat daftar 38 Provinsi Indonesia begitu Keranjang dibuka
@@ -542,7 +540,7 @@ export default function SukoEcommerceShopPage() {
           setProvinces(d.items);
         }
       })
-      .catch(() => {})
+      .catch(() => { })
       .finally(() => {
         if (active) setLoadingRegionLevel("");
       });
@@ -638,15 +636,25 @@ export default function SukoEcommerceShopPage() {
     setSelectedPostalCode("");
     if (!vilId) return;
 
+    // Instan 0ms jika data Kelurahan resmi Kepmendagri sudah menyertakan Kode Pos eksak
+    if (found?.postalCode && /^\d{5}$/.test(found.postalCode)) {
+      const exactOpt: RegionOption = {
+        id: found.postalCode,
+        name: `${found.postalCode} — Kel/Desa ${vilName}`,
+      };
+      setPostalOptions([exactOpt]);
+      setSelectedPostalCode(found.postalCode);
+      return;
+    }
+
     setLoadingRegionLevel("postal");
     try {
       const qs = new URLSearchParams({
         level: "postal",
+        villageId: vilId,
         regencyId: selectedRegencyId,
         districtId: selectedDistrictId,
         villageName: vilName,
-        districtName: selectedDistrictName,
-        regencyName: selectedRegencyName,
       });
       const res = await fetch(`/api/shop/regions?${qs.toString()}`);
       const data = await res.json();
@@ -831,12 +839,12 @@ export default function SukoEcommerceShopPage() {
               isReady: anyNowReady,
               ...(syncData.summaryPrice
                 ? {
-                    hargaNormal: syncData.summaryPrice.hargaNormal,
-                    hargaPromo: syncData.summaryPrice.hargaPromo,
-                    effectivePrice: syncData.summaryPrice.effectivePrice,
-                    discountPct: syncData.summaryPrice.discountPct,
-                    promoLabel: syncData.summaryPrice.promoLabel,
-                  }
+                  hargaNormal: syncData.summaryPrice.hargaNormal,
+                  hargaPromo: syncData.summaryPrice.hargaPromo,
+                  effectivePrice: syncData.summaryPrice.effectivePrice,
+                  discountPct: syncData.summaryPrice.discountPct,
+                  promoLabel: syncData.summaryPrice.promoLabel,
+                }
                 : {}),
               colorImages:
                 syncData.colorImages && Object.keys(syncData.colorImages).length > 0
@@ -857,20 +865,20 @@ export default function SukoEcommerceShopPage() {
             prevItems.map((it) =>
               it.article === prod.article
                 ? {
-                    ...it,
-                    isReady: Boolean(syncData.anyReady),
-                    imageUrl: freshMainImg || it.imageUrl,
-                    hasPriceRange: Boolean(syncData.hasPriceRange ?? it.hasPriceRange),
-                    ...(sp
-                      ? {
-                          hargaNormal: sp.hargaNormal,
-                          hargaPromo: sp.hargaPromo,
-                          effectivePrice: sp.effectivePrice,
-                          discountPct: sp.discountPct,
-                          promoLabel: sp.promoLabel,
-                        }
-                      : {}),
-                  }
+                  ...it,
+                  isReady: Boolean(syncData.anyReady),
+                  imageUrl: freshMainImg || it.imageUrl,
+                  hasPriceRange: Boolean(syncData.hasPriceRange ?? it.hasPriceRange),
+                  ...(sp
+                    ? {
+                      hargaNormal: sp.hargaNormal,
+                      hargaPromo: sp.hargaPromo,
+                      effectivePrice: sp.effectivePrice,
+                      discountPct: sp.discountPct,
+                      promoLabel: sp.promoLabel,
+                    }
+                    : {}),
+                }
                 : it
             )
           );
@@ -878,20 +886,20 @@ export default function SukoEcommerceShopPage() {
             prevFs.map((it) =>
               it.article === prod.article
                 ? {
-                    ...it,
-                    isReady: Boolean(syncData.anyReady),
-                    imageUrl: freshMainImg || it.imageUrl,
-                    hasPriceRange: Boolean(syncData.hasPriceRange ?? it.hasPriceRange),
-                    ...(sp
-                      ? {
-                          hargaNormal: sp.hargaNormal,
-                          hargaPromo: sp.hargaPromo,
-                          effectivePrice: sp.effectivePrice,
-                          discountPct: sp.discountPct,
-                          promoLabel: sp.promoLabel,
-                        }
-                      : {}),
-                  }
+                  ...it,
+                  isReady: Boolean(syncData.anyReady),
+                  imageUrl: freshMainImg || it.imageUrl,
+                  hasPriceRange: Boolean(syncData.hasPriceRange ?? it.hasPriceRange),
+                  ...(sp
+                    ? {
+                      hargaNormal: sp.hargaNormal,
+                      hargaPromo: sp.hargaPromo,
+                      effectivePrice: sp.effectivePrice,
+                      discountPct: sp.discountPct,
+                      promoLabel: sp.promoLabel,
+                    }
+                    : {}),
+                }
                 : it
             )
           );
@@ -991,15 +999,6 @@ export default function SukoEcommerceShopPage() {
             syncData.variantStatusBySku || {};
           setActiveProduct((prev) => {
             if (!prev || prev.article !== targetArt) return prev;
-            const updatedVariants = prev.variants.map((v) => {
-              const liveV = statusMap[v.sku];
-              if (!liveV) return v;
-              return {
-                ...v,
-                isReady: liveV.isReady,
-                imageUrl: liveV.imageUrl || v.imageUrl,
-              };
-            });
             return {
               ...prev,
               colorImages:
@@ -1010,11 +1009,10 @@ export default function SukoEcommerceShopPage() {
                 Array.isArray(syncData.gallery) && syncData.gallery.length > 0
                   ? syncData.gallery
                   : prev.gallery,
-              variants: updatedVariants,
             };
           });
         })
-        .catch(() => {})
+        .catch(() => { })
         .finally(() => setLiveSyncing(false));
     }
   };
@@ -1264,13 +1262,12 @@ export default function SukoEcommerceShopPage() {
       {/* Toast Feedback */}
       {toast && (
         <div
-          className={`fixed top-16 left-3 right-3 sm:left-auto sm:right-4 z-[80] sm:max-w-sm px-4 py-3 rounded-xl shadow-2xl text-xs font-bold text-white flex items-center gap-2 animate-in fade-in slide-in-from-top-2 ${
-            toast.type === "success"
-              ? "bg-emerald-600"
-              : toast.type === "error"
+          className={`fixed top-16 left-3 right-3 sm:left-auto sm:right-4 z-[80] sm:max-w-sm px-4 py-3 rounded-xl shadow-2xl text-xs font-bold text-white flex items-center gap-2 animate-in fade-in slide-in-from-top-2 ${toast.type === "success"
+            ? "bg-emerald-600"
+            : toast.type === "error"
               ? "bg-rose-600"
               : "bg-[#0B3B8C]"
-          }`}
+            }`}
         >
           {toast.type === "success" ? (
             <CheckCircle2 className="w-4 h-4 shrink-0" />
@@ -1472,11 +1469,10 @@ export default function SukoEcommerceShopPage() {
                   setBrandFilter("SUKO");
                   setPage(1);
                 }}
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-black cursor-pointer transition-colors ${
-                  brandFilter === "SUKO"
-                    ? "bg-[#0E4DA4] text-white"
-                    : "bg-slate-100 text-slate-600 hover:bg-blue-50"
-                }`}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-black cursor-pointer transition-colors ${brandFilter === "SUKO"
+                  ? "bg-[#0E4DA4] text-white"
+                  : "bg-slate-100 text-slate-600 hover:bg-blue-50"
+                  }`}
               >
                 Khusus SUKO
               </button>
@@ -1486,11 +1482,10 @@ export default function SukoEcommerceShopPage() {
                   setBrandFilter("ALL");
                   setPage(1);
                 }}
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-black cursor-pointer transition-colors ${
-                  brandFilter === "ALL"
-                    ? "bg-[#0B3B8C] text-white"
-                    : "bg-slate-100 text-slate-600 hover:bg-blue-50"
-                }`}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-black cursor-pointer transition-colors ${brandFilter === "ALL"
+                  ? "bg-[#0B3B8C] text-white"
+                  : "bg-slate-100 text-slate-600 hover:bg-blue-50"
+                  }`}
               >
                 Semua Koleksi
               </button>
@@ -1505,11 +1500,10 @@ export default function SukoEcommerceShopPage() {
                   key={c.label}
                   type="button"
                   onClick={() => applyStripFilter(idx)}
-                  className={`flex flex-col items-center justify-center min-w-[74px] sm:min-w-[86px] py-2 px-2 rounded-xl border transition-all shrink-0 cursor-pointer ${
-                    active
-                      ? "bg-[#EFF6FF] border-[#0E4DA4] text-[#0B3B8C] shadow-2xs"
-                      : "bg-slate-50/70 border-slate-200/70 text-slate-700 hover:bg-white hover:border-blue-200"
-                  }`}
+                  className={`flex flex-col items-center justify-center min-w-[74px] sm:min-w-[86px] py-2 px-2 rounded-xl border transition-all shrink-0 cursor-pointer ${active
+                    ? "bg-[#EFF6FF] border-[#0E4DA4] text-[#0B3B8C] shadow-2xs"
+                    : "bg-slate-50/70 border-slate-200/70 text-slate-700 hover:bg-white hover:border-blue-200"
+                    }`}
                 >
                   <span className="text-lg sm:text-xl leading-none">{c.emoji}</span>
                   <span className="text-[11px] font-extrabold mt-1.5 whitespace-nowrap">
@@ -1559,9 +1553,8 @@ export default function SukoEcommerceShopPage() {
                       -{item.discountPct}%
                     </span>
                     <span
-                      className={`absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-md font-black text-[9px] uppercase tracking-wider shadow-xs ${
-                        item.isReady ? "bg-emerald-500 text-white" : "bg-rose-600 text-white"
-                      }`}
+                      className={`absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-md font-black text-[9px] uppercase tracking-wider shadow-xs ${item.isReady ? "bg-emerald-500 text-white" : "bg-rose-600 text-white"
+                        }`}
                     >
                       {item.isReady ? "READY" : "OUT OF STOCK"}
                     </span>
@@ -1603,11 +1596,10 @@ export default function SukoEcommerceShopPage() {
                   setSort(opt.k);
                   setPage(1);
                 }}
-                className={`h-8 px-3.5 rounded-full font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                  sort === opt.k
-                    ? "bg-[#0E4DA4] text-white shadow-2xs"
-                    : "bg-[#F4F7FB] text-slate-700 hover:bg-blue-50"
-                }`}
+                className={`h-8 px-3.5 rounded-full font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${sort === opt.k
+                  ? "bg-[#0E4DA4] text-white shadow-2xs"
+                  : "bg-[#F4F7FB] text-slate-700 hover:bg-blue-50"
+                  }`}
               >
                 {opt.label}
               </button>
@@ -1621,11 +1613,10 @@ export default function SukoEcommerceShopPage() {
                 setOnlyReady((v) => !v);
                 setPage(1);
               }}
-              className={`h-8 px-3.5 rounded-full font-extrabold border inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                onlyReady
-                  ? "bg-emerald-600 text-white border-emerald-600"
-                  : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
-              }`}
+              className={`h-8 px-3.5 rounded-full font-extrabold border inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${onlyReady
+                ? "bg-emerald-600 text-white border-emerald-600"
+                : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+                }`}
             >
               <SlidersHorizontal className="w-3 h-3 shrink-0" />
               <span>{onlyReady ? "Ready Saja" : "Semua"}</span>
@@ -1704,11 +1695,10 @@ export default function SukoEcommerceShopPage() {
 
                     {/* Status Ketersediaan (TANPA ANGKA STOK) */}
                     <span
-                      className={`absolute top-2 left-2 px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider shadow-xs flex items-center gap-1 ${
-                        item.isReady
-                          ? "bg-emerald-500 text-white"
-                          : "bg-rose-600 text-white"
-                      }`}
+                      className={`absolute top-2 left-2 px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider shadow-xs flex items-center gap-1 ${item.isReady
+                        ? "bg-emerald-500 text-white"
+                        : "bg-rose-600 text-white"
+                        }`}
                     >
                       <span className="w-1.5 h-1.5 rounded-full bg-white" />
                       {item.isReady ? "READY" : "OUT OF STOCK"}
@@ -1759,9 +1749,8 @@ export default function SukoEcommerceShopPage() {
 
                       <div className="flex items-center justify-between gap-1 text-[10px] min-w-0">
                         <span
-                          className={`font-black inline-flex items-center gap-1 whitespace-nowrap ${
-                            item.isReady ? "text-emerald-600" : "text-rose-600"
-                          }`}
+                          className={`font-black inline-flex items-center gap-1 whitespace-nowrap ${item.isReady ? "text-emerald-600" : "text-rose-600"
+                            }`}
                         >
                           {item.isReady ? (
                             <>
@@ -1787,11 +1776,10 @@ export default function SukoEcommerceShopPage() {
                           if (!item.isReady) return;
                           openProductDetail(item);
                         }}
-                        className={`w-full h-8 rounded-lg text-[11px] font-black flex items-center justify-center gap-1 whitespace-nowrap transition-colors ${
-                          item.isReady
-                            ? "bg-[#EFF6FF] hover:bg-[#0E4DA4] text-[#0B3B8C] hover:text-white border border-blue-200 cursor-pointer"
-                            : "bg-slate-200 text-rose-600 border border-slate-300 cursor-not-allowed"
-                        }`}
+                        className={`w-full h-8 rounded-lg text-[11px] font-black flex items-center justify-center gap-1 whitespace-nowrap transition-colors ${item.isReady
+                          ? "bg-[#EFF6FF] hover:bg-[#0E4DA4] text-[#0B3B8C] hover:text-white border border-blue-200 cursor-pointer"
+                          : "bg-slate-200 text-rose-600 border border-slate-300 cursor-not-allowed"
+                          }`}
                       >
                         {item.isReady ? (
                           <>
@@ -1932,11 +1920,10 @@ export default function SukoEcommerceShopPage() {
 
                   {/* Badge Status Besar READY (Hijau) / OUT OF STOCK (Merah) */}
                   <span
-                    className={`absolute top-3 left-3 px-3 py-1 rounded-lg text-xs font-black uppercase tracking-wider shadow-md flex items-center gap-1.5 ${
-                      (selectedVariant ? selectedVariant.isReady : activeProduct.isReady)
-                        ? "bg-emerald-500 text-white"
-                        : "bg-rose-600 text-white"
-                    }`}
+                    className={`absolute top-3 left-3 px-3 py-1 rounded-lg text-xs font-black uppercase tracking-wider shadow-md flex items-center gap-1.5 ${(selectedVariant ? selectedVariant.isReady : activeProduct.isReady)
+                      ? "bg-emerald-500 text-white"
+                      : "bg-rose-600 text-white"
+                      }`}
                   >
                     <span className="w-2 h-2 rounded-full bg-white" />
                     {(selectedVariant ? selectedVariant.isReady : activeProduct.isReady)
@@ -1976,9 +1963,8 @@ export default function SukoEcommerceShopPage() {
                         key={u}
                         type="button"
                         onClick={() => setActivePhotoIdx(idx)}
-                        className={`w-14 h-16 rounded-lg overflow-hidden border-2 shrink-0 cursor-pointer ${
-                          activePhotoIdx === idx ? "border-[#0E4DA4]" : "border-slate-200 opacity-70"
-                        }`}
+                        className={`w-14 h-16 rounded-lg overflow-hidden border-2 shrink-0 cursor-pointer ${activePhotoIdx === idx ? "border-[#0E4DA4]" : "border-slate-200 opacity-70"
+                          }`}
                       >
                         <ShopImage src={u} alt={`${activeProduct.title} ${idx + 1}`} />
                       </button>
@@ -2001,7 +1987,7 @@ export default function SukoEcommerceShopPage() {
                     </span>
                     {(selectedVariant?.hargaPromo || activeProduct.hargaPromo) &&
                       (selectedVariant?.hargaNormal || activeProduct.hargaNormal) >
-                        (selectedVariant?.effectivePrice || activeProduct.effectivePrice) && (
+                      (selectedVariant?.effectivePrice || activeProduct.effectivePrice) && (
                         <>
                           <span className="text-sm text-slate-400 line-through tabular-nums">
                             {formatRupiah(selectedVariant?.hargaNormal || activeProduct.hargaNormal)}
@@ -2057,18 +2043,16 @@ export default function SukoEcommerceShopPage() {
                                 if (!colHasReady) return;
                                 handleSelectColor(col);
                               }}
-                              className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all flex items-center gap-1.5 ${
-                                !colHasReady
-                                  ? "bg-slate-200 border-slate-300 text-rose-600 cursor-not-allowed"
-                                  : isSelected
+                              className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all flex items-center gap-1.5 ${!colHasReady
+                                ? "bg-slate-200 border-slate-300 text-rose-600 cursor-not-allowed"
+                                : isSelected
                                   ? "bg-[#EFF6FF] border-[#0E4DA4] text-[#0B3B8C] ring-2 ring-[#0E4DA4]/20 cursor-pointer"
                                   : "bg-white border-slate-200 text-slate-700 hover:border-blue-300 cursor-pointer"
-                              }`}
+                                }`}
                             >
                               <span
-                                className={`w-2 h-2 rounded-full ${
-                                  colHasReady ? "bg-emerald-500" : "bg-rose-600"
-                                }`}
+                                className={`w-2 h-2 rounded-full ${colHasReady ? "bg-emerald-500" : "bg-rose-600"
+                                  }`}
                               />
                               <span>{col}</span>
                             </button>
@@ -2105,25 +2089,23 @@ export default function SukoEcommerceShopPage() {
                                 if (!v.isReady) return;
                                 setSelectedSize(v.size);
                               }}
-                              className={`py-2 px-2 rounded-xl border text-center transition-all flex flex-col items-center justify-center ${
-                                !v.isReady
-                                  ? "bg-slate-200 border-slate-300 text-rose-600 cursor-not-allowed"
-                                  : isSelected
+                              className={`py-2 px-2 rounded-xl border text-center transition-all flex flex-col items-center justify-center ${!v.isReady
+                                ? "bg-slate-200 border-slate-300 text-rose-600 cursor-not-allowed"
+                                : isSelected
                                   ? "bg-emerald-600 border-emerald-600 text-white shadow-xs cursor-pointer"
                                   : "bg-emerald-50/70 border-emerald-200 text-emerald-800 hover:border-emerald-500 cursor-pointer"
-                              }`}
+                                }`}
                             >
                               <span className="text-xs font-black">
                                 {v.size}
                               </span>
                               <span
-                                className={`text-[9px] font-extrabold mt-0.5 ${
-                                  !v.isReady
-                                    ? "text-rose-600"
-                                    : isSelected
+                                className={`text-[9px] font-extrabold mt-0.5 ${!v.isReady
+                                  ? "text-rose-600"
+                                  : isSelected
                                     ? "text-white/90"
                                     : "text-emerald-600"
-                                }`}
+                                  }`}
                               >
                                 {v.isReady ? "READY" : "OOS"}
                               </span>
@@ -2177,11 +2159,10 @@ export default function SukoEcommerceShopPage() {
                 type="button"
                 disabled={!selectedVariant?.isReady || detailLoading}
                 onClick={() => addToCart(false)}
-                className={`flex-1 min-w-0 h-11 px-2.5 sm:px-3 rounded-xl border font-black text-xs sm:text-sm flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
-                  !selectedVariant?.isReady || detailLoading
-                    ? "bg-slate-200 border-slate-300 text-rose-600 cursor-not-allowed"
-                    : "bg-[#EFF6FF] hover:bg-blue-100 border-[#0E4DA4] text-[#0B3B8C] cursor-pointer"
-                }`}
+                className={`flex-1 min-w-0 h-11 px-2.5 sm:px-3 rounded-xl border font-black text-xs sm:text-sm flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${!selectedVariant?.isReady || detailLoading
+                  ? "bg-slate-200 border-slate-300 text-rose-600 cursor-not-allowed"
+                  : "bg-[#EFF6FF] hover:bg-blue-100 border-[#0E4DA4] text-[#0B3B8C] cursor-pointer"
+                  }`}
               >
                 <ShoppingCart className="w-4 h-4 shrink-0" />
                 <span className="truncate">{!selectedVariant?.isReady && !detailLoading ? "Out of Stock" : "+ Keranjang"}</span>
@@ -2191,11 +2172,10 @@ export default function SukoEcommerceShopPage() {
                 type="button"
                 disabled={!selectedVariant?.isReady || detailLoading}
                 onClick={() => addToCart(true)}
-                className={`flex-1 min-w-0 h-11 px-2.5 sm:px-3 rounded-xl border font-black text-xs sm:text-sm flex items-center justify-center gap-1.5 whitespace-nowrap shadow-xs transition-colors ${
-                  !selectedVariant?.isReady || detailLoading
-                    ? "bg-slate-200 border-slate-300 text-rose-600 cursor-not-allowed shadow-none"
-                    : "bg-[#0E4DA4] hover:bg-[#0B3B8C] border-[#0E4DA4] text-white cursor-pointer"
-                }`}
+                className={`flex-1 min-w-0 h-11 px-2.5 sm:px-3 rounded-xl border font-black text-xs sm:text-sm flex items-center justify-center gap-1.5 whitespace-nowrap shadow-xs transition-colors ${!selectedVariant?.isReady || detailLoading
+                  ? "bg-slate-200 border-slate-300 text-rose-600 cursor-not-allowed shadow-none"
+                  : "bg-[#0E4DA4] hover:bg-[#0B3B8C] border-[#0E4DA4] text-white cursor-pointer"
+                  }`}
               >
                 <Tag className="w-4 h-4 shrink-0" />
                 <span className="truncate">{!selectedVariant?.isReady && !detailLoading ? "Out of Stock" : "Beli Sekarang"}</span>
@@ -2238,11 +2218,10 @@ export default function SukoEcommerceShopPage() {
               <button
                 type="button"
                 onClick={() => setDrawerTab("cart")}
-                className={`h-9 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                  drawerTab === "cart"
-                    ? "bg-[#0E4DA4] text-white shadow-2xs"
-                    : "bg-white text-slate-600 hover:bg-blue-50"
-                }`}
+                className={`h-9 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-all cursor-pointer ${drawerTab === "cart"
+                  ? "bg-[#0E4DA4] text-white shadow-2xs"
+                  : "bg-white text-slate-600 hover:bg-blue-50"
+                  }`}
               >
                 <ShoppingCart className="w-3.5 h-3.5" />
                 <span>Keranjang ({totalCartItems})</span>
@@ -2250,11 +2229,10 @@ export default function SukoEcommerceShopPage() {
               <button
                 type="button"
                 onClick={() => setDrawerTab("orders")}
-                className={`h-9 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                  drawerTab === "orders"
-                    ? "bg-[#0E4DA4] text-white shadow-2xs"
-                    : "bg-white text-slate-600 hover:bg-blue-50"
-                }`}
+                className={`h-9 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-all cursor-pointer ${drawerTab === "orders"
+                  ? "bg-[#0E4DA4] text-white shadow-2xs"
+                  : "bg-white text-slate-600 hover:bg-blue-50"
+                  }`}
               >
                 <Receipt className="w-3.5 h-3.5" />
                 <span>Sudah Checkout ({orderHistory.length})</span>
@@ -2361,11 +2339,10 @@ export default function SukoEcommerceShopPage() {
                       className="flex items-center gap-2 text-xs font-black text-[#0B3B8C] cursor-pointer"
                     >
                       <span
-                        className={`w-5 h-5 rounded-md border-2 flex items-center justify-center transition-colors ${
-                          allCartSelected
-                            ? "bg-[#0E4DA4] border-[#0E4DA4] text-white"
-                            : "bg-white border-slate-300"
-                        }`}
+                        className={`w-5 h-5 rounded-md border-2 flex items-center justify-center transition-colors ${allCartSelected
+                          ? "bg-[#0E4DA4] border-[#0E4DA4] text-white"
+                          : "bg-white border-slate-300"
+                          }`}
                       >
                         {allCartSelected && <Check className="w-3.5 h-3.5 stroke-[3]" />}
                       </span>
@@ -2381,85 +2358,83 @@ export default function SukoEcommerceShopPage() {
                   {cart.map((c) => {
                     const isChecked = c.selected !== false;
                     return (
-                    <div
-                      key={c.sku}
-                      className={`flex items-start gap-2.5 p-3 rounded-2xl border transition-all ${
-                        isChecked
+                      <div
+                        key={c.sku}
+                        className={`flex items-start gap-2.5 p-3 rounded-2xl border transition-all ${isChecked
                           ? "border-[#0E4DA4]/40 bg-[#F8FAFC]"
                           : "border-slate-200 bg-white opacity-70"
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => toggleCartItemSelected(c.sku)}
-                        aria-label={`Pilih ${c.title}`}
-                        className="pt-1 shrink-0 cursor-pointer"
+                          }`}
                       >
-                        <span
-                          className={`w-5 h-5 rounded-md border-2 flex items-center justify-center transition-colors ${
-                            isChecked
+                        <button
+                          type="button"
+                          onClick={() => toggleCartItemSelected(c.sku)}
+                          aria-label={`Pilih ${c.title}`}
+                          className="pt-1 shrink-0 cursor-pointer"
+                        >
+                          <span
+                            className={`w-5 h-5 rounded-md border-2 flex items-center justify-center transition-colors ${isChecked
                               ? "bg-[#0E4DA4] border-[#0E4DA4] text-white"
                               : "bg-white border-slate-300"
-                          }`}
-                        >
-                          {isChecked && <Check className="w-3.5 h-3.5 stroke-[3]" />}
-                        </span>
-                      </button>
-
-                      <div className="w-14 h-18 rounded-xl overflow-hidden bg-slate-100 border border-slate-200 shrink-0">
-                        <ShopImage src={c.imageUrl} alt={c.title} sku={c.sku} article={c.article} />
-                      </div>
-                      <div className="flex-1 min-w-0 flex flex-col justify-between">
-                        <div>
-                          <div className="flex items-start justify-between gap-2">
-                            <p className="text-xs font-black text-slate-800 line-clamp-2">
-                              {c.title}
-                            </p>
-                            <button
-                              type="button"
-                              onClick={() => removeFromCart(c.sku)}
-                              className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer shrink-0"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          </div>
-                          <p className="text-[11px] font-bold text-slate-500 mt-0.5">
-                            {c.color} • Size {c.size}
-                          </p>
-                          {!isChecked && (
-                            <p className="text-[10px] font-semibold text-amber-600 mt-0.5">
-                              Disimpan dulu (tidak ikut checkout)
-                            </p>
-                          )}
-                        </div>
-
-                        <div className="flex items-center justify-between mt-2">
-                          <span className="text-sm font-black text-[#0B3B8C] tabular-nums">
-                            {formatRupiah(c.price * c.qty)}
+                              }`}
+                          >
+                            {isChecked && <Check className="w-3.5 h-3.5 stroke-[3]" />}
                           </span>
-                          <div className="flex items-center border border-blue-200 rounded-lg bg-white overflow-hidden">
-                            <button
-                              type="button"
-                              onClick={() => updateCartQty(c.sku, -1)}
-                              className="w-7 h-7 flex items-center justify-center text-[#0B3B8C] hover:bg-blue-50 cursor-pointer"
-                            >
-                              <Minus className="w-3 h-3" />
-                            </button>
-                            <span className="w-7 text-center text-xs font-black tabular-nums">
-                              {c.qty}
+                        </button>
+
+                        <div className="w-14 h-18 rounded-xl overflow-hidden bg-slate-100 border border-slate-200 shrink-0">
+                          <ShopImage src={c.imageUrl} alt={c.title} sku={c.sku} article={c.article} />
+                        </div>
+                        <div className="flex-1 min-w-0 flex flex-col justify-between">
+                          <div>
+                            <div className="flex items-start justify-between gap-2">
+                              <p className="text-xs font-black text-slate-800 line-clamp-2">
+                                {c.title}
+                              </p>
+                              <button
+                                type="button"
+                                onClick={() => removeFromCart(c.sku)}
+                                className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer shrink-0"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                            <p className="text-[11px] font-bold text-slate-500 mt-0.5">
+                              {c.color} • Size {c.size}
+                            </p>
+                            {!isChecked && (
+                              <p className="text-[10px] font-semibold text-amber-600 mt-0.5">
+                                Disimpan dulu (tidak ikut checkout)
+                              </p>
+                            )}
+                          </div>
+
+                          <div className="flex items-center justify-between mt-2">
+                            <span className="text-sm font-black text-[#0B3B8C] tabular-nums">
+                              {formatRupiah(c.price * c.qty)}
                             </span>
-                            <button
-                              type="button"
-                              onClick={() => updateCartQty(c.sku, 1)}
-                              className="w-7 h-7 flex items-center justify-center text-[#0B3B8C] hover:bg-blue-50 cursor-pointer"
-                            >
-                              <Plus className="w-3 h-3" />
-                            </button>
+                            <div className="flex items-center border border-blue-200 rounded-lg bg-white overflow-hidden">
+                              <button
+                                type="button"
+                                onClick={() => updateCartQty(c.sku, -1)}
+                                className="w-7 h-7 flex items-center justify-center text-[#0B3B8C] hover:bg-blue-50 cursor-pointer"
+                              >
+                                <Minus className="w-3 h-3" />
+                              </button>
+                              <span className="w-7 text-center text-xs font-black tabular-nums">
+                                {c.qty}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => updateCartQty(c.sku, 1)}
+                                className="w-7 h-7 flex items-center justify-center text-[#0B3B8C] hover:bg-blue-50 cursor-pointer"
+                              >
+                                <Plus className="w-3 h-3" />
+                              </button>
+                            </div>
                           </div>
                         </div>
                       </div>
-                    </div>
-                  );
+                    );
                   })}
 
                   {/* ==========================================================
@@ -2548,8 +2523,8 @@ export default function SukoEcommerceShopPage() {
                             {!selectedProvinceId
                               ? "-- Pilih Provinsi Dahulu --"
                               : loadingRegionLevel === "regencies"
-                              ? "Memuat Kota/Kab..."
-                              : "-- Pilih Kota / Kabupaten --"}
+                                ? "Memuat Kota/Kab..."
+                                : "-- Pilih Kota / Kabupaten --"}
                           </option>
                           {regencies.map((r) => (
                             <option key={r.id} value={r.id}>
@@ -2574,8 +2549,8 @@ export default function SukoEcommerceShopPage() {
                               {!selectedRegencyId
                                 ? "-- Pilih Kota/Kab --"
                                 : loadingRegionLevel === "districts"
-                                ? "Memuat..."
-                                : "-- Pilih Kecamatan --"}
+                                  ? "Memuat..."
+                                  : "-- Pilih Kecamatan --"}
                             </option>
                             {districts.map((d) => (
                               <option key={d.id} value={d.id}>
@@ -2599,8 +2574,8 @@ export default function SukoEcommerceShopPage() {
                               {!selectedDistrictId
                                 ? "-- Pilih Kecamatan --"
                                 : loadingRegionLevel === "villages"
-                                ? "Memuat..."
-                                : "-- Pilih Kelurahan/Desa --"}
+                                  ? "Memuat..."
+                                  : "-- Pilih Kelurahan/Desa --"}
                             </option>
                             {villages.map((v) => (
                               <option key={v.id} value={v.id}>
@@ -2626,10 +2601,10 @@ export default function SukoEcommerceShopPage() {
                             {!selectedVillageId
                               ? "-- Pilih Kelurahan/Desa Dahulu --"
                               : loadingRegionLevel === "postal"
-                              ? "Mencari Kode Pos..."
-                              : postalOptions.length === 0
-                              ? "-- Kode Pos Tidak Ditemukan --"
-                              : "-- Pilih Kode Pos --"}
+                                ? "Mencari Kode Pos..."
+                                : postalOptions.length === 0
+                                  ? "-- Kode Pos Tidak Ditemukan --"
+                                  : "-- Pilih Kode Pos --"}
                           </option>
                           {postalOptions.map((kp) => (
                             <option key={kp.id} value={kp.id}>
@@ -2663,11 +2638,10 @@ export default function SukoEcommerceShopPage() {
                         <button
                           type="button"
                           onClick={() => setFulfillmentType("PICKUP")}
-                          className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer flex items-center gap-2 ${
-                            fulfillmentType === "PICKUP"
-                              ? "bg-[#EFF6FF] border-[#0E4DA4] text-[#0B3B8C] ring-2 ring-[#0E4DA4]/20"
-                              : "bg-white border-slate-200 text-slate-600 hover:border-blue-200"
-                          }`}
+                          className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer flex items-center gap-2 ${fulfillmentType === "PICKUP"
+                            ? "bg-[#EFF6FF] border-[#0E4DA4] text-[#0B3B8C] ring-2 ring-[#0E4DA4]/20"
+                            : "bg-white border-slate-200 text-slate-600 hover:border-blue-200"
+                            }`}
                         >
                           <Store className="w-4 h-4 shrink-0" />
                           <div className="min-w-0">
@@ -2679,11 +2653,10 @@ export default function SukoEcommerceShopPage() {
                         <button
                           type="button"
                           onClick={() => setFulfillmentType("DELIVERY")}
-                          className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer flex items-center gap-2 ${
-                            fulfillmentType === "DELIVERY"
-                              ? "bg-[#EFF6FF] border-[#0E4DA4] text-[#0B3B8C] ring-2 ring-[#0E4DA4]/20"
-                              : "bg-white border-slate-200 text-slate-600 hover:border-blue-200"
-                          }`}
+                          className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer flex items-center gap-2 ${fulfillmentType === "DELIVERY"
+                            ? "bg-[#EFF6FF] border-[#0E4DA4] text-[#0B3B8C] ring-2 ring-[#0E4DA4]/20"
+                            : "bg-white border-slate-200 text-slate-600 hover:border-blue-200"
+                            }`}
                         >
                           <Truck className="w-4 h-4 shrink-0" />
                           <div className="min-w-0">
