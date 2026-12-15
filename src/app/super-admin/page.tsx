@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { ArrowLeft, UserCircle2, LogOut, Search, Activity, PauseCircle, Database, PackagePlus, DollarSign, FileSpreadsheet, ChevronRight, Boxes, TrendingUp, Tag, PackageSearch, Sparkles, RefreshCw, Bot, Trophy, ShieldCheck } from "lucide-react";
+import { ArrowLeft, UserCircle2, LogOut, Search, Activity, PauseCircle, Database, PackagePlus, DollarSign, FileSpreadsheet, ChevronRight, Boxes, TrendingUp, Tag, PackageSearch, Sparkles, RefreshCw, Bot, Trophy, ShieldCheck, ShoppingBag } from "lucide-react";
 import AnimatedLogoutButton from "@/components/AnimatedLogoutButton";
 import Link from "next/link";
 
@@ -189,6 +189,24 @@ export default function SuperAdminDashboard() {
               </div>
             </div>
             <ChevronRight className="w-5 h-5 text-slate-400 group-hover:text-indigo-600 group-hover:translate-x-0.5 transition-all" />
+          </Link>
+
+          <Link href="/shop" className="flex items-center justify-between p-3.5 rounded-xl border border-orange-200 bg-gradient-to-r from-[#FFF5F2] via-white to-amber-50/50 hover:border-[#EE4D2D] hover:shadow-xs transition-all group mt-3">
+            <div className="flex items-center gap-3.5">
+              <div className="w-11 h-11 rounded-xl bg-[#EE4D2D] text-white flex items-center justify-center shadow-sm group-hover:scale-105 transition-transform">
+                <ShoppingBag className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="font-bold text-slate-800 text-sm">Toko Online E-Commerce (/shop)</p>
+                  <span className="px-1.5 py-0.5 text-[9px] font-black bg-orange-100 text-[#EE4D2D] rounded-md uppercase tracking-wider">
+                    Publik • WA Checkout
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-600 mt-0.5">Katalog ala Shopee • Ready/OOS Live • Keranjang &amp; Checkout WA 085771123000</p>
+              </div>
+            </div>
+            <ChevronRight className="w-5 h-5 text-slate-400 group-hover:text-[#EE4D2D] group-hover:translate-x-0.5 transition-all" />
           </Link>
 
           <Link href="/super-admin/wa-cs" className="flex items-center justify-between p-3.5 rounded-xl border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100/80 transition-all group shadow-xs mt-3">

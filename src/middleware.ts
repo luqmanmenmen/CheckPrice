@@ -84,6 +84,11 @@ export async function middleware(request: NextRequest) {
     return NextResponse.redirect(new URL('/login', request.url));
   }
 
+  // 1c. Halaman Toko E-Commerce Publik (/shop) — bebas diakses pelanggan 24 jam tanpa login karyawan!
+  if (pathname.startsWith('/shop') || pathname.startsWith('/api/shop')) {
+    return NextResponse.next();
+  }
+
   // 2. Protect all other pages
   if (!isValidSession) {
     if (
@@ -109,5 +114,5 @@ export async function middleware(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ['/((?!_next/static|_next/image|assets|favicon.ico|suko-logo.png|api/py_live|api/py_wa_cs|api/webhook/wa-cs|api/auth/login|api/auth/check-nik|api/auth/logout-all).*)'],
+  matcher: ['/((?!_next/static|_next/image|assets|favicon.ico|suko-logo.png|shop|api/shop|api/py_live|api/py_wa_cs|api/webhook/wa-cs|api/auth/login|api/auth/check-nik|api/auth/logout-all).*)'],
 };

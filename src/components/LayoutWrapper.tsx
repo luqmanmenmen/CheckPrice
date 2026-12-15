@@ -14,7 +14,9 @@ export default function LayoutWrapper({ children }: { children: React.ReactNode 
   const pathname = usePathname();
   const isAuth = pathname?.startsWith("/login");
   const isCekHarga = pathname?.startsWith("/cek-harga");
-  const { data, isLoading, mutate } = useSWR(isAuth || isCekHarga ? null : "/api/auth/me", fetcher, {
+  const isShop = pathname?.startsWith("/shop");
+  const isPublicStandalone = isAuth || isCekHarga || isShop;
+  const { data, isLoading, mutate } = useSWR(isPublicStandalone ? null : "/api/auth/me", fetcher, {
     refreshInterval: 20000, // Heartbeat & cek sesi aktif di seluruh halaman setiap 20 detik
     revalidateOnFocus: true,
     revalidateOnReconnect: true,
@@ -23,7 +25,7 @@ export default function LayoutWrapper({ children }: { children: React.ReactNode 
 
   // Segera verifikasi ulang sesi saat tab/perangkat kembali terlihat
   useEffect(() => {
-    if (isAuth || isCekHarga || typeof document === "undefined") return;
+    if (isPublicStandalone || typeof document === "undefined") return;
     const handleVisibility = () => {
       if (document.visibilityState === "visible") {
         mutate();
@@ -31,7 +33,7 @@ export default function LayoutWrapper({ children }: { children: React.ReactNode 
     };
     document.addEventListener("visibilitychange", handleVisibility);
     return () => document.removeEventListener("visibilitychange", handleVisibility);
-  }, [isAuth, isCekHarga, mutate]);
+  }, [isPublicStandalone, mutate]);
 
   // Simpan info user ke localStorage atau tendang segera ke /login jika sesi diputus (Logout All / Device Switched)
   useEffect(() => {
@@ -39,8 +41,7 @@ export default function LayoutWrapper({ children }: { children: React.ReactNode 
     if (data?.user) {
       localStorage.setItem("suko_user", JSON.stringify(data.user));
     } else if (
-      !isAuth &&
-      !isCekHarga &&
+      !isPublicStandalone &&
       (data?.kickedOut ||
         data?.reason === "logged_out_all" ||
         data?.reason === "device_switched" ||
@@ -55,7 +56,7 @@ export default function LayoutWrapper({ children }: { children: React.ReactNode 
             : "session_expired_cart_saved";
       window.location.href = `/login?reason=${reasonParam}`;
     }
-  }, [data, isAuth, isCekHarga]);
+  }, [data, isPublicStandalone]);
 
   // Entry transition effect cepat dan halus (tidak membuat user merasa loading lama)
   const [entryFade, setEntryFade] = useState(true);
@@ -77,7 +78,7 @@ export default function LayoutWrapper({ children }: { children: React.ReactNode 
     }
   }, [isAuth, isLoading, entryFade]);
 
-  if (isAuth || isCekHarga) {
+  if (isPublicStandalone) {
     return (
       <main className="w-full min-h-[100dvh]">
         {children}
