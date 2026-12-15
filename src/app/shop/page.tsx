@@ -965,7 +965,7 @@ export default function SukoEcommerceShopPage() {
     const fullAddressStr = regionParts.join(", ");
 
     const lines: string[] = [
-      "Halo Kak, saya ingin pesan produk berikut dari *SUKO Official Online Store*:",
+      "Halo Kak, saya ingin pesan produk berikut dari *Catalog Produk SUKO Pakuwon Surabaya*:",
       "",
     ];
     checkedCartItems.forEach((c, idx) => {
@@ -1084,7 +1084,7 @@ export default function SukoEcommerceShopPage() {
             <div className="flex items-center gap-3 text-blue-100">
               <span className="flex items-center gap-1 text-white font-bold">
                 <ShieldCheck className="w-3.5 h-3.5 text-sky-300" />
-                SUKO Official Online Store • 100% Original
+                Catalog Produk SUKO Pakuwon Surabaya • 100% Original
               </span>
               <span className="opacity-40">|</span>
               <span>Prioritas Koleksi Ready Stock &amp; Cek Foto Real-Time</span>
@@ -1181,7 +1181,7 @@ export default function SukoEcommerceShopPage() {
               <div className="relative z-10">
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/15 backdrop-blur-xs text-[10px] font-black uppercase tracking-wider text-sky-100 border border-white/20">
                   <Sparkles className="w-3 h-3 text-sky-200" />
-                  SUKO Official Store • Ready Stock Terverifikasi
+                  Catalog Produk SUKO Pakuwon Surabaya • 100% Original
                 </span>
                 <h1 className="text-xl sm:text-2xl font-black tracking-tight mt-2.5 leading-tight">
                   Belanja Koleksi SUKO Ready Stock Lebih Cepat &amp; Praktis!
