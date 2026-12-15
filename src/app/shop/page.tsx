@@ -17,7 +17,6 @@ import {
   ChevronRight,
   Loader2,
   ShieldCheck,
-  RefreshCw,
   ShoppingBag,
   ArrowUpDown,
   Tag,
@@ -182,7 +181,7 @@ export default function SukoEcommerceShopPage() {
   const [meta, setMeta] = useState<any>(null);
   const [loading, setLoading] = useState(true);
 
-  // Filter & Search state ala Shopee
+  // Default prioritas barang READY saja (`onlyReady = true`) dengan tema Putih-Biru SUKO
   const [searchInput, setSearchInput] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
   const [activeStripIdx, setActiveStripIdx] = useState(0);
@@ -190,7 +189,7 @@ export default function SukoEcommerceShopPage() {
   const [category, setCategory] = useState("ALL");
   const [gender, setGender] = useState("ALL");
   const [onlyPromo, setOnlyPromo] = useState(false);
-  const [onlyReady, setOnlyReady] = useState(false);
+  const [onlyReady, setOnlyReady] = useState(true);
   const [sort, setSort] = useState<"RECOMMENDED" | "DISCOUNT" | "PRICE_ASC" | "PRICE_DESC">("RECOMMENDED");
   const [page, setPage] = useState(1);
 
@@ -218,7 +217,6 @@ export default function SukoEcommerceShopPage() {
     setTimeout(() => setToast(null), 3200);
   }, []);
 
-  // Load & Persist Cart di localStorage
   useEffect(() => {
     try {
       const saved = localStorage.getItem(CART_STORAGE_KEY);
@@ -235,7 +233,6 @@ export default function SukoEcommerceShopPage() {
     } catch {}
   }, [cart]);
 
-  // Debounce pencarian
   useEffect(() => {
     const t = setTimeout(() => {
       setSearchQuery(searchInput.trim());
@@ -254,9 +251,9 @@ export default function SukoEcommerceShopPage() {
         sort,
         page: String(page),
         limit: "24",
+        onlyReady: onlyReady ? "1" : "0",
       });
       if (onlyPromo) params.set("onlyPromo", "1");
-      if (onlyReady) params.set("onlyReady", "1");
       if (searchQuery) params.set("q", searchQuery);
 
       const res = await fetch(`/api/shop/products?${params.toString()}`, { cache: "no-store" });
@@ -302,7 +299,6 @@ export default function SukoEcommerceShopPage() {
     setDetailQty(1);
     setActivePhotoIdx(0);
 
-    // Tampilkan kerangka cepat instan sementara detail penuh & live sync dimuat
     setActiveProduct({
       article: card.article,
       repSku: card.sku,
@@ -346,7 +342,7 @@ export default function SukoEcommerceShopPage() {
       setActivePhotoIdx(0);
       setDetailLoading(false);
 
-      // Langsung picu Live Sync Stok & Update Gambar Terbaru di latar belakang (persis Price Checker!)
+      // Langsung picu Live Sync Stok & Update Gambar Terbaru otomatis!
       setLiveSyncing(true);
       try {
         const syncRes = await fetch("/api/shop/live-sync", {
@@ -394,7 +390,6 @@ export default function SukoEcommerceShopPage() {
             };
           });
 
-          // Sinkronkan juga badge READY / OUT OF STOCK + foto terbaru pada kartu grid utama!
           const freshMainImg =
             Array.isArray(syncData.gallery) && syncData.gallery[0] ? syncData.gallery[0] : null;
           setItems((prevItems) =>
@@ -422,7 +417,6 @@ export default function SukoEcommerceShopPage() {
           setLiveSyncDone(true);
         }
       } catch {
-        // Tetap aman memakai data terbaru dari DB
       } finally {
         if (reqSeq === syncSeqRef.current) {
           setLiveSyncing(false);
@@ -436,7 +430,6 @@ export default function SukoEcommerceShopPage() {
     }
   };
 
-  // Varian aktif di dalam detail modal
   const sizesForSelectedColor = useMemo(() => {
     if (!activeProduct) return [];
     return activeProduct.variants.filter((v) => v.color === selectedColor);
@@ -472,7 +465,6 @@ export default function SukoEcommerceShopPage() {
     if (chosen) setSelectedSize(chosen.size);
   };
 
-  // Tambah ke keranjang
   const addToCart = (openCartAfter = false) => {
     if (!activeProduct || !selectedVariant) {
       showToast("Pilih warna dan ukuran terlebih dahulu.", "info");
@@ -529,7 +521,6 @@ export default function SukoEcommerceShopPage() {
   const totalCartItems = useMemo(() => cart.reduce((s, c) => s + c.qty, 0), [cart]);
   const totalCartPrice = useMemo(() => cart.reduce((s, c) => s + c.price * c.qty, 0), [cart]);
 
-  // Checkout Keranjang -> Redirect langsung ke WhatsApp 085771123000
   const handleCheckoutWhatsApp = () => {
     if (cart.length === 0) {
       window.open(
@@ -581,7 +572,7 @@ export default function SukoEcommerceShopPage() {
   };
 
   return (
-    <div className="min-h-screen bg-[#F5F5F5] text-slate-900 pb-24">
+    <div className="min-h-screen bg-[#F4F7FB] text-slate-900 pb-24">
       {/* Toast Feedback */}
       {toast && (
         <div
@@ -590,7 +581,7 @@ export default function SukoEcommerceShopPage() {
               ? "bg-emerald-600"
               : toast.type === "error"
               ? "bg-rose-600"
-              : "bg-slate-900"
+              : "bg-[#0B3B8C]"
           }`}
         >
           {toast.type === "success" ? (
@@ -603,59 +594,60 @@ export default function SukoEcommerceShopPage() {
       )}
 
       {/* =====================================================================
-          HEADER STICKY ALA SHOPEE
+          HEADER STICKY PUTIH-BIRU KHAS LOGO SUKO
          ===================================================================== */}
-      <header className="sticky top-0 z-40 bg-gradient-to-r from-[#EE4D2D] via-[#F25932] to-[#FF6633] text-white shadow-md">
-        {/* Top Utility Strip (Desktop) */}
-        <div className="hidden sm:block border-b border-white/15 bg-black/5">
-          <div className="max-w-7xl mx-auto px-4 py-1 flex items-center justify-between text-[11px] font-semibold text-white/90">
-            <div className="flex items-center gap-3">
-              <span className="flex items-center gap-1">
-                <ShieldCheck className="w-3.5 h-3.5" />
-                SUKO Official Online Catalog • 100% Original
+      <header className="sticky top-0 z-40 bg-white border-b border-blue-100 shadow-[0_2px_12px_rgba(11,59,140,0.06)]">
+        {/* Top Utility Strip Biru SUKO (Desktop) */}
+        <div className="hidden sm:block bg-[#0B3B8C] text-white">
+          <div className="max-w-7xl mx-auto px-4 py-1.5 flex items-center justify-between text-[11px] font-semibold">
+            <div className="flex items-center gap-3 text-blue-100">
+              <span className="flex items-center gap-1 text-white font-bold">
+                <ShieldCheck className="w-3.5 h-3.5 text-sky-300" />
+                SUKO Official Online Store • 100% Original
               </span>
-              <span className="opacity-50">|</span>
-              <span>Status Ready &amp; Foto Diperbarui Real-Time</span>
+              <span className="opacity-40">|</span>
+              <span>Prioritas Koleksi Ready Stock &amp; Cek Foto Real-Time</span>
             </div>
             <a
               href={buildWaUrl("Halo Kak, saya mau tanya katalog SUKO Online.")}
               target="_blank"
               rel="noopener noreferrer"
-              className="flex items-center gap-1.5 hover:underline font-bold"
+              className="flex items-center gap-1.5 hover:text-sky-200 font-bold text-white transition-colors"
             >
-              <MessageCircle className="w-3.5 h-3.5" />
+              <MessageCircle className="w-3.5 h-3.5 text-emerald-300" />
               Admin WhatsApp: {WA_PHONE_DISPLAY}
             </a>
           </div>
         </div>
 
-        {/* Main Search & Cart Bar */}
+        {/* Main Search & Cart Bar Putih Bersih */}
         <div className="max-w-7xl mx-auto px-3 sm:px-4 py-2.5 sm:py-3 flex items-center gap-2.5 sm:gap-4">
           <button
             type="button"
             onClick={() => {
               setSearchInput("");
               setSearchQuery("");
+              setOnlyReady(true);
               applyStripFilter(0);
             }}
             className="flex items-center gap-2 shrink-0 cursor-pointer"
           >
-            <div className="bg-white rounded-xl px-2.5 py-1 shadow-xs flex items-center gap-1.5">
-              <img src="/suko-logo.png" alt="SUKO" className="h-6 sm:h-7 object-contain" />
-              <span className="hidden md:inline text-[11px] font-black text-[#EE4D2D] tracking-tight">
-                SHOP
+            <div className="flex items-center gap-1.5">
+              <img src="/suko-logo.png" alt="SUKO" className="h-8 sm:h-9 object-contain" />
+              <span className="hidden md:inline px-2 py-0.5 rounded-md bg-blue-50 border border-blue-200 text-[10px] font-black text-[#0B3B8C] tracking-wider uppercase">
+                STORE
               </span>
             </div>
           </button>
 
-          {/* Search Input ala Shopee */}
+          {/* Search Input Putih-Biru SUKO */}
           <div className="flex-1 relative">
-            <div className="flex items-center bg-white rounded-xl p-1 shadow-xs">
+            <div className="flex items-center bg-[#F4F7FB] border-2 border-[#0E4DA4]/25 focus-within:border-[#0E4DA4] focus-within:bg-white rounded-xl p-1 transition-all">
               <input
                 type="text"
                 value={searchInput}
                 onChange={(e) => setSearchInput(e.target.value)}
-                placeholder="Cari kaos, kemeja, celana, jaket, anak..."
+                placeholder="Cari kaos, kemeja, celana, jaket, anak SUKO..."
                 className="flex-1 px-3 py-1.5 text-xs sm:text-sm text-slate-800 placeholder:text-slate-400 focus:outline-none bg-transparent min-w-0"
               />
               {searchInput && (
@@ -673,7 +665,7 @@ export default function SukoEcommerceShopPage() {
                   setSearchQuery(searchInput.trim());
                   setPage(1);
                 }}
-                className="px-3.5 sm:px-5 py-1.5 rounded-lg bg-[#EE4D2D] hover:bg-[#D73E20] text-white flex items-center justify-center transition-colors cursor-pointer"
+                className="px-3.5 sm:px-5 py-1.5 rounded-lg bg-[#0E4DA4] hover:bg-[#0B3B8C] text-white flex items-center justify-center transition-colors cursor-pointer"
                 aria-label="Cari produk"
               >
                 <Search className="w-4 h-4" />
@@ -681,16 +673,16 @@ export default function SukoEcommerceShopPage() {
             </div>
           </div>
 
-          {/* Cart Button */}
+          {/* Cart Button Biru SUKO */}
           <button
             type="button"
             onClick={() => setCartOpen(true)}
-            className="relative p-2.5 rounded-xl bg-white/15 hover:bg-white/25 transition-colors cursor-pointer shrink-0"
+            className="relative p-2.5 rounded-xl bg-blue-50 hover:bg-blue-100 border border-blue-200/80 text-[#0B3B8C] transition-colors cursor-pointer shrink-0"
             aria-label="Buka Keranjang Belanja"
           >
-            <ShoppingCart className="w-5 h-5 sm:w-6 sm:h-6 text-white" />
+            <ShoppingCart className="w-5 h-5 sm:w-6 sm:h-6" />
             {totalCartItems > 0 && (
-              <span className="absolute -top-1 -right-1 min-w-[20px] h-5 px-1 rounded-full bg-white text-[#EE4D2D] border-2 border-[#EE4D2D] text-[10px] font-black flex items-center justify-center tabular-nums">
+              <span className="absolute -top-1.5 -right-1.5 min-w-[20px] h-5 px-1 rounded-full bg-[#0E4DA4] text-white border-2 border-white text-[10px] font-black flex items-center justify-center tabular-nums">
                 {totalCartItems}
               </span>
             )}
@@ -700,32 +692,32 @@ export default function SukoEcommerceShopPage() {
 
       <main className="max-w-7xl mx-auto px-2.5 sm:px-4 pt-3 sm:pt-4 flex flex-col gap-3.5 sm:gap-4">
         {/* =====================================================================
-            HERO BANNER PROMO ALA SHOPEE
+            HERO BANNER PUTIH-BIRU KHAS SUKO
            ===================================================================== */}
         {!searchQuery && page === 1 && (
           <section className="grid grid-cols-1 lg:grid-cols-3 gap-2.5 sm:gap-3">
-            <div className="lg:col-span-2 rounded-2xl bg-gradient-to-br from-[#EE4D2D] via-[#F25A34] to-[#FF8A3D] text-white p-5 sm:p-6 shadow-xs relative overflow-hidden flex flex-col justify-between min-h-[156px]">
-              <div className="absolute -right-10 -bottom-10 w-44 h-44 rounded-full bg-white/10 pointer-events-none" />
-              <div className="absolute right-12 top-3 w-20 h-20 rounded-full bg-amber-300/15 pointer-events-none" />
+            <div className="lg:col-span-2 rounded-2xl bg-gradient-to-br from-[#082A6B] via-[#0E4DA4] to-[#1E6CE0] text-white p-5 sm:p-6 shadow-sm relative overflow-hidden flex flex-col justify-between min-h-[160px]">
+              <div className="absolute -right-10 -bottom-10 w-48 h-48 rounded-full bg-white/10 pointer-events-none" />
+              <div className="absolute right-14 top-3 w-24 h-24 rounded-full bg-sky-300/15 pointer-events-none" />
               <div className="relative z-10">
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/20 backdrop-blur-xs text-[10px] font-black uppercase tracking-wider">
-                  <Sparkles className="w-3 h-3 text-amber-200" />
-                  Katalog Online Resmi • Cek Ready Real-Time
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/15 backdrop-blur-xs text-[10px] font-black uppercase tracking-wider text-sky-100 border border-white/20">
+                  <Sparkles className="w-3 h-3 text-sky-200" />
+                  SUKO Official Store • Ready Stock Terverifikasi
                 </span>
                 <h1 className="text-xl sm:text-2xl font-black tracking-tight mt-2.5 leading-tight">
-                  Belanja Koleksi SUKO Jadi Lebih Cepat &amp; Praktis!
+                  Belanja Koleksi SUKO Ready Stock Lebih Cepat &amp; Praktis!
                 </h1>
-                <p className="text-xs sm:text-sm text-white/90 mt-1 max-w-xl">
-                  Klik produk untuk cek status <strong className="text-emerald-200">READY</strong> &amp; foto terbaru secara otomatis, masukkan ke keranjang, lalu checkout langsung via WhatsApp!
+                <p className="text-xs sm:text-sm text-blue-100 mt-1 max-w-xl">
+                  Klik produk untuk cek status <strong className="text-emerald-300">READY</strong> &amp; foto terbaru secara live, masukkan ke keranjang, lalu checkout langsung via WhatsApp!
                 </p>
               </div>
               <div className="relative z-10 flex flex-wrap items-center gap-2 mt-4">
                 <button
                   type="button"
                   onClick={() => applyStripFilter(1)}
-                  className="px-4 py-2 rounded-xl bg-white text-[#EE4D2D] font-black text-xs shadow-xs hover:bg-amber-50 flex items-center gap-1.5 cursor-pointer"
+                  className="px-4 py-2 rounded-xl bg-white text-[#0B3B8C] font-black text-xs shadow-xs hover:bg-blue-50 flex items-center gap-1.5 cursor-pointer"
                 >
-                  <Flame className="w-3.5 h-3.5" />
+                  <Flame className="w-3.5 h-3.5 text-[#0E4DA4]" />
                   Lihat Promo Flash Sale
                 </button>
                 <a
@@ -741,30 +733,26 @@ export default function SukoEcommerceShopPage() {
             </div>
 
             <div className="hidden lg:flex flex-col gap-3">
-              <button
-                type="button"
-                onClick={() => {
-                  setOnlyReady(true);
-                  setPage(1);
-                }}
-                className="flex-1 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 text-white p-4 text-left flex flex-col justify-between hover:brightness-105 transition-all cursor-pointer shadow-xs"
-              >
-                <span className="text-[10px] font-black uppercase tracking-wider bg-white/20 px-2 py-0.5 rounded-full w-fit">
-                  ● READY STOCK
+              <div className="flex-1 rounded-2xl bg-white border border-blue-100 p-4 flex flex-col justify-between shadow-2xs">
+                <span className="text-[10px] font-black uppercase tracking-wider bg-emerald-50 text-emerald-700 border border-emerald-200 px-2.5 py-0.5 rounded-full w-fit flex items-center gap-1">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                  PRIORITAS READY STOCK
                 </span>
                 <div>
-                  <p className="font-black text-base">Filter Barang READY Saja</p>
-                  <p className="text-[11px] text-emerald-100 mt-0.5">
-                    Langsung tampilkan koleksi yang siap kirim hari ini
+                  <p className="font-black text-base text-[#0B3B8C]">
+                    Hanya Barang Ready Aktif
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Katalog otomatis menampilkan produk yang siap dipesan hari ini
                   </p>
                 </div>
-              </button>
+              </div>
               <button
                 type="button"
                 onClick={() => setCartOpen(true)}
-                className="flex-1 rounded-2xl bg-gradient-to-r from-slate-900 to-slate-800 text-white p-4 text-left flex flex-col justify-between hover:brightness-110 transition-all cursor-pointer shadow-xs"
+                className="flex-1 rounded-2xl bg-gradient-to-r from-[#0B3B8C] to-[#1353B5] text-white p-4 text-left flex flex-col justify-between hover:brightness-110 transition-all cursor-pointer shadow-2xs"
               >
-                <span className="text-[10px] font-black uppercase tracking-wider bg-amber-400/20 text-amber-300 px-2 py-0.5 rounded-full w-fit">
+                <span className="text-[10px] font-black uppercase tracking-wider bg-white/15 text-sky-100 px-2.5 py-0.5 rounded-full w-fit">
                   🛒 KERANJANG BELANJA
                 </span>
                 <div>
@@ -773,7 +761,7 @@ export default function SukoEcommerceShopPage() {
                       ? `${totalCartItems} Item • ${formatRupiah(totalCartPrice)}`
                       : "Keranjang Siap Dipakai"}
                   </p>
-                  <p className="text-[11px] text-slate-300 mt-0.5">
+                  <p className="text-[11px] text-blue-100 mt-0.5">
                     Checkout praktis langsung ke WhatsApp Admin
                   </p>
                 </div>
@@ -783,11 +771,11 @@ export default function SukoEcommerceShopPage() {
         )}
 
         {/* =====================================================================
-            STRIP KATEGORI IKONIK ALA SHOPEE
+            STRIP KATEGORI IKONIK PUTIH-BIRU SUKO
            ===================================================================== */}
-        <section className="bg-white rounded-2xl p-3 sm:p-4 shadow-2xs border border-slate-200/70">
+        <section className="bg-white rounded-2xl p-3 sm:p-4 shadow-2xs border border-blue-100/80">
           <div className="flex items-center justify-between mb-2.5">
-            <h2 className="text-xs font-black uppercase tracking-wider text-slate-500">
+            <h2 className="text-xs font-black uppercase tracking-wider text-[#0B3B8C]">
               Kategori Pilihan
             </h2>
             <div className="flex items-center gap-1.5">
@@ -799,8 +787,8 @@ export default function SukoEcommerceShopPage() {
                 }}
                 className={`px-2.5 py-1 rounded-lg text-[11px] font-black cursor-pointer transition-colors ${
                   brandFilter === "SUKO"
-                    ? "bg-[#EE4D2D] text-white"
-                    : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                    ? "bg-[#0E4DA4] text-white"
+                    : "bg-slate-100 text-slate-600 hover:bg-blue-50"
                 }`}
               >
                 Khusus SUKO
@@ -813,8 +801,8 @@ export default function SukoEcommerceShopPage() {
                 }}
                 className={`px-2.5 py-1 rounded-lg text-[11px] font-black cursor-pointer transition-colors ${
                   brandFilter === "ALL"
-                    ? "bg-slate-900 text-white"
-                    : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                    ? "bg-[#0B3B8C] text-white"
+                    : "bg-slate-100 text-slate-600 hover:bg-blue-50"
                 }`}
               >
                 Semua Koleksi
@@ -832,8 +820,8 @@ export default function SukoEcommerceShopPage() {
                   onClick={() => applyStripFilter(idx)}
                   className={`flex flex-col items-center justify-center min-w-[74px] sm:min-w-[86px] py-2 px-2 rounded-xl border transition-all shrink-0 cursor-pointer ${
                     active
-                      ? "bg-[#FFF5F2] border-[#EE4D2D] text-[#EE4D2D] shadow-2xs"
-                      : "bg-slate-50/70 border-slate-200/70 text-slate-700 hover:bg-white hover:border-slate-300"
+                      ? "bg-[#EFF6FF] border-[#0E4DA4] text-[#0B3B8C] shadow-2xs"
+                      : "bg-slate-50/70 border-slate-200/70 text-slate-700 hover:bg-white hover:border-blue-200"
                   }`}
                 >
                   <span className="text-lg sm:text-xl leading-none">{c.emoji}</span>
@@ -847,24 +835,24 @@ export default function SukoEcommerceShopPage() {
         </section>
 
         {/* =====================================================================
-            FLASH SALE / PROMO SPESIAL SHELF ALA SHOPEE
+            FLASH SALE / PROMO SPESIAL READY SHELF
            ===================================================================== */}
         {flashSale.length > 0 && !searchQuery && page === 1 && !onlyPromo && (
-          <section className="bg-white rounded-2xl p-3.5 sm:p-4 shadow-2xs border border-slate-200/70">
+          <section className="bg-white rounded-2xl p-3.5 sm:p-4 shadow-2xs border border-blue-100/80">
             <div className="flex items-center justify-between mb-3">
               <div className="flex items-center gap-2">
-                <span className="text-base sm:text-lg font-black italic tracking-tight text-[#EE4D2D] flex items-center gap-1">
-                  <Flame className="w-5 h-5 fill-[#EE4D2D]" />
-                  FLASH SALE
+                <span className="text-base sm:text-lg font-black italic tracking-tight text-[#0B3B8C] flex items-center gap-1">
+                  <Flame className="w-5 h-5 text-[#0E4DA4] fill-[#1D63DC]" />
+                  FLASH SALE READY
                 </span>
-                <span className="px-2 py-0.5 rounded-md bg-rose-50 border border-rose-200 text-rose-600 text-[10px] font-black">
+                <span className="px-2 py-0.5 rounded-md bg-blue-50 border border-blue-200 text-[#0E4DA4] text-[10px] font-black">
                   PROMO HARI INI
                 </span>
               </div>
               <button
                 type="button"
                 onClick={() => applyStripFilter(1)}
-                className="text-xs font-extrabold text-[#EE4D2D] hover:underline flex items-center gap-0.5 cursor-pointer"
+                className="text-xs font-extrabold text-[#0E4DA4] hover:underline flex items-center gap-0.5 cursor-pointer"
               >
                 Lihat Semua <ChevronRight className="w-4 h-4" />
               </button>
@@ -876,11 +864,11 @@ export default function SukoEcommerceShopPage() {
                   key={`fs-${item.key}`}
                   type="button"
                   onClick={() => openProductDetail(item)}
-                  className="w-[144px] sm:w-[168px] shrink-0 text-left rounded-xl border border-slate-200/80 bg-white hover:border-[#EE4D2D] hover:shadow-md transition-all overflow-hidden flex flex-col cursor-pointer group"
+                  className="w-[144px] sm:w-[168px] shrink-0 text-left rounded-xl border border-slate-200/80 bg-white hover:border-[#0E4DA4] hover:shadow-md transition-all overflow-hidden flex flex-col cursor-pointer group"
                 >
                   <div className="relative aspect-[4/5] w-full bg-slate-100 overflow-hidden">
                     <ShopImage src={item.imageUrl} alt={item.title} sku={item.sku} article={item.article} />
-                    <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded-md bg-[#FFEE00] text-[#EE4D2D] font-black text-[10px] shadow-xs">
+                    <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded-md bg-[#0B3B8C] text-white font-black text-[10px] shadow-xs">
                       -{item.discountPct}%
                     </span>
                     <span
@@ -892,10 +880,10 @@ export default function SukoEcommerceShopPage() {
                     </span>
                   </div>
                   <div className="p-2 flex flex-col gap-1">
-                    <p className="text-[11px] font-bold text-slate-800 line-clamp-1 group-hover:text-[#EE4D2D]">
+                    <p className="text-[11px] font-bold text-slate-800 line-clamp-1 group-hover:text-[#0E4DA4]">
                       {item.title}
                     </p>
-                    <p className="text-sm font-black text-[#EE4D2D] tabular-nums">
+                    <p className="text-sm font-black text-[#0B3B8C] tabular-nums">
                       {formatRupiah(item.effectivePrice)}
                     </p>
                     <p className="text-[10px] text-slate-400 line-through tabular-nums">
@@ -909,12 +897,12 @@ export default function SukoEcommerceShopPage() {
         )}
 
         {/* =====================================================================
-            SORT & FILTER BAR ALA SHOPEE
+            SORT & FILTER BAR PUTIH-BIRU SUKO
            ===================================================================== */}
-        <section className="bg-[#EDEDED]/90 rounded-xl px-3 py-2.5 flex flex-wrap items-center justify-between gap-2">
+        <section className="bg-white rounded-xl px-3 py-2.5 border border-blue-100 flex flex-wrap items-center justify-between gap-2 shadow-2xs">
           <div className="flex flex-wrap items-center gap-1.5 text-xs">
             <span className="hidden sm:inline-flex items-center gap-1 text-slate-500 font-bold mr-1">
-              <ArrowUpDown className="w-3.5 h-3.5" />
+              <ArrowUpDown className="w-3.5 h-3.5 text-[#0E4DA4]" />
               Urutkan:
             </span>
             {(
@@ -934,8 +922,8 @@ export default function SukoEcommerceShopPage() {
                 }}
                 className={`px-3 py-1.5 rounded-lg font-bold transition-colors cursor-pointer ${
                   sort === opt.k
-                    ? "bg-[#EE4D2D] text-white shadow-2xs"
-                    : "bg-white text-slate-700 hover:bg-slate-50"
+                    ? "bg-[#0E4DA4] text-white shadow-2xs"
+                    : "bg-[#F4F7FB] text-slate-700 hover:bg-blue-50"
                 }`}
               >
                 {opt.label}
@@ -953,11 +941,11 @@ export default function SukoEcommerceShopPage() {
               className={`px-3 py-1.5 rounded-lg font-extrabold border flex items-center gap-1.5 cursor-pointer transition-colors ${
                 onlyReady
                   ? "bg-emerald-600 text-white border-emerald-600"
-                  : "bg-white text-emerald-700 border-emerald-200 hover:bg-emerald-50"
+                  : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
               }`}
             >
               <SlidersHorizontal className="w-3.5 h-3.5" />
-              Hanya Ready
+              {onlyReady ? "Hanya Ready (Aktif)" : "Tampilkan Semua (Termasuk OOS)"}
             </button>
             {meta && (
               <span className="hidden md:inline text-[11px] font-bold text-slate-500">
@@ -968,12 +956,12 @@ export default function SukoEcommerceShopPage() {
         </section>
 
         {/* =====================================================================
-            GRID PRODUK UTAMA ALA SHOPEE (2 KOLOM HP / 4-5 KOLOM DESKTOP)
+            GRID PRODUK UTAMA PUTIH-BIRU SUKO
            ===================================================================== */}
         {loading ? (
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5 sm:gap-3">
             {Array.from({ length: 10 }).map((_, idx) => (
-              <div key={idx} className="bg-white rounded-xl border border-slate-200/70 overflow-hidden animate-pulse">
+              <div key={idx} className="bg-white rounded-xl border border-blue-100/70 overflow-hidden animate-pulse">
                 <div className="aspect-[4/5] bg-slate-200" />
                 <div className="p-2.5 space-y-2">
                   <div className="h-3 bg-slate-200 rounded w-4/5" />
@@ -984,24 +972,38 @@ export default function SukoEcommerceShopPage() {
             ))}
           </div>
         ) : items.length === 0 ? (
-          <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center flex flex-col items-center gap-2.5">
-            <Package className="w-10 h-10 text-slate-300" />
-            <p className="text-sm font-black text-slate-700">Produk tidak ditemukan</p>
+          <div className="bg-white rounded-2xl border border-blue-100 p-12 text-center flex flex-col items-center gap-2.5">
+            <Package className="w-10 h-10 text-blue-200" />
+            <p className="text-sm font-black text-slate-700">Produk ready tidak ditemukan</p>
             <p className="text-xs text-slate-500">
-              Coba kata kunci lain atau ubah filter kategori di atas.
+              Coba kata kunci lain, ubah kategori, atau tampilkan juga produk Out of Stock.
             </p>
-            <button
-              type="button"
-              onClick={() => {
-                setSearchInput("");
-                setSearchQuery("");
-                setOnlyReady(false);
-                applyStripFilter(0);
-              }}
-              className="mt-1 px-4 py-2 rounded-xl bg-[#EE4D2D] text-white text-xs font-black cursor-pointer"
-            >
-              Reset Semua Filter
-            </button>
+            <div className="flex flex-wrap items-center justify-center gap-2 mt-1">
+              {onlyReady && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOnlyReady(false);
+                    setPage(1);
+                  }}
+                  className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer"
+                >
+                  Lihat Termasuk Out of Stock
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchInput("");
+                  setSearchQuery("");
+                  setOnlyReady(true);
+                  applyStripFilter(0);
+                }}
+                className="px-4 py-2 rounded-xl bg-[#0E4DA4] text-white text-xs font-black cursor-pointer"
+              >
+                Reset Filter
+              </button>
+            </div>
           </div>
         ) : (
           <>
@@ -1010,7 +1012,7 @@ export default function SukoEcommerceShopPage() {
                 <div
                   key={item.key}
                   onClick={() => openProductDetail(item)}
-                  className="bg-white rounded-xl border border-slate-200/80 hover:border-[#EE4D2D] hover:-translate-y-0.5 hover:shadow-md transition-all overflow-hidden flex flex-col cursor-pointer group"
+                  className="bg-white rounded-xl border border-slate-200/80 hover:border-[#0E4DA4] hover:-translate-y-0.5 hover:shadow-md transition-all overflow-hidden flex flex-col cursor-pointer group"
                 >
                   {/* Foto Produk + Status Ready (Hijau) / Out of Stock (Merah) */}
                   <div className="relative aspect-[4/5] w-full bg-slate-100 overflow-hidden">
@@ -1028,14 +1030,13 @@ export default function SukoEcommerceShopPage() {
                       {item.isReady ? "READY" : "OUT OF STOCK"}
                     </span>
 
-                    {/* Diskon Badge ala Shopee */}
+                    {/* Diskon Badge Biru SUKO */}
                     {item.discountPct > 0 && (
-                      <span className="absolute top-2 right-2 px-1.5 py-0.5 rounded-md bg-[#FFEE00] text-[#EE4D2D] font-black text-[10px] shadow-xs">
+                      <span className="absolute top-2 right-2 px-1.5 py-0.5 rounded-md bg-[#0B3B8C] text-white font-black text-[10px] shadow-xs">
                         -{item.discountPct}%
                       </span>
                     )}
 
-                    {/* Dim overlay tipis jika Out of Stock */}
                     {!item.isReady && (
                       <div className="absolute inset-0 bg-slate-900/20 pointer-events-none" />
                     )}
@@ -1045,23 +1046,23 @@ export default function SukoEcommerceShopPage() {
                   <div className="p-2.5 flex-1 flex flex-col justify-between gap-2">
                     <div>
                       <div className="flex items-center gap-1 mb-1">
-                        <span className="px-1.5 py-0.2 rounded bg-slate-900 text-white text-[9px] font-black">
+                        <span className="px-1.5 py-0.2 rounded bg-[#0B3B8C] text-white text-[9px] font-black">
                           {item.subBrand || "SUKO"}
                         </span>
                         {item.promoLabel && (
-                          <span className="px-1.5 py-0.2 rounded border border-[#EE4D2D] text-[#EE4D2D] text-[9px] font-black truncate max-w-[110px]">
+                          <span className="px-1.5 py-0.2 rounded bg-blue-50 border border-blue-200 text-[#0E4DA4] text-[9px] font-black truncate max-w-[110px]">
                             {item.promoLabel}
                           </span>
                         )}
                       </div>
-                      <h3 className="text-xs font-bold text-slate-800 line-clamp-2 leading-snug group-hover:text-[#EE4D2D]">
+                      <h3 className="text-xs font-bold text-slate-800 line-clamp-2 leading-snug group-hover:text-[#0E4DA4]">
                         {item.title}
                       </h3>
                     </div>
 
                     <div className="flex flex-col gap-1.5">
                       <div className="flex items-baseline gap-1.5 flex-wrap">
-                        <span className="text-sm sm:text-[15px] font-black text-[#EE4D2D] tabular-nums">
+                        <span className="text-sm sm:text-[15px] font-black text-[#0B3B8C] tabular-nums">
                           {formatRupiah(item.effectivePrice)}
                         </span>
                         {item.hargaPromo && item.hargaPromo < item.hargaNormal && (
@@ -1101,7 +1102,7 @@ export default function SukoEcommerceShopPage() {
                         }}
                         className={`w-full py-1.5 rounded-lg text-[11px] font-black flex items-center justify-center gap-1 transition-colors cursor-pointer ${
                           item.isReady
-                            ? "bg-[#FFF5F2] hover:bg-[#EE4D2D] text-[#EE4D2D] hover:text-white border border-[#EE4D2D]/30"
+                            ? "bg-[#EFF6FF] hover:bg-[#0E4DA4] text-[#0B3B8C] hover:text-white border border-blue-200"
                             : "bg-rose-50 text-rose-600 border border-rose-200 hover:bg-rose-100"
                         }`}
                       >
@@ -1114,7 +1115,7 @@ export default function SukoEcommerceShopPage() {
               ))}
             </div>
 
-            {/* Pagination ala Shopee */}
+            {/* Pagination */}
             {meta && meta.totalPages > 1 && (
               <div className="flex items-center justify-center gap-2 pt-3 pb-4">
                 <button
@@ -1124,11 +1125,11 @@ export default function SukoEcommerceShopPage() {
                     setPage((p) => Math.max(1, p - 1));
                     window.scrollTo({ top: 0, behavior: "smooth" });
                   }}
-                  className="px-3.5 py-2 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-700 disabled:opacity-40 cursor-pointer flex items-center gap-1"
+                  className="px-3.5 py-2 rounded-xl bg-white border border-blue-100 text-xs font-bold text-[#0B3B8C] disabled:opacity-40 cursor-pointer flex items-center gap-1"
                 >
                   <ChevronLeft className="w-4 h-4" /> Sebelumnya
                 </button>
-                <span className="px-3.5 py-2 rounded-xl bg-white border border-slate-200 text-xs font-black text-slate-700 tabular-nums">
+                <span className="px-3.5 py-2 rounded-xl bg-white border border-blue-100 text-xs font-black text-[#0B3B8C] tabular-nums">
                   Hal {page} / {meta.totalPages}
                 </span>
                 <button
@@ -1138,7 +1139,7 @@ export default function SukoEcommerceShopPage() {
                     setPage((p) => Math.min(meta.totalPages, p + 1));
                     window.scrollTo({ top: 0, behavior: "smooth" });
                   }}
-                  className="px-3.5 py-2 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-700 disabled:opacity-40 cursor-pointer flex items-center gap-1"
+                  className="px-3.5 py-2 rounded-xl bg-white border border-blue-100 text-xs font-bold text-[#0B3B8C] disabled:opacity-40 cursor-pointer flex items-center gap-1"
                 >
                   Selanjutnya <ChevronRight className="w-4 h-4" />
                 </button>
@@ -1149,9 +1150,9 @@ export default function SukoEcommerceShopPage() {
       </main>
 
       {/* =====================================================================
-          STICKY BOTTOM BAR REDIRECT WHATSAPP (085771123000) & KERANJANG
+          STICKY BOTTOM BAR REDIRECT WHATSAPP (085771123000) & KERANJANG BIRU SUKO
          ===================================================================== */}
-      <div className="fixed bottom-0 inset-x-0 z-40 bg-white border-t border-slate-200 shadow-[0_-4px_20px_rgba(15,23,42,0.08)]">
+      <div className="fixed bottom-0 inset-x-0 z-40 bg-white border-t border-blue-100 shadow-[0_-4px_20px_rgba(11,59,140,0.08)]">
         <div className="max-w-7xl mx-auto px-3 sm:px-4 py-2.5 flex items-center gap-2.5">
           <a
             href={buildWaUrl("Halo Kak, saya ingin bertanya mengenai produk di Katalog Online SUKO.")}
@@ -1166,7 +1167,7 @@ export default function SukoEcommerceShopPage() {
           <button
             type="button"
             onClick={() => setCartOpen(true)}
-            className="flex-1 py-2.5 px-4 rounded-xl bg-gradient-to-r from-[#EE4D2D] to-[#FF6633] hover:brightness-105 text-white font-black text-xs sm:text-sm flex items-center justify-center gap-2 shadow-xs transition-all cursor-pointer"
+            className="flex-1 py-2.5 px-4 rounded-xl bg-gradient-to-r from-[#0B3B8C] to-[#1D63DC] hover:brightness-105 text-white font-black text-xs sm:text-sm flex items-center justify-center gap-2 shadow-xs transition-all cursor-pointer"
           >
             <ShoppingCart className="w-4 h-4 shrink-0" />
             <span>
@@ -1177,7 +1178,7 @@ export default function SukoEcommerceShopPage() {
       </div>
 
       {/* =====================================================================
-          PRODUCT DETAIL MODAL ALA SHOPEE + AUTO LIVE-SYNC STOK & GAMBAR
+          PRODUCT DETAIL MODAL PUTIH-BIRU SUKO + AUTO LIVE-SYNC STOK & GAMBAR
          ===================================================================== */}
       {activeProduct && (
         <div
@@ -1189,13 +1190,13 @@ export default function SukoEcommerceShopPage() {
             onClick={(e) => e.stopPropagation()}
           >
             {/* Header Modal */}
-            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-2 bg-white shrink-0">
+            <div className="px-4 py-3 border-b border-blue-100 flex items-center justify-between gap-2 bg-white shrink-0">
               <div className="flex items-center gap-2 min-w-0">
-                <span className="px-2 py-0.5 rounded-md bg-slate-900 text-white text-[10px] font-black">
+                <span className="px-2 py-0.5 rounded-md bg-[#0B3B8C] text-white text-[10px] font-black">
                   {activeProduct.article}
                 </span>
                 {liveSyncing ? (
-                  <span className="text-[11px] font-bold text-indigo-600 flex items-center gap-1.5">
+                  <span className="text-[11px] font-bold text-[#0E4DA4] flex items-center gap-1.5">
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     Memperbarui status &amp; foto terbaru...
                   </span>
@@ -1213,7 +1214,7 @@ export default function SukoEcommerceShopPage() {
               <button
                 type="button"
                 onClick={() => setActiveProduct(null)}
-                className="p-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 cursor-pointer"
+                className="p-1.5 rounded-xl bg-slate-100 hover:bg-blue-50 text-slate-600 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -1252,18 +1253,18 @@ export default function SukoEcommerceShopPage() {
                         onClick={() =>
                           setActivePhotoIdx((i) => (i - 1 + activePhotos.length) % activePhotos.length)
                         }
-                        className="absolute left-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-black/45 hover:bg-black/65 text-white flex items-center justify-center cursor-pointer"
+                        className="absolute left-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-[#0B3B8C]/70 hover:bg-[#0B3B8C] text-white flex items-center justify-center cursor-pointer"
                       >
                         <ChevronLeft className="w-4 h-4" />
                       </button>
                       <button
                         type="button"
                         onClick={() => setActivePhotoIdx((i) => (i + 1) % activePhotos.length)}
-                        className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-black/45 hover:bg-black/65 text-white flex items-center justify-center cursor-pointer"
+                        className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-[#0B3B8C]/70 hover:bg-[#0B3B8C] text-white flex items-center justify-center cursor-pointer"
                       >
                         <ChevronRight className="w-4 h-4" />
                       </button>
-                      <span className="absolute bottom-2.5 right-2.5 px-2 py-0.5 rounded-full bg-black/60 text-white text-[10px] font-bold">
+                      <span className="absolute bottom-2.5 right-2.5 px-2 py-0.5 rounded-full bg-[#0B3B8C]/80 text-white text-[10px] font-bold">
                         {activePhotoIdx + 1} / {activePhotos.length}
                       </span>
                     </>
@@ -1278,7 +1279,7 @@ export default function SukoEcommerceShopPage() {
                         type="button"
                         onClick={() => setActivePhotoIdx(idx)}
                         className={`w-14 h-16 rounded-lg overflow-hidden border-2 shrink-0 cursor-pointer ${
-                          activePhotoIdx === idx ? "border-[#EE4D2D]" : "border-slate-200 opacity-70"
+                          activePhotoIdx === idx ? "border-[#0E4DA4]" : "border-slate-200 opacity-70"
                         }`}
                       >
                         <ShopImage src={u} alt={`${activeProduct.title} ${idx + 1}`} />
@@ -1295,9 +1296,9 @@ export default function SukoEcommerceShopPage() {
                     {activeProduct.title}
                   </h2>
 
-                  {/* Box Harga ala Shopee */}
-                  <div className="mt-3 p-3.5 rounded-2xl bg-[#FAFAFA] border border-slate-200/80 flex flex-wrap items-baseline gap-2.5">
-                    <span className="text-2xl sm:text-3xl font-black text-[#EE4D2D] tabular-nums">
+                  {/* Box Harga Putih-Biru SUKO */}
+                  <div className="mt-3 p-3.5 rounded-2xl bg-[#F4F7FB] border border-blue-100 flex flex-wrap items-baseline gap-2.5">
+                    <span className="text-2xl sm:text-3xl font-black text-[#0B3B8C] tabular-nums">
                       {formatRupiah(selectedVariant?.effectivePrice || activeProduct.effectivePrice)}
                     </span>
                     {(selectedVariant?.hargaPromo || activeProduct.hargaPromo) &&
@@ -1307,7 +1308,7 @@ export default function SukoEcommerceShopPage() {
                           <span className="text-sm text-slate-400 line-through tabular-nums">
                             {formatRupiah(selectedVariant?.hargaNormal || activeProduct.hargaNormal)}
                           </span>
-                          <span className="px-2 py-0.5 rounded-md bg-[#EE4D2D] text-white text-[10px] font-black">
+                          <span className="px-2 py-0.5 rounded-md bg-[#0E4DA4] text-white text-[10px] font-black">
                             HEMAT {selectedVariant?.discountPct || activeProduct.discountPct}%
                           </span>
                         </>
@@ -1332,7 +1333,7 @@ export default function SukoEcommerceShopPage() {
 
                 {detailLoading ? (
                   <div className="py-8 flex items-center justify-center gap-2 text-xs font-bold text-slate-500">
-                    <Loader2 className="w-4 h-4 animate-spin text-[#EE4D2D]" />
+                    <Loader2 className="w-4 h-4 animate-spin text-[#0E4DA4]" />
                     Memuat pilihan warna &amp; ukuran...
                   </div>
                 ) : (
@@ -1341,7 +1342,7 @@ export default function SukoEcommerceShopPage() {
                     <div>
                       <p className="text-xs font-black text-slate-700 mb-2">
                         Pilih Warna:{" "}
-                        <span className="text-[#EE4D2D]">{selectedColor || "-"}</span>
+                        <span className="text-[#0E4DA4]">{selectedColor || "-"}</span>
                       </p>
                       <div className="flex flex-wrap gap-2">
                         {activeProduct.colors.map((col) => {
@@ -1356,9 +1357,9 @@ export default function SukoEcommerceShopPage() {
                               onClick={() => handleSelectColor(col)}
                               className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all flex items-center gap-1.5 cursor-pointer ${
                                 isSelected
-                                  ? "bg-[#FFF5F2] border-[#EE4D2D] text-[#EE4D2D] ring-2 ring-[#EE4D2D]/20"
+                                  ? "bg-[#EFF6FF] border-[#0E4DA4] text-[#0B3B8C] ring-2 ring-[#0E4DA4]/20"
                                   : colHasReady
-                                  ? "bg-white border-slate-200 text-slate-700 hover:border-slate-400"
+                                  ? "bg-white border-slate-200 text-slate-700 hover:border-blue-300"
                                   : "bg-rose-50/50 border-rose-200 text-rose-500"
                               }`}
                             >
@@ -1379,7 +1380,7 @@ export default function SukoEcommerceShopPage() {
                       <div className="flex items-center justify-between mb-2">
                         <p className="text-xs font-black text-slate-700">
                           Pilih Ukuran:{" "}
-                          <span className="text-[#EE4D2D]">{selectedSize || "-"}</span>
+                          <span className="text-[#0E4DA4]">{selectedSize || "-"}</span>
                         </p>
                         <div className="flex items-center gap-2.5 text-[10px] font-bold">
                           <span className="text-emerald-600 flex items-center gap-1">
@@ -1431,11 +1432,11 @@ export default function SukoEcommerceShopPage() {
                     {/* Jumlah Beli */}
                     <div className="flex items-center justify-between pt-2 border-t border-slate-100">
                       <span className="text-xs font-black text-slate-700">Jumlah Pesanan</span>
-                      <div className="flex items-center border border-slate-200 rounded-xl overflow-hidden bg-white">
+                      <div className="flex items-center border border-blue-200 rounded-xl overflow-hidden bg-white">
                         <button
                           type="button"
                           onClick={() => setDetailQty((q) => Math.max(1, q - 1))}
-                          className="w-9 h-9 flex items-center justify-center text-slate-600 hover:bg-slate-100 cursor-pointer"
+                          className="w-9 h-9 flex items-center justify-center text-[#0B3B8C] hover:bg-blue-50 cursor-pointer"
                         >
                           <Minus className="w-3.5 h-3.5" />
                         </button>
@@ -1445,7 +1446,7 @@ export default function SukoEcommerceShopPage() {
                         <button
                           type="button"
                           onClick={() => setDetailQty((q) => Math.min(20, q + 1))}
-                          className="w-9 h-9 flex items-center justify-center text-slate-600 hover:bg-slate-100 cursor-pointer"
+                          className="w-9 h-9 flex items-center justify-center text-[#0B3B8C] hover:bg-blue-50 cursor-pointer"
                         >
                           <Plus className="w-3.5 h-3.5" />
                         </button>
@@ -1457,7 +1458,7 @@ export default function SukoEcommerceShopPage() {
             </div>
 
             {/* Bottom Action Bar di Modal Detail (Chat WA + Keranjang + Beli Sekarang) */}
-            <div className="p-3.5 sm:px-6 border-t border-slate-200 bg-white flex items-center gap-2 shrink-0">
+            <div className="p-3.5 sm:px-6 border-t border-blue-100 bg-white flex items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={handleChatProductWa}
@@ -1472,7 +1473,7 @@ export default function SukoEcommerceShopPage() {
                 type="button"
                 disabled={!selectedVariant?.isReady || detailLoading}
                 onClick={() => addToCart(false)}
-                className="flex-1 py-3 px-3 rounded-xl bg-[#FFF5F2] hover:bg-[#FFE8E0] border border-[#EE4D2D] text-[#EE4D2D] font-black text-xs sm:text-sm flex items-center justify-center gap-1.5 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                className="flex-1 py-3 px-3 rounded-xl bg-[#EFF6FF] hover:bg-blue-100 border border-[#0E4DA4] text-[#0B3B8C] font-black text-xs sm:text-sm flex items-center justify-center gap-1.5 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer transition-colors"
               >
                 <ShoppingCart className="w-4 h-4" />
                 + Keranjang
@@ -1482,7 +1483,7 @@ export default function SukoEcommerceShopPage() {
                 type="button"
                 disabled={!selectedVariant?.isReady || detailLoading}
                 onClick={() => addToCart(true)}
-                className="flex-1 py-3 px-3 rounded-xl bg-[#EE4D2D] hover:bg-[#D73E20] text-white font-black text-xs sm:text-sm flex items-center justify-center gap-1.5 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer shadow-xs transition-colors"
+                className="flex-1 py-3 px-3 rounded-xl bg-[#0E4DA4] hover:bg-[#0B3B8C] text-white font-black text-xs sm:text-sm flex items-center justify-center gap-1.5 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer shadow-xs transition-colors"
               >
                 <Tag className="w-4 h-4" />
                 Beli Sekarang
@@ -1493,7 +1494,7 @@ export default function SukoEcommerceShopPage() {
       )}
 
       {/* =====================================================================
-          CART DRAWER (KERANJANG BELANJA + CHECKOUT KE WHATSAPP 085771123000)
+          CART DRAWER BIRU-PUTIH SUKO + CHECKOUT KE WHATSAPP 085771123000
          ===================================================================== */}
       {cartOpen && (
         <div
@@ -1504,7 +1505,7 @@ export default function SukoEcommerceShopPage() {
             className="bg-white w-full max-w-md h-full flex flex-col shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="px-4 py-3.5 border-b border-slate-200 flex items-center justify-between bg-[#EE4D2D] text-white">
+            <div className="px-4 py-3.5 border-b border-blue-900/20 flex items-center justify-between bg-[#0B3B8C] text-white">
               <div className="flex items-center gap-2">
                 <ShoppingCart className="w-5 h-5" />
                 <h2 className="font-black text-sm sm:text-base">
@@ -1523,7 +1524,7 @@ export default function SukoEcommerceShopPage() {
             <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-3">
               {cart.length === 0 ? (
                 <div className="flex-1 flex flex-col items-center justify-center text-center py-14 gap-2.5">
-                  <div className="w-16 h-16 rounded-full bg-slate-100 text-slate-300 flex items-center justify-center">
+                  <div className="w-16 h-16 rounded-full bg-blue-50 text-blue-300 flex items-center justify-center">
                     <ShoppingCart className="w-8 h-8" />
                   </div>
                   <p className="font-black text-slate-700 text-sm">Keranjang masih kosong</p>
@@ -1536,7 +1537,7 @@ export default function SukoEcommerceShopPage() {
                   {cart.map((c) => (
                     <div
                       key={c.sku}
-                      className="flex gap-3 p-3 rounded-2xl border border-slate-200 bg-slate-50/50"
+                      className="flex gap-3 p-3 rounded-2xl border border-blue-100 bg-[#F8FAFC]"
                     >
                       <div className="w-16 h-20 rounded-xl overflow-hidden bg-slate-100 border border-slate-200 shrink-0">
                         <ShopImage src={c.imageUrl} alt={c.title} sku={c.sku} article={c.article} />
@@ -1561,14 +1562,14 @@ export default function SukoEcommerceShopPage() {
                         </div>
 
                         <div className="flex items-center justify-between mt-2">
-                          <span className="text-sm font-black text-[#EE4D2D] tabular-nums">
+                          <span className="text-sm font-black text-[#0B3B8C] tabular-nums">
                             {formatRupiah(c.price * c.qty)}
                           </span>
-                          <div className="flex items-center border border-slate-200 rounded-lg bg-white overflow-hidden">
+                          <div className="flex items-center border border-blue-200 rounded-lg bg-white overflow-hidden">
                             <button
                               type="button"
                               onClick={() => updateCartQty(c.sku, -1)}
-                              className="w-7 h-7 flex items-center justify-center text-slate-600 hover:bg-slate-100 cursor-pointer"
+                              className="w-7 h-7 flex items-center justify-center text-[#0B3B8C] hover:bg-blue-50 cursor-pointer"
                             >
                               <Minus className="w-3 h-3" />
                             </button>
@@ -1578,7 +1579,7 @@ export default function SukoEcommerceShopPage() {
                             <button
                               type="button"
                               onClick={() => updateCartQty(c.sku, 1)}
-                              className="w-7 h-7 flex items-center justify-center text-slate-600 hover:bg-slate-100 cursor-pointer"
+                              className="w-7 h-7 flex items-center justify-center text-[#0B3B8C] hover:bg-blue-50 cursor-pointer"
                             >
                               <Plus className="w-3 h-3" />
                             </button>
@@ -1599,7 +1600,7 @@ export default function SukoEcommerceShopPage() {
                         value={customerName}
                         onChange={(e) => setCustomerName(e.target.value)}
                         placeholder="Masukkan nama kamu..."
-                        className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#EE4D2D]"
+                        className="w-full px-3 py-2 text-xs bg-[#F4F7FB] border border-blue-100 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0E4DA4]"
                       />
                     </div>
                     <div>
@@ -1611,7 +1612,7 @@ export default function SukoEcommerceShopPage() {
                         value={customerNote}
                         onChange={(e) => setCustomerNote(e.target.value)}
                         placeholder="Misal: Ambil di toko hari ini / kirim gosend..."
-                        className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#EE4D2D]"
+                        className="w-full px-3 py-2 text-xs bg-[#F4F7FB] border border-blue-100 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0E4DA4]"
                       />
                     </div>
                   </div>
@@ -1620,12 +1621,12 @@ export default function SukoEcommerceShopPage() {
             </div>
 
             {/* Footer Checkout WhatsApp */}
-            <div className="p-4 border-t border-slate-200 bg-white flex flex-col gap-2.5">
+            <div className="p-4 border-t border-blue-100 bg-white flex flex-col gap-2.5">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-bold text-slate-500">
                   Total ({totalCartItems} pcs)
                 </span>
-                <span className="text-lg font-black text-[#EE4D2D] tabular-nums">
+                <span className="text-lg font-black text-[#0B3B8C] tabular-nums">
                   {formatRupiah(totalCartPrice)}
                 </span>
               </div>

@@ -24,6 +24,30 @@ const SHOP_CACHE_TTL_MS = 90_000;
 const SHOP_CACHE_MAX = 60;
 const shopCache = new Map<string, { payload: any; expiresAt: number }>();
 
+// Cache daftar artikel & SKU yang benar-benar punya `Product.stok > 0` agar 0% produk habis muncul sebagai READY!
+let readySetCache: { articles: Set<string>; skus: Set<string>; expiresAt: number } | null = null;
+
+async function getLiveReadySets(): Promise<{ articles: Set<string>; skus: Set<string> }> {
+  if (readySetCache && Date.now() <= readySetCache.expiresAt) {
+    return { articles: readySetCache.articles, skus: readySetCache.skus };
+  }
+  const activeRows = await db.product.findMany({
+    where: { stok: { gt: 0 } },
+    select: { article: true, sku: true },
+  });
+  const articles = new Set<string>();
+  const skus = new Set<string>();
+  for (const r of activeRows) {
+    if (r.sku) skus.add(String(r.sku).trim());
+    if (r.article) {
+      const ca = String(r.article).trim().toUpperCase();
+      if (ca && ca !== "0" && ca !== "-") articles.add(ca);
+    }
+  }
+  readySetCache = { articles, skus, expiresAt: Date.now() + 90_000 };
+  return { articles, skus };
+}
+
 const DUMMY_RE = /^(DUMMY\d*|SUKO123|ITEM TIDAK DIGUNAKAN|0|00|000|-)$/i;
 
 function parseStringArray(val: unknown): string[] {
@@ -71,7 +95,8 @@ export async function GET(request: NextRequest) {
     const category = (searchParams.get("category") || "ALL").toUpperCase() as CategoryKey;
     const gender = (searchParams.get("gender") || "ALL").toUpperCase() as GenderKey;
     const onlyPromo = searchParams.get("onlyPromo") === "1";
-    const onlyReady = searchParams.get("onlyReady") === "1";
+    // Default prioritaskan barang READY saja (kecuali caller secara eksplisit kirim onlyReady=0)
+    const onlyReady = searchParams.get("onlyReady") !== "0";
     const sort = (searchParams.get("sort") || "RECOMMENDED").toUpperCase();
     const page = Math.max(1, parseInt(searchParams.get("page") || "1", 10) || 1);
     const limit = Math.min(48, Math.max(8, parseInt(searchParams.get("limit") || "24", 10) || 24));
@@ -90,12 +115,15 @@ export async function GET(request: NextRequest) {
       where.categoryKey = category;
     }
 
-    // Ambil dari tabel precomputed CatalogArticle (~1.200 baris untuk SUKO, sangat ringan & cepat < 120ms)
-    const rows = await db.catalogArticle.findMany({
-      where,
-      orderBy: { sortRank: "asc" },
-      take: brandGroup === "SUKO" ? 2500 : 4000,
-    });
+    // Ambil paralel CatalogArticle + Set artikel/SKU yang benar-benar punya `Product.stok > 0`
+    const [rows, readySets] = await Promise.all([
+      db.catalogArticle.findMany({
+        where,
+        orderBy: { sortRank: "asc" },
+        take: brandGroup === "SUKO" ? 2500 : 4000,
+      }),
+      getLiveReadySets(),
+    ]);
 
     const todayWib = new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
     const qLower = q.toLowerCase();
@@ -132,7 +160,7 @@ export async function GET(request: NextRequest) {
           ? Math.max(1, Math.min(95, Math.round(((hargaNormal - rawPromo) / hargaNormal) * 100)))
           : 0;
 
-      const isReady = Number(row.articleTotalStok || row.stok || 0) > 0;
+      const isReady = readySets.articles.has(artCode) || readySets.skus.has(String(row.sku || "").trim());
       const resolvedGender = classifyProductGender(row);
       const cleanImage = sanitizeRetailImageUrl(row.imageUrl);
       const colors = parseStringArray(row.articleColors);
