@@ -33,6 +33,7 @@ import {
   isJunkRetailImageDimensions,
   reportJunkImageToServer,
 } from "@/lib/imageController";
+import { buildAdminUniqueProductUrl } from "@/lib/shopLinkCode";
 
 const WA_PHONE_INTL = "6285771123000";
 const WA_PHONE_DISPLAY = "0857-7112-3000";
@@ -805,11 +806,13 @@ export default function SukoEcommerceShopPage() {
       "",
     ];
     cart.forEach((c, idx) => {
+      const uniqueCheckLink = buildAdminUniqueProductUrl(c.sku);
       lines.push(
         `${idx + 1}. *${c.title}*`,
         `   • Kode: ${c.article} (SKU: ${c.sku})`,
         `   • Varian: ${c.color} • Size ${c.size}`,
         `   • Qty: ${c.qty} pcs × ${formatRupiah(c.price)} = *${formatRupiah(c.price * c.qty)}*`,
+        ...(uniqueCheckLink ? [`   • Cek Produk: ${uniqueCheckLink}`] : []),
         ""
       );
     });
@@ -842,12 +845,14 @@ export default function SukoEcommerceShopPage() {
 
   const handleChatProductWa = () => {
     if (!activeProduct) return;
+    const targetSku = selectedVariant?.sku || activeProduct.repSku;
+    const uniqueCheckLink = buildAdminUniqueProductUrl(targetSku);
     const varTxt = selectedVariant
       ? `Varian: ${selectedVariant.color} • Size ${selectedVariant.size} (SKU: ${selectedVariant.sku})`
       : `Kode Artikel: ${activeProduct.article}`;
     const msg = `Halo Kak, saya tertarik dengan produk *${activeProduct.title}* (${activeProduct.article}).\n${varTxt}\nHarga: ${formatRupiah(
       selectedVariant?.effectivePrice || activeProduct.effectivePrice
-    )}\nApakah bisa langsung diproses?`;
+    )}${uniqueCheckLink ? `\nCek Produk: ${uniqueCheckLink}` : ""}\nApakah bisa langsung diproses?`;
     window.open(buildWaUrl(msg), "_blank", "noopener,noreferrer");
   };
 
