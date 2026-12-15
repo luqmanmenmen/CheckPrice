@@ -117,7 +117,15 @@ export default function AdminQuickCheckProductPage() {
           return;
         }
 
-        const prod: AdminVariant | null = data?.product || data?.data?.[0] || null;
+        const extractProd = (payload: any): AdminVariant | null => {
+          if (!payload) return null;
+          if (payload.product && typeof payload.product === "object") return payload.product;
+          if (Array.isArray(payload.data)) return payload.data[0] || null;
+          if (payload.data && typeof payload.data === "object" && payload.data.sku) return payload.data;
+          return null;
+        };
+
+        const prod: AdminVariant | null = extractProd(data);
         const sibs: AdminVariant[] = Array.isArray(data?.siblings)
           ? data.siblings
           : prod
@@ -163,9 +171,10 @@ export default function AdminQuickCheckProductPage() {
                 cache: "no-store",
               });
               const reData = await reRes.json();
-              if (reRes.ok && reData?.product) {
-                setPrimaryProduct(reData.product);
-                setSiblings(Array.isArray(reData.siblings) ? reData.siblings : [reData.product]);
+              const refreshedProd = extractProd(reData);
+              if (reRes.ok && refreshedProd) {
+                setPrimaryProduct(refreshedProd);
+                setSiblings(Array.isArray(reData.siblings) ? reData.siblings : [refreshedProd]);
                 setSyncMsg("Stok & data produk sudah sinkron live terbaru!");
               }
             } else {
