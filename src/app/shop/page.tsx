@@ -37,6 +37,7 @@ import {
   reportJunkImageToServer,
 } from "@/lib/imageController";
 import { buildAdminUniqueProductUrl } from "@/lib/shopLinkCode";
+import { updateOfflineFamilyImages, patchLocalModelImage } from "@/lib/offlineDb";
 
 const WA_PHONE_INTL = "6285771123000";
 const WA_PHONE_DISPLAY = "0857-7112-3000";
@@ -613,8 +614,10 @@ export default function SukoEcommerceShopPage() {
         if (reqSeq !== syncSeqRef.current) return;
 
         if (syncRes.ok && syncData?.success) {
-          const statusMap: Record<string, { isReady: boolean; imageUrl: string | null }> =
-            syncData.variantStatusBySku || {};
+          const statusMap: Record<
+            string,
+            { isReady: boolean; imageUrl: string | null; images?: string[] }
+          > = syncData.variantStatusBySku || {};
 
           setActiveProduct((prev) => {
             if (!prev || prev.article !== prod.article) return prev;
@@ -645,6 +648,21 @@ export default function SukoEcommerceShopPage() {
 
           const freshMainImg =
             Array.isArray(syncData.gallery) && syncData.gallery[0] ? syncData.gallery[0] : null;
+
+          // Simpan otomatis foto terbaru hasil server ke Offline IndexedDB (SukoScannerDB) agar sinkron dengan Price Checker offline!
+          const offlineImgUpdates = Object.entries(statusMap)
+            .filter(([, st]) => Boolean(st?.imageUrl || (st?.images && st.images.length > 0)))
+            .map(([skuKey, st]) => ({
+              sku: skuKey,
+              imageUrl: st.imageUrl,
+              images: st.images && st.images.length > 0 ? st.images : st.imageUrl ? [st.imageUrl] : [],
+            }));
+          if (offlineImgUpdates.length > 0) {
+            updateOfflineFamilyImages(offlineImgUpdates, prod.article).catch(() => {});
+          }
+          if (freshMainImg) {
+            patchLocalModelImage(prod.article, prod.repSku, freshMainImg, Boolean(syncData.imageHealed)).catch(() => {});
+          }
           setItems((prevItems) =>
             prevItems.map((it) =>
               it.article === prod.article
@@ -738,6 +756,60 @@ export default function SukoEcommerceShopPage() {
     const anyReadyInCol = varsInCol.find((v) => v.isReady);
     const chosen = sameSizeReady || anyReadyInCol || null;
     setSelectedSize(chosen ? chosen.size : "");
+
+    // Jika warna yang baru dipilih belum punya foto, otomatis tarik dari server + simpan permanen ke DB Cloud & Offline DB!
+    const existingColImgs = activeProduct.colorImages?.[col] || [];
+    if (existingColImgs.length === 0 && chosen) {
+      const targetArt = activeProduct.article;
+      const targetBg = activeProduct.brandGroup;
+      setLiveSyncing(true);
+      fetch("/api/shop/live-sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sku: chosen.sku,
+          article: targetArt,
+          brandGroup: targetBg,
+          targetColor: col,
+          needImageHeal: true,
+        }),
+      })
+        .then((r) => r.json())
+        .then((syncData) => {
+          if (!syncData?.success) return;
+          const statusMap: Record<string, { isReady: boolean; imageUrl: string | null; images?: string[] }> =
+            syncData.variantStatusBySku || {};
+          setActiveProduct((prev) => {
+            if (!prev || prev.article !== targetArt) return prev;
+            return {
+              ...prev,
+              colorImages:
+                syncData.colorImages && Object.keys(syncData.colorImages).length > 0
+                  ? syncData.colorImages
+                  : prev.colorImages,
+              gallery:
+                Array.isArray(syncData.gallery) && syncData.gallery.length > 0
+                  ? syncData.gallery
+                  : prev.gallery,
+            };
+          });
+          const offlineImgUpdates = Object.entries(statusMap)
+            .filter(([, st]) => Boolean(st?.imageUrl || (st?.images && st.images.length > 0)))
+            .map(([skuKey, st]) => ({
+              sku: skuKey,
+              imageUrl: st.imageUrl,
+              images: st.images && st.images.length > 0 ? st.images : st.imageUrl ? [st.imageUrl] : [],
+            }));
+          if (offlineImgUpdates.length > 0) {
+            updateOfflineFamilyImages(offlineImgUpdates, targetArt).catch(() => {});
+          }
+          if (Array.isArray(syncData.gallery) && syncData.gallery[0]) {
+            patchLocalModelImage(targetArt, chosen.sku, syncData.gallery[0], Boolean(syncData.imageHealed)).catch(() => {});
+          }
+        })
+        .catch(() => {})
+        .finally(() => setLiveSyncing(false));
+    }
   };
 
   const addToCart = (openCartAfter = false) => {

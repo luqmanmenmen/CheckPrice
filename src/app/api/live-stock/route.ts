@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { invokePythonLiveEngine, FastLiveVariantInput } from '@/lib/pyLiveBridge';
+import { invalidateShopProductsCache } from '@/lib/shopCacheControl';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 30;
@@ -41,7 +42,7 @@ export async function POST(req: NextRequest) {
     }
 
     if (body.fastMode === true) {
-      const result = await invokePythonLiveEngine(
+      const result: any = await invokePythonLiveEngine(
         {
           action: 'fast-stock',
           sku: String(sku),
@@ -51,10 +52,11 @@ export async function POST(req: NextRequest) {
         },
         { requestUrl: req.url, timeoutMs: 14000 }
       );
+      if (result?.success) invalidateShopProductsCache();
       return NextResponse.json(result);
     }
 
-    const result = await invokePythonLiveEngine(
+    const result: any = await invokePythonLiveEngine(
       {
         action: 'scan',
         sku: String(sku),
@@ -64,6 +66,7 @@ export async function POST(req: NextRequest) {
       },
       { requestUrl: req.url, timeoutMs: 14000 }
     );
+    if (result?.success) invalidateShopProductsCache();
     return NextResponse.json(result);
   } catch (err: any) {
     return NextResponse.json(

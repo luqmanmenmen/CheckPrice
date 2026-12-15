@@ -17,19 +17,20 @@ import {
   GenderKey,
 } from "@/lib/productTaxonomy";
 import { sanitizeRetailImageUrl } from "@/lib/imageController";
+import {
+  SHOP_CACHE_TTL_MS,
+  SHOP_CACHE_MAX,
+  shopProductsCache,
+  getShopReadySetCache,
+  setShopReadySetCache,
+} from "@/lib/shopCacheControl";
 
 export const dynamic = "force-dynamic";
 
-const SHOP_CACHE_TTL_MS = 90_000;
-const SHOP_CACHE_MAX = 60;
-const shopCache = new Map<string, { payload: any; expiresAt: number }>();
-
-// Cache daftar artikel & SKU yang benar-benar punya `Product.stok > 0` agar 0% produk habis muncul sebagai READY!
-let readySetCache: { articles: Set<string>; skus: Set<string>; expiresAt: number } | null = null;
-
 async function getLiveReadySets(): Promise<{ articles: Set<string>; skus: Set<string> }> {
-  if (readySetCache && Date.now() <= readySetCache.expiresAt) {
-    return { articles: readySetCache.articles, skus: readySetCache.skus };
+  const hit = getShopReadySetCache();
+  if (hit) {
+    return { articles: hit.articles, skus: hit.skus };
   }
   const activeRows = await db.product.findMany({
     where: { stok: { gt: 0 } },
@@ -44,7 +45,7 @@ async function getLiveReadySets(): Promise<{ articles: Set<string>; skus: Set<st
       if (ca && ca !== "0" && ca !== "-") articles.add(ca);
     }
   }
-  readySetCache = { articles, skus, expiresAt: Date.now() + 90_000 };
+  setShopReadySetCache(articles, skus);
   return { articles, skus };
 }
 
@@ -102,7 +103,7 @@ export async function GET(request: NextRequest) {
     const limit = Math.min(48, Math.max(8, parseInt(searchParams.get("limit") || "24", 10) || 24));
 
     const cacheKey = `${brandGroup}|${category}|${gender}|${onlyPromo ? 1 : 0}|${onlyReady ? 1 : 0}|${sort}|${q.toLowerCase()}|p=${page}|l=${limit}`;
-    const hit = shopCache.get(cacheKey);
+    const hit = shopProductsCache.get(cacheKey);
     if (hit && Date.now() <= hit.expiresAt) {
       return NextResponse.json({ ...hit.payload, cached: true });
     }
@@ -284,11 +285,11 @@ export async function GET(request: NextRequest) {
       },
     };
 
-    if (shopCache.size >= SHOP_CACHE_MAX) {
-      const oldest = shopCache.keys().next().value;
-      if (oldest !== undefined) shopCache.delete(oldest);
+    if (shopProductsCache.size >= SHOP_CACHE_MAX) {
+      const oldest = shopProductsCache.keys().next().value;
+      if (oldest !== undefined) shopProductsCache.delete(oldest);
     }
-    shopCache.set(cacheKey, { payload, expiresAt: Date.now() + SHOP_CACHE_TTL_MS });
+    shopProductsCache.set(cacheKey, { payload, expiresAt: Date.now() + SHOP_CACHE_TTL_MS });
 
     return NextResponse.json(payload);
   } catch (err: any) {

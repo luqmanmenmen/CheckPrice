@@ -2075,7 +2075,8 @@ export async function updateOfflineFamilyImages(
 export async function patchLocalModelImage(
   article: string | null | undefined,
   sku: string | null | undefined,
-  rawUrl: string | null | undefined
+  rawUrl: string | null | undefined,
+  forceOverwrite: boolean = false
 ): Promise<void> {
   const url = sanitizeRetailImageUrl(rawUrl);
   if (!url || !sku) return;
@@ -2087,14 +2088,16 @@ export async function patchLocalModelImage(
     if (memoryModelsCache) {
       for (let i = 0; i < memoryModelsCache.length; i++) {
         const m = memoryModelsCache[i];
-        if (m.imageUrl || !matches(m)) continue;
+        if ((!forceOverwrite && m.imageUrl) || !matches(m)) continue;
         m.imageUrl = url;
         toPut.push(m);
       }
     }
     if (toPut.length === 0 && !memoryModelsCache) {
       await ensureDbOpenSafe();
-      const rows = await db.models.filter((m) => !m.imageUrl && matches(m)).toArray();
+      const rows = await db.models
+        .filter((m) => (forceOverwrite || !m.imageUrl) && matches(m))
+        .toArray();
       rows.forEach((m) => toPut.push({ ...m, imageUrl: url }));
     }
     if (toPut.length > 0) {

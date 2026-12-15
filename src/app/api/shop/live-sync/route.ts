@@ -14,6 +14,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma as db } from "@/lib/prisma";
 import { invokePythonLiveEngine, FastLiveVariantInput } from "@/lib/pyLiveBridge";
 import { sanitizeRetailImageList, sanitizeRetailImageUrl } from "@/lib/imageController";
+import { invalidateShopProductsCache } from "@/lib/shopCacheControl";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
@@ -91,6 +92,13 @@ export async function POST(req: NextRequest) {
         return imgs.length === 0;
       });
 
+    // Jika targetColor diset, cari SKU yang memang milik warna tersebut agar heal-image menarik foto warna yang tepat!
+    const normTargetCol = targetColor.toUpperCase();
+    const colorMatchedVar = normTargetCol
+      ? currentVariants.find((v) => String(v.color || "").trim().toUpperCase() === normTargetCol)
+      : null;
+    const imageHealSku = colorMatchedVar?.sku || primarySku;
+
     // 2. Jalankan Fast Live Stock Sync + (opsional) Heal Image secara paralel
     const [stockSyncRes, imageHealRes] = await Promise.allSettled([
       invokePythonLiveEngine(
@@ -107,10 +115,10 @@ export async function POST(req: NextRequest) {
         ? invokePythonLiveEngine(
             {
               action: "heal-image",
-              sku: primarySku,
+              sku: imageHealSku,
               article: article || "",
               targetColor,
-              force: false,
+              force: forceHealImage,
             },
             { requestUrl: req.url, timeoutMs: 12000 }
           )
@@ -142,7 +150,7 @@ export async function POST(req: NextRequest) {
     const allGallery: string[] = [];
     const variantStatusBySku: Record<
       string,
-      { isReady: boolean; imageUrl: string | null }
+      { isReady: boolean; imageUrl: string | null; images: string[] }
     > = {};
 
     let anyReady = false;
@@ -164,26 +172,41 @@ export async function POST(req: NextRequest) {
       variantStatusBySku[v.sku] = {
         isReady,
         imageUrl: imgs[0] || sanitizeRetailImageUrl(v.imageUrl) || null,
+        images: imgs,
       };
     }
 
-    // Sinkronkan juga CatalogArticle di sisi server (hanya internal DB, angka stok TIDAK dikirim ke client)
-    if (article && (stockOk || imageHealed)) {
+    // Sinkronkan juga CatalogArticle di Turso Cloud DB (stok + foto utama) & langsung bersihkan cache server!
+    if (article && (stockOk || imageHealed || allGallery.length > 0)) {
       const updateData: Record<string, any> = {};
       if (stockOk) {
         updateData.articleTotalStok = totalSyncedStockInternal;
         updateData.stok = totalSyncedStockInternal;
       }
-      if (imageHealed && allGallery[0]) {
+      if (allGallery[0] && imageHealed) {
         updateData.imageUrl = allGallery[0];
       }
       if (Object.keys(updateData).length > 0) {
         await db.catalogArticle
           .updateMany({
-            where: { article },
+            where: { OR: [{ article }, { key: article.toUpperCase() }] },
             data: updateData,
           })
           .catch(() => {});
+      } else if (allGallery[0]) {
+        // Jika CatalogArticle.imageUrl masih kosong di DB Cloud padahal Product sudah punya foto, langsung isi permanen!
+        await db.catalogArticle
+          .updateMany({
+            where: {
+              OR: [{ article }, { key: article.toUpperCase() }],
+              AND: [{ OR: [{ imageUrl: null }, { imageUrl: "" }] }],
+            },
+            data: { imageUrl: allGallery[0] },
+          })
+          .catch(() => {});
+      }
+      if (stockOk || imageHealed) {
+        invalidateShopProductsCache();
       }
     }
 

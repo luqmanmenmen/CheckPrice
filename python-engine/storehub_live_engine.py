@@ -3819,13 +3819,27 @@ def run_heal_image(
             stmts.append(
                 ('UPDATE "Product" SET "imageUrl" = ?, images = ?, "updatedAt" = ? WHERE sku = ?', (primary_img, imgs_json, now_iso, t_sku))
             )
-        if clean_art and not other_color_skus:
+        if clean_art and (not other_color_skus or force):
             stmts.append(
-                ('UPDATE "CatalogArticle" SET "imageUrl" = ?, "updatedAt" = ? WHERE key = ? OR article = ?', (primary_img, now_iso, clean_art.upper(), clean_art))
+                (
+                    'UPDATE "CatalogArticle" SET "imageUrl" = ?, "updatedAt" = ? WHERE key = ? OR UPPER(COALESCE(article, \'\')) = ? OR sku = ?',
+                    (primary_img, now_iso, clean_art.upper(), clean_art.upper(), clean_sku),
+                )
+            )
+        elif clean_art:
+            # Untuk artikel multi-warna: selalu isi CatalogArticle jika foto utamanya masih kosong/NULL di DB Cloud!
+            stmts.append(
+                (
+                    'UPDATE "CatalogArticle" SET "imageUrl" = COALESCE(NULLIF("imageUrl", \'\'), ?), "updatedAt" = ? WHERE key = ? OR UPPER(COALESCE(article, \'\')) = ? OR sku = ?',
+                    (primary_img, now_iso, clean_art.upper(), clean_art.upper(), clean_sku),
+                )
             )
         elif clean_sku:
             stmts.append(
-                ('UPDATE "CatalogArticle" SET "imageUrl" = COALESCE(NULLIF("imageUrl", \'\'), ?), "updatedAt" = ? WHERE sku = ?', (primary_img, now_iso, clean_sku))
+                (
+                    'UPDATE "CatalogArticle" SET "imageUrl" = COALESCE(NULLIF("imageUrl", \'\'), ?), "updatedAt" = ? WHERE sku = ?',
+                    (primary_img, now_iso, clean_sku),
+                )
             )
         if stmts:
             try:
