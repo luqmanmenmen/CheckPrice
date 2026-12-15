@@ -99,8 +99,21 @@ export async function POST(req: NextRequest) {
       : null;
     const imageHealSku = colorMatchedVar?.sku || primarySku;
 
-    // 2. Jalankan Fast Live Stock Sync + (opsional) Heal Image secara paralel
-    const [stockSyncRes, imageHealRes] = await Promise.allSettled([
+    // 2. Jalankan Paralel:
+    //    (a) Live Scan SKU warna aktif -> verifikasi HARGA NORMAL + PROMO AKTIF HARI INI langsung dari server kasir!
+    //    (b) Fast Stock Matrix -> perbarui status READY/OOS seluruh warna & size artikel tersebut!
+    //    (c) Heal Image (jika foto warna/artikel kosong) -> tarik & simpan foto terbaru!
+    const [priceScanRes, stockSyncRes, imageHealRes] = await Promise.allSettled([
+      invokePythonLiveEngine(
+        {
+          action: "scan",
+          sku: imageHealSku,
+          withImages: false,
+          maxSeconds: 5.0,
+          preferredAccount: brandGroup === "MUKU" ? "muku" : brandGroup === "SUKO" ? "suko" : undefined,
+        },
+        { requestUrl: req.url, timeoutMs: 11000 }
+      ),
       invokePythonLiveEngine(
         {
           action: "fast-stock",
@@ -125,11 +138,15 @@ export async function POST(req: NextRequest) {
         : Promise.resolve(null),
     ]);
 
-    const stockOk = stockSyncRes.status === "fulfilled" && Boolean((stockSyncRes.value as any)?.success);
+    const priceSynced =
+      priceScanRes.status === "fulfilled" && Boolean((priceScanRes.value as any)?.success);
+    const stockOk =
+      priceSynced ||
+      (stockSyncRes.status === "fulfilled" && Boolean((stockSyncRes.value as any)?.success));
     const imageHealed =
       imageHealRes.status === "fulfilled" && Boolean((imageHealRes.value as any)?.healed);
 
-    // 3. Baca kembali state terbaru dari DB Turso dan kirim HANYA boolean `isReady` + foto bersih!
+    // 3. Baca kembali state terbaru (stok, harga normal, harga promo & foto) dari DB Turso!
     const refreshed = await db.product.findMany({
       where: article ? { article } : { sku: primarySku },
       select: {
@@ -139,6 +156,8 @@ export async function POST(req: NextRequest) {
         stok: true,
         hargaNormal: true,
         hargaPromo: true,
+        diskon: true,
+        toDate: true,
         imageUrl: true,
         images: true,
       },
@@ -146,21 +165,64 @@ export async function POST(req: NextRequest) {
     });
 
     const todayWib = new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    const sanitizeP = (val: unknown) => {
+      const n = Number(val || 0);
+      if (!Number.isFinite(n) || n <= 0) return 0;
+      return n >= 1_000_000_000 ? Math.round(n / 1_000_000) : Math.round(n);
+    };
+
     const colorImagesMap: Record<string, string[]> = {};
     const allGallery: string[] = [];
     const variantStatusBySku: Record<
       string,
-      { isReady: boolean; imageUrl: string | null; images: string[] }
+      {
+        isReady: boolean;
+        hargaNormal: number;
+        hargaPromo: number | null;
+        effectivePrice: number;
+        discountPct: number;
+        promoLabel: string | null;
+        imageUrl: string | null;
+        images: string[];
+      }
     > = {};
 
     let anyReady = false;
     let totalSyncedStockInternal = 0;
+    let bestReadyNormal = 0;
+    let bestReadyPromo: number | null = null;
+    let bestReadyPromoLabel: string | null = null;
+    let minReadyEff = 0;
+    let maxReadyEff = 0;
+
     for (const v of refreshed) {
       const col = String(v.color || "DEFAULT").trim().toUpperCase();
       const qtyNum = Math.max(0, Number(v.stok || 0));
       totalSyncedStockInternal += qtyNum;
       const isReady = qtyNum > 0;
       if (isReady) anyReady = true;
+
+      const hNorm = sanitizeP(v.hargaNormal);
+      const rawP = sanitizeP(v.hargaPromo);
+      const validPromo =
+        rawP > 0 &&
+        hNorm > 0 &&
+        rawP < hNorm &&
+        (!v.toDate || String(v.toDate).slice(0, 10) >= todayWib);
+      const effPrice = validPromo ? rawP : hNorm;
+      const discPct =
+        validPromo && hNorm > 0 ? Math.max(1, Math.min(95, Math.round(((hNorm - rawP) / hNorm) * 100))) : 0;
+      const pLbl = validPromo ? String(v.diskon || "").trim() || `-${discPct}%` : null;
+
+      if (isReady && effPrice > 0) {
+        if (minReadyEff === 0 || effPrice < minReadyEff) {
+          minReadyEff = effPrice;
+          bestReadyNormal = hNorm;
+          bestReadyPromo = validPromo ? rawP : null;
+          bestReadyPromoLabel = pLbl;
+        }
+        if (effPrice > maxReadyEff) maxReadyEff = effPrice;
+      }
 
       const imgs = parseImagesList(v.images, v.imageUrl);
       if (!colorImagesMap[col]) colorImagesMap[col] = [];
@@ -171,17 +233,29 @@ export async function POST(req: NextRequest) {
 
       variantStatusBySku[v.sku] = {
         isReady,
+        hargaNormal: hNorm,
+        hargaPromo: validPromo ? rawP : null,
+        effectivePrice: effPrice,
+        discountPct: discPct,
+        promoLabel: pLbl,
         imageUrl: imgs[0] || sanitizeRetailImageUrl(v.imageUrl) || null,
         images: imgs,
       };
     }
 
-    // Sinkronkan juga CatalogArticle di Turso Cloud DB (stok + foto utama) & langsung bersihkan cache server!
-    if (article && (stockOk || imageHealed || allGallery.length > 0)) {
+    // Sinkronkan juga CatalogArticle di Turso Cloud DB (stok + harga/promo + foto utama) & bersihkan cache server!
+    if (article && (stockOk || priceSynced || imageHealed || allGallery.length > 0)) {
       const updateData: Record<string, any> = {};
       if (stockOk) {
         updateData.articleTotalStok = totalSyncedStockInternal;
         updateData.stok = totalSyncedStockInternal;
+      }
+      if (priceSynced && bestReadyNormal > 0) {
+        updateData.hargaNormal = bestReadyNormal;
+        updateData.hargaPromo = bestReadyPromo;
+        updateData.diskon = bestReadyPromoLabel;
+        updateData.articlePromoLabel = bestReadyPromoLabel;
+        updateData.articleHasPromo = Boolean(bestReadyPromo);
       }
       if (allGallery[0] && imageHealed) {
         updateData.imageUrl = allGallery[0];
@@ -194,7 +268,6 @@ export async function POST(req: NextRequest) {
           })
           .catch(() => {});
       } else if (allGallery[0]) {
-        // Jika CatalogArticle.imageUrl masih kosong di DB Cloud padahal Product sudah punya foto, langsung isi permanen!
         await db.catalogArticle
           .updateMany({
             where: {
@@ -205,7 +278,7 @@ export async function POST(req: NextRequest) {
           })
           .catch(() => {});
       }
-      if (stockOk || imageHealed) {
+      if (stockOk || priceSynced || imageHealed) {
         invalidateShopProductsCache();
       }
     }
@@ -213,8 +286,23 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       success: true,
       synced: stockOk,
+      priceSynced,
       imageHealed,
       anyReady,
+      hasPriceRange: minReadyEff > 0 && maxReadyEff > minReadyEff,
+      summaryPrice:
+        bestReadyNormal > 0
+          ? {
+              hargaNormal: bestReadyNormal,
+              hargaPromo: bestReadyPromo,
+              effectivePrice: bestReadyPromo || bestReadyNormal,
+              discountPct:
+                bestReadyPromo && bestReadyNormal > 0
+                  ? Math.max(1, Math.min(95, Math.round(((bestReadyNormal - bestReadyPromo) / bestReadyNormal) * 100)))
+                  : 0,
+              promoLabel: bestReadyPromoLabel,
+            }
+          : null,
       checkedAt: todayWib,
       colorImages: colorImagesMap,
       gallery: allGallery,

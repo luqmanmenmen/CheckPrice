@@ -78,6 +78,7 @@ interface ShopCardProduct {
   hargaPromo: number | null;
   effectivePrice: number;
   discountPct: number;
+  hasPriceRange?: boolean;
   promoLabel: string | null;
   colors: string[];
   sizes: string[];
@@ -94,6 +95,7 @@ interface ShopVariant {
   hargaPromo: number | null;
   effectivePrice: number;
   discountPct: number;
+  hasPriceRange?: boolean;
   promoLabel: string | null;
   imageUrl: string | null;
 }
@@ -110,6 +112,7 @@ interface ShopProductDetail {
   hargaPromo: number | null;
   effectivePrice: number;
   discountPct: number;
+  hasPriceRange?: boolean;
   promoLabel: string | null;
   colors: string[];
   colorImages: Record<string, string[]>;
@@ -616,7 +619,16 @@ export default function SukoEcommerceShopPage() {
         if (syncRes.ok && syncData?.success) {
           const statusMap: Record<
             string,
-            { isReady: boolean; imageUrl: string | null; images?: string[] }
+            {
+              isReady: boolean;
+              hargaNormal?: number;
+              hargaPromo?: number | null;
+              effectivePrice?: number;
+              discountPct?: number;
+              promoLabel?: string | null;
+              imageUrl: string | null;
+              images?: string[];
+            }
           > = syncData.variantStatusBySku || {};
 
           setActiveProduct((prev) => {
@@ -627,6 +639,12 @@ export default function SukoEcommerceShopPage() {
               return {
                 ...v,
                 isReady: liveV.isReady,
+                hargaNormal: liveV.hargaNormal && liveV.hargaNormal > 0 ? liveV.hargaNormal : v.hargaNormal,
+                hargaPromo: liveV.hargaPromo !== undefined ? liveV.hargaPromo : v.hargaPromo,
+                effectivePrice:
+                  liveV.effectivePrice && liveV.effectivePrice > 0 ? liveV.effectivePrice : v.effectivePrice,
+                discountPct: typeof liveV.discountPct === "number" ? liveV.discountPct : v.discountPct,
+                promoLabel: liveV.promoLabel !== undefined ? liveV.promoLabel : v.promoLabel,
                 imageUrl: liveV.imageUrl || v.imageUrl,
               };
             });
@@ -634,6 +652,15 @@ export default function SukoEcommerceShopPage() {
             return {
               ...prev,
               isReady: anyNowReady,
+              ...(syncData.summaryPrice
+                ? {
+                    hargaNormal: syncData.summaryPrice.hargaNormal,
+                    hargaPromo: syncData.summaryPrice.hargaPromo,
+                    effectivePrice: syncData.summaryPrice.effectivePrice,
+                    discountPct: syncData.summaryPrice.discountPct,
+                    promoLabel: syncData.summaryPrice.promoLabel,
+                  }
+                : {}),
               colorImages:
                 syncData.colorImages && Object.keys(syncData.colorImages).length > 0
                   ? syncData.colorImages
@@ -648,6 +675,7 @@ export default function SukoEcommerceShopPage() {
 
           const freshMainImg =
             Array.isArray(syncData.gallery) && syncData.gallery[0] ? syncData.gallery[0] : null;
+          const sp = syncData.summaryPrice;
 
           // Simpan otomatis foto terbaru hasil server ke Offline IndexedDB (SukoScannerDB) agar sinkron dengan Price Checker offline!
           const offlineImgUpdates = Object.entries(statusMap)
@@ -670,6 +698,16 @@ export default function SukoEcommerceShopPage() {
                     ...it,
                     isReady: Boolean(syncData.anyReady),
                     imageUrl: freshMainImg || it.imageUrl,
+                    hasPriceRange: Boolean(syncData.hasPriceRange ?? it.hasPriceRange),
+                    ...(sp
+                      ? {
+                          hargaNormal: sp.hargaNormal,
+                          hargaPromo: sp.hargaPromo,
+                          effectivePrice: sp.effectivePrice,
+                          discountPct: sp.discountPct,
+                          promoLabel: sp.promoLabel,
+                        }
+                      : {}),
                   }
                 : it
             )
@@ -681,6 +719,16 @@ export default function SukoEcommerceShopPage() {
                     ...it,
                     isReady: Boolean(syncData.anyReady),
                     imageUrl: freshMainImg || it.imageUrl,
+                    hasPriceRange: Boolean(syncData.hasPriceRange ?? it.hasPriceRange),
+                    ...(sp
+                      ? {
+                          hargaNormal: sp.hargaNormal,
+                          hargaPromo: sp.hargaPromo,
+                          effectivePrice: sp.effectivePrice,
+                          discountPct: sp.discountPct,
+                          promoLabel: sp.promoLabel,
+                        }
+                      : {}),
                   }
                 : it
             )
@@ -1540,6 +1588,7 @@ export default function SukoEcommerceShopPage() {
                     <div className="flex flex-col gap-1.5 min-w-0">
                       <div className="flex items-baseline gap-1.5 flex-wrap">
                         <span className="text-sm sm:text-[15px] font-black text-[#0B3B8C] tabular-nums">
+                          {item.hasPriceRange ? "Mulai " : ""}
                           {formatRupiah(item.effectivePrice)}
                         </span>
                         {item.hargaPromo && item.hargaPromo < item.hargaNormal && (
@@ -1688,12 +1737,12 @@ export default function SukoEcommerceShopPage() {
                 {liveSyncing ? (
                   <span className="text-[11px] font-bold text-[#0E4DA4] flex items-center gap-1.5">
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    Memperbarui status &amp; foto terbaru...
+                    Memverifikasi harga, promo &amp; status terbaru...
                   </span>
                 ) : liveSyncDone ? (
                   <span className="text-[11px] font-extrabold text-emerald-600 flex items-center gap-1">
                     <CheckCircle2 className="w-3.5 h-3.5" />
-                    Status &amp; Foto Terverifikasi Live
+                    Harga, Promo &amp; Status Terverifikasi Live
                   </span>
                 ) : (
                   <span className="text-[11px] font-semibold text-slate-500 truncate">

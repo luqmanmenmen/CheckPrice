@@ -23,30 +23,91 @@ import {
   shopProductsCache,
   getShopReadySetCache,
   setShopReadySetCache,
+  ReadyArticlePriceMeta,
 } from "@/lib/shopCacheControl";
 
 export const dynamic = "force-dynamic";
 
-async function getLiveReadySets(): Promise<{ articles: Set<string>; skus: Set<string> }> {
-  const hit = getShopReadySetCache();
-  if (hit) {
-    return { articles: hit.articles, skus: hit.skus };
+function mergeReadyPriceMeta(
+  existing: ReadyArticlePriceMeta | undefined,
+  hargaNormal: number,
+  hargaPromo: number | null,
+  promoLabel: string | null
+): ReadyArticlePriceMeta {
+  const promoValid = hargaPromo !== null && hargaPromo > 0 && hargaNormal > 0 && hargaPromo < hargaNormal;
+  const eff = promoValid ? (hargaPromo as number) : hargaNormal;
+  const discPct = promoValid && hargaNormal > 0 ? Math.max(1, Math.min(95, Math.round(((hargaNormal - eff) / hargaNormal) * 100))) : 0;
+
+  if (!existing) {
+    return {
+      minEffectivePrice: eff,
+      maxEffectivePrice: eff,
+      bestNormalPrice: hargaNormal,
+      bestPromoPrice: promoValid ? eff : null,
+      bestDiscountPct: discPct,
+      bestPromoLabel: promoValid ? promoLabel || `-${discPct}%` : null,
+      hasPriceRange: false,
+    };
   }
+
+  const nextMin = eff > 0 && (existing.minEffectivePrice <= 0 || eff < existing.minEffectivePrice) ? eff : existing.minEffectivePrice;
+  const nextMax = eff > existing.maxEffectivePrice ? eff : existing.maxEffectivePrice;
+  const useThisAsBest = eff > 0 && (existing.minEffectivePrice <= 0 || eff < existing.minEffectivePrice);
+
+  return {
+    minEffectivePrice: nextMin,
+    maxEffectivePrice: nextMax,
+    bestNormalPrice: useThisAsBest ? hargaNormal : existing.bestNormalPrice,
+    bestPromoPrice: useThisAsBest ? (promoValid ? eff : null) : existing.bestPromoPrice,
+    bestDiscountPct: useThisAsBest ? discPct : existing.bestDiscountPct,
+    bestPromoLabel: useThisAsBest ? (promoValid ? promoLabel || `-${discPct}%` : null) : existing.bestPromoLabel,
+    hasPriceRange: nextMin > 0 && nextMax > nextMin,
+  };
+}
+
+async function getLiveReadySnapshot(todayWib: string) {
+  const hit = getShopReadySetCache();
+  if (hit) return hit;
+
   const activeRows = await db.product.findMany({
     where: { stok: { gt: 0 } },
-    select: { article: true, sku: true },
+    select: {
+      article: true,
+      sku: true,
+      hargaNormal: true,
+      hargaPromo: true,
+      diskon: true,
+      toDate: true,
+    },
   });
+
   const articles = new Set<string>();
   const skus = new Set<string>();
+  const priceByArticle = new Map<string, ReadyArticlePriceMeta>();
+  const priceBySku = new Map<string, ReadyArticlePriceMeta>();
+
   for (const r of activeRows) {
-    if (r.sku) skus.add(String(r.sku).trim());
+    const skuKey = String(r.sku || "").trim();
+    const hNorm = sanitizePrice(r.hargaNormal);
+    const rawP = sanitizePrice(r.hargaPromo);
+    const hPromo =
+      rawP > 0 && hNorm > 0 && rawP < hNorm && isPromoValidToday(r.toDate, todayWib) ? rawP : null;
+    const pLbl = hPromo ? String(r.diskon || "").trim() || null : null;
+
+    if (skuKey) {
+      skus.add(skuKey);
+      priceBySku.set(skuKey, mergeReadyPriceMeta(priceBySku.get(skuKey), hNorm, hPromo, pLbl));
+    }
     if (r.article) {
       const ca = String(r.article).trim().toUpperCase();
-      if (ca && ca !== "0" && ca !== "-") articles.add(ca);
+      if (ca && ca !== "0" && ca !== "-") {
+        articles.add(ca);
+        priceByArticle.set(ca, mergeReadyPriceMeta(priceByArticle.get(ca), hNorm, hPromo, pLbl));
+      }
     }
   }
-  setShopReadySetCache(articles, skus);
-  return { articles, skus };
+  setShopReadySetCache(articles, skus, priceByArticle, priceBySku);
+  return { articles, skus, priceByArticle, priceBySku, expiresAt: Date.now() + SHOP_CACHE_TTL_MS };
 }
 
 const DUMMY_RE = /^(DUMMY\d*|SUKO123|ITEM TIDAK DIGUNAKAN|0|00|000|-)$/i;
@@ -116,17 +177,18 @@ export async function GET(request: NextRequest) {
       where.categoryKey = category;
     }
 
-    // Ambil paralel CatalogArticle + Set artikel/SKU yang benar-benar punya `Product.stok > 0`
-    const [rows, readySets] = await Promise.all([
+    const todayWib = new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
+
+    // Ambil paralel CatalogArticle + Snapshot READY & Harga Aktual Varian READY (`Product.stok > 0`)
+    const [rows, readySnap] = await Promise.all([
       db.catalogArticle.findMany({
         where,
         orderBy: { sortRank: "asc" },
         take: brandGroup === "SUKO" ? 2500 : 4000,
       }),
-      getLiveReadySets(),
+      getLiveReadySnapshot(todayWib),
     ]);
 
-    const todayWib = new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
     const qLower = q.toLowerCase();
     const qTokens = qLower.split(/\s+/).filter(Boolean);
 
@@ -148,20 +210,27 @@ export async function GET(request: NextRequest) {
         continue;
       }
 
-      const hargaNormal = sanitizePrice(row.hargaNormal);
-      const rawPromo = sanitizePrice(row.hargaPromo);
-      const promoActive =
-        rawPromo > 0 &&
-        hargaNormal > 0 &&
-        rawPromo < hargaNormal &&
-        isPromoValidToday(row.toDate, todayWib);
+      const isReady = readySnap.articles.has(artCode) || readySnap.skus.has(String(row.sku || "").trim());
+      const readyPriceMeta = readySnap.priceByArticle.get(artCode) || readySnap.priceBySku.get(String(row.sku || "").trim());
+
+      // Prioritaskan harga & promo KHUSUS dari varian yang benar-benar READY (0% promo warna habis menipu di kartu depan!)
+      const hargaNormal = readyPriceMeta?.bestNormalPrice || sanitizePrice(row.hargaNormal);
+      const rawPromo = readyPriceMeta
+        ? (readyPriceMeta.bestPromoPrice || 0)
+        : sanitizePrice(row.hargaPromo);
+      const promoActive = readyPriceMeta
+        ? Boolean(readyPriceMeta.bestPromoPrice && readyPriceMeta.bestPromoPrice < hargaNormal)
+        : rawPromo > 0 && hargaNormal > 0 && rawPromo < hargaNormal && isPromoValidToday(row.toDate, todayWib);
       const effectivePrice = promoActive ? rawPromo : hargaNormal;
       const discountPct =
         promoActive && hargaNormal > 0
           ? Math.max(1, Math.min(95, Math.round(((hargaNormal - rawPromo) / hargaNormal) * 100)))
           : 0;
+      const hasPriceRange = Boolean(readyPriceMeta?.hasPriceRange);
+      const resolvedPromoLabel = promoActive
+        ? readyPriceMeta?.bestPromoLabel || row.articlePromoLabel || row.diskon || `Hemat ${discountPct}%`
+        : null;
 
-      const isReady = readySets.articles.has(artCode) || readySets.skus.has(String(row.sku || "").trim());
       const resolvedGender = classifyProductGender(row);
       const cleanImage = sanitizeRetailImageUrl(row.imageUrl);
       const colors = parseStringArray(row.articleColors);
@@ -192,7 +261,8 @@ export async function GET(request: NextRequest) {
           hargaPromo: rawPromo,
           effectivePrice,
           discountPct,
-          promoLabel: row.articlePromoLabel || row.diskon || `Hemat ${discountPct}%`,
+          hasPriceRange,
+          promoLabel: resolvedPromoLabel,
           colors: colors.slice(0, 8),
           sizes: sizes.slice(0, 8),
           variantCount: row.articleGroupCount || 1,
@@ -224,7 +294,8 @@ export async function GET(request: NextRequest) {
         hargaPromo: promoActive ? rawPromo : null,
         effectivePrice,
         discountPct,
-        promoLabel: promoActive ? row.articlePromoLabel || row.diskon || `-${discountPct}%` : null,
+        hasPriceRange,
+        promoLabel: resolvedPromoLabel,
         colors: colors.slice(0, 10),
         sizes: sizes.slice(0, 10),
         variantCount: row.articleGroupCount || 1,

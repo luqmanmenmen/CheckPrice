@@ -2,10 +2,9 @@
  * src/lib/shopCacheControl.ts
  * ============================================================================
  * Pusat kontrol cache in-memory untuk katalog publik `/api/shop/products`.
- * Setiap kali foto atau stok diperbarui dari Price Checker (`/api/product/heal-image`,
- * `/api/live-stock`) maupun dari Toko Online (`/api/shop/live-sync`), cache ini
- * langsung dibersihkan agar seluruh pengunjung segera melihat foto & status terbaru
- * langsung dari Turso Cloud DB.
+ * Setiap kali foto, stok, atau harga diperbarui dari Price Checker maupun `/shop`,
+ * cache ini langsung dibersihkan agar seluruh pengunjung segera melihat data
+ * terbaru langsung dari Turso Cloud DB.
  * ============================================================================
  */
 
@@ -14,20 +13,49 @@ export const SHOP_CACHE_MAX = 60;
 
 export const shopProductsCache = new Map<string, { payload: any; expiresAt: number }>();
 
-let readySetCacheRef: { articles: Set<string>; skus: Set<string>; expiresAt: number } | null = null;
+export interface ReadyArticlePriceMeta {
+  minEffectivePrice: number;
+  maxEffectivePrice: number;
+  bestNormalPrice: number;
+  bestPromoPrice: number | null;
+  bestDiscountPct: number;
+  bestPromoLabel: string | null;
+  hasPriceRange: boolean;
+}
 
-export function getShopReadySetCache() {
-  if (readySetCacheRef && Date.now() <= readySetCacheRef.expiresAt) {
-    return readySetCacheRef;
+export interface ShopReadySnapshot {
+  articles: Set<string>;
+  skus: Set<string>;
+  priceByArticle: Map<string, ReadyArticlePriceMeta>;
+  priceBySku: Map<string, ReadyArticlePriceMeta>;
+  expiresAt: number;
+}
+
+let readySnapshotCacheRef: ShopReadySnapshot | null = null;
+
+export function getShopReadySetCache(): ShopReadySnapshot | null {
+  if (readySnapshotCacheRef && Date.now() <= readySnapshotCacheRef.expiresAt) {
+    return readySnapshotCacheRef;
   }
   return null;
 }
 
-export function setShopReadySetCache(articles: Set<string>, skus: Set<string>) {
-  readySetCacheRef = { articles, skus, expiresAt: Date.now() + SHOP_CACHE_TTL_MS };
+export function setShopReadySetCache(
+  articles: Set<string>,
+  skus: Set<string>,
+  priceByArticle: Map<string, ReadyArticlePriceMeta>,
+  priceBySku: Map<string, ReadyArticlePriceMeta>
+) {
+  readySnapshotCacheRef = {
+    articles,
+    skus,
+    priceByArticle,
+    priceBySku,
+    expiresAt: Date.now() + SHOP_CACHE_TTL_MS,
+  };
 }
 
 export function invalidateShopProductsCache() {
   shopProductsCache.clear();
-  readySetCacheRef = null;
+  readySnapshotCacheRef = null;
 }

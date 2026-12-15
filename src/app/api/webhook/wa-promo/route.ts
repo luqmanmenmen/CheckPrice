@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { writeTursoStorage, readTursoStorageJson, getTursoPublicUrl } from "@/lib/tursoStorage";
 import { dispatchToGitHubRunner } from "@/lib/githubDispatcher";
+import { invalidateShopProductsCache } from "@/lib/shopCacheControl";
 
 export const dynamic = "force-dynamic";
 
@@ -179,6 +180,7 @@ export async function POST(req: NextRequest) {
         promoUrl,
         userId: supervisor?.id || null,
       });
+      invalidateShopProductsCache();
 
       return NextResponse.json(
         {
@@ -209,6 +211,9 @@ export async function POST(req: NextRequest) {
       promoUrl,
       userId: supervisor?.id || null,
     });
+    if (!isUpcoming) {
+      invalidateShopProductsCache();
+    }
 
     return NextResponse.json(
       {

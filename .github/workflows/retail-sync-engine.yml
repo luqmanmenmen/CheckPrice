@@ -5,9 +5,11 @@ name: Retail Sync Engine (4 Kategori Python Turbo Matrix Engine — 100% Turso C
 # Seluruh eksekusi dipicu instan dari Frontend UI (/super-admin/sinkronisasi-harian) atau Webhook Email Promo.
 
 on:
-  # Cadangan otomatis tepat Kamis 00:05 WIB (Rabu 17:05 UTC) untuk aktivasi promo H- bila daemon sedang restart (~4x/bln, ultra-hemat kuota!)
+  # 1) Kamis 00:05 WIB (Rabu 17:05 UTC): aktivasi otomatis draf promo H-
+  # 2) Setiap Pagi 10:05 WIB (03:05 UTC): sinkron harga normal & promo live SUKO saat toko buka (~45 detik/hari)
   schedule:
     - cron: '5 17 * * 3'
+    - cron: '5 3 * * *'
 
   workflow_dispatch:
     inputs:
@@ -25,6 +27,7 @@ on:
           - muku-stock
           - photos
           - stock-movement
+          - suko-price-sync
           - promo
           - upcoming-promo
           - catalog
@@ -204,13 +207,26 @@ jobs:
           GITHUB_RUN_NUMBER: ${{ github.run_number }}
 
       - name: ⏰ [AUTO-LAUNCH KAMIS 00:05 WIB] Aktivasi Otomatis Draf Promo H- (Cadangan Anti-Gagal)
-        if: ${{ github.event_name == 'schedule' }}
+        if: ${{ github.event_name == 'schedule' && github.event.schedule == '5 17 * * 3' }}
         run: |
           python -u python-engine/runner_guardian.py --step "AUTO-LAUNCH KAMIS: Aktivasi Promo H-" --action "promo" --max-retries 2 -- python python-engine/run_promo_sync.py --auto-activate-if-due
         env:
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_RUN_NUMBER: ${{ github.run_number }}
+
+      - name: 💰 [BUKA TOKO 10:05 WIB] Sinkron Harga Normal & Promo Live SUKO (40 Worker)
+        if: ${{ (github.event_name == 'schedule' && github.event.schedule == '5 3 * * *') || github.event.inputs.action == 'suko-price-sync' }}
+        run: |
+          python -u python-engine/runner_guardian.py --step "BUKA TOKO 10:05 WIB: Sinkron Harga & Promo Live SUKO" --action "suko-price-sync" --max-retries 2 -- python python-engine/sync_suko_live_prices.py --workers=40 --minutes=6
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          MDS_SESSION_COOKIE: ${{ github.event.inputs.session_cookie || secrets.MDS_SESSION_COOKIE }}
+          MDS_USERNAME: ${{ secrets.MDS_USERNAME }}
+          MDS_PASSWORD: ${{ secrets.MDS_PASSWORD }}
           GITHUB_RUN_ID: ${{ github.run_id }}
           GITHUB_RUN_NUMBER: ${{ github.run_number }}
 
@@ -251,7 +267,7 @@ jobs:
           GITHUB_RUN_NUMBER: ${{ github.run_number }}
 
       - name: 🧠 [KATEGORI 4 - CATALOG BRAIN & OFFLINE SNAPSHOT] Susun CatalogArticle + Kompilasi DB Offline .json.gz
-        if: ${{ (success() && github.event.inputs.action != 'analytics' && github.event.inputs.action != 'trigger-analytics' && github.event.inputs.action != 'upcoming-promo' && github.event.inputs.action != 'trigger-upcoming-promo' && github.event.inputs.action != 'stock-movement' && github.event.action != 'trigger-stock-movement') || github.event.inputs.action == 'catalog' || github.event.action == 'trigger-catalog' }}
+        if: ${{ (success() && !(github.event_name == 'schedule' && github.event.schedule == '5 3 * * *') && github.event.inputs.action != 'suko-price-sync' && github.event.inputs.action != 'analytics' && github.event.inputs.action != 'trigger-analytics' && github.event.inputs.action != 'upcoming-promo' && github.event.inputs.action != 'trigger-upcoming-promo' && github.event.inputs.action != 'stock-movement' && github.event.action != 'trigger-stock-movement') || github.event.inputs.action == 'catalog' || github.event.action == 'trigger-catalog' }}
         run: |
           if [ -n "$TURSO_DATABASE_URL" ]; then
             STOCK_ONLY_FLAG=""
@@ -269,7 +285,7 @@ jobs:
           GITHUB_RUN_NUMBER: ${{ github.run_number }}
 
       - name: 📊 [KATEGORI 5 - ADMIN ANALYTICS, PIVOT AUDIT & CLEANUP] Clean Promo, Generate PO, & Precompute JSON Turso
-        if: ${{ github.event_name == 'schedule' || github.event.inputs.action == 'analytics' || github.event.inputs.action == 'scrab' || github.event.inputs.action == 'mds-bisa' || github.event.inputs.action == 'muku-scrab' || github.event.inputs.action == 'photos' || github.event.inputs.action == 'promo' || github.event.inputs.action == 'stock-only' || github.event.inputs.action == 'suko-stock' || github.event.inputs.action == 'muku-stock' || github.event.inputs.action == 'catalog' || github.event.inputs.action == 'all' || github.event.action == 'trigger-analytics' || github.event.action == 'trigger-scrab' || github.event.action == 'trigger-mds-bisa' || github.event.action == 'trigger-muku-scrab' || github.event.action == 'trigger-photos' || github.event.action == 'trigger-promo' || github.event.action == 'trigger-stock-only' || github.event.action == 'trigger-suko-stock' || github.event.action == 'trigger-muku-stock' || github.event.action == 'trigger-sync-engine' }}
+        if: ${{ (github.event_name == 'schedule' && github.event.schedule == '5 17 * * 3') || github.event.inputs.action == 'analytics' || github.event.inputs.action == 'scrab' || github.event.inputs.action == 'mds-bisa' || github.event.inputs.action == 'muku-scrab' || github.event.inputs.action == 'photos' || github.event.inputs.action == 'promo' || github.event.inputs.action == 'stock-only' || github.event.inputs.action == 'suko-stock' || github.event.inputs.action == 'muku-stock' || github.event.inputs.action == 'catalog' || github.event.inputs.action == 'all' || github.event.action == 'trigger-analytics' || github.event.action == 'trigger-scrab' || github.event.action == 'trigger-mds-bisa' || github.event.action == 'trigger-muku-scrab' || github.event.action == 'trigger-photos' || github.event.action == 'trigger-promo' || github.event.action == 'trigger-stock-only' || github.event.action == 'trigger-suko-stock' || github.event.action == 'trigger-muku-stock' || github.event.action == 'trigger-sync-engine' }}
         run: |
           if [ -n "$TURSO_DATABASE_URL" ]; then
             python -u python-engine/runner_guardian.py --step "KATEGORI 5: Admin Analytics & Cleanup" --action "${{ github.event.inputs.action || github.event.action || 'all' }}" --max-retries 3 -- python python-engine/run_admin_analytics.py --clean-promo --generate-po --analytics
