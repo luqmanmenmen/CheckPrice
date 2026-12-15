@@ -30,6 +30,9 @@ import {
   Check,
   Clock,
   Receipt,
+  Navigation,
+  AlertTriangle,
+  Lock,
 } from "lucide-react";
 import {
   isJunkRetailImageDimensions,
@@ -48,13 +51,61 @@ interface RegionOption {
   postalCode?: string;
 }
 
-const SHIPPING_METHODS = [
-  { id: "INSTANT", label: "Instan / Same Day (GoSend / GrabExpress)" },
-  { id: "JNT", label: "J&T Express (Reguler)" },
-  { id: "JNE", label: "JNE (Reguler / YES)" },
-  { id: "SICEPAT", label: "SiCepat / AnterAja" },
-  { id: "SPX", label: "SPX Express / Ekspedisi Lainnya" },
+interface ShippingMethodOption {
+  id: string;
+  label: string;
+  desc: string;
+  requiresSurabaya: boolean;
+}
+
+const SHIPPING_METHODS: ShippingMethodOption[] = [
+  {
+    id: "INSTANT",
+    label: "Instan / Same Day (GoSend / GrabExpress)",
+    desc: "Khusus Area Kota Surabaya • Wajib Lokasi Akurat",
+    requiresSurabaya: true,
+  },
+  {
+    id: "SPX",
+    label: "Shopee Express / SPX (Instan / Same Day)",
+    desc: "Khusus Area Kota Surabaya • Wajib Lokasi Akurat",
+    requiresSurabaya: true,
+  },
+  {
+    id: "JNE",
+    label: "JNE (Reguler / YES)",
+    desc: "Tersedia untuk Surabaya & Luar Surabaya (Seluruh Indonesia)",
+    requiresSurabaya: false,
+  },
+  {
+    id: "JNT",
+    label: "J&T Express (Reguler)",
+    desc: "Tersedia untuk Surabaya & Luar Surabaya (Seluruh Indonesia)",
+    requiresSurabaya: false,
+  },
+  {
+    id: "SICEPAT",
+    label: "SiCepat / AnterAja (Reguler)",
+    desc: "Tersedia untuk Surabaya & Luar Surabaya (Seluruh Indonesia)",
+    requiresSurabaya: false,
+  },
 ];
+
+const DEFAULT_REGULAR_SHIPPING =
+  SHIPPING_METHODS.find((m) => !m.requiresSurabaya)?.label || "JNE (Reguler / YES)";
+
+type GeoVerifyStatus = "idle" | "checking" | "surabaya" | "outside" | "denied" | "error";
+
+interface GeoVerifyInfo {
+  cityLabel: string;
+  distanceKm: number | null;
+  accuracyMeters: number | null;
+}
+
+interface LocationPopupState {
+  reason: "require_location" | "outside_surabaya" | "outside_address";
+  requestedMethod?: string;
+}
 
 const PICKUP_TIME_OPTIONS = [
   "Hari Ini (Ambil Langsung di Toko)",
@@ -422,8 +473,14 @@ export default function SukoEcommerceShopPage() {
 
   // Metode Penerimaan (di bawah sendiri): Pickup di Toko vs Pengiriman + Metode Ekspedisi
   const [fulfillmentType, setFulfillmentType] = useState<"PICKUP" | "DELIVERY">("PICKUP");
-  const [shippingMethod, setShippingMethod] = useState<string>(SHIPPING_METHODS[0].label);
+  const [shippingMethod, setShippingMethod] = useState<string>(DEFAULT_REGULAR_SHIPPING);
   const [pickupTime, setPickupTime] = useState<string>(PICKUP_TIME_OPTIONS[0]);
+
+  // Verifikasi Lokasi Akurat (GPS) untuk Pengiriman Khusus Area Kota Surabaya (Instan / Same Day & SPX)
+  const [geoStatus, setGeoStatus] = useState<GeoVerifyStatus>("idle");
+  const [geoInfo, setGeoInfo] = useState<GeoVerifyInfo | null>(null);
+  const [locationPopup, setLocationPopup] = useState<LocationPopupState | null>(null);
+  const [pendingInstantMethod, setPendingInstantMethod] = useState<string | null>(null);
 
   const [toast, setToast] = useState<{ msg: string; type: "success" | "error" | "info" } | null>(null);
 
@@ -495,11 +552,190 @@ export default function SukoEcommerceShopPage() {
           if (c.fulfillmentType === "DELIVERY" || c.fulfillmentType === "PICKUP") {
             setFulfillmentType(c.fulfillmentType);
           }
-          if (c.shippingMethod) setShippingMethod(String(c.shippingMethod));
+          if (c.shippingMethod && SHIPPING_METHODS.some((m) => m.label === String(c.shippingMethod))) {
+            setShippingMethod(String(c.shippingMethod));
+          }
         }
       }
     } catch { }
   }, []);
+
+  // =========================================================================
+  // AKSES LOKASI AKURAT (GPS) — DETEKSI SURABAYA VS LUAR SURABAYA
+  // =========================================================================
+  const isAddressOutsideSurabaya = useMemo(() => {
+    if (selectedRegencyId && selectedRegencyId !== "35.78") return true;
+    if (selectedRegencyName && !/\bsurabaya\b/i.test(selectedRegencyName)) return true;
+    return false;
+  }, [selectedRegencyId, selectedRegencyName]);
+
+  const canUseSurabayaInstant = geoStatus === "surabaya" && !isAddressOutsideSurabaya;
+
+  const selectedShippingObj = useMemo(
+    () => SHIPPING_METHODS.find((m) => m.label === shippingMethod) || SHIPPING_METHODS[2],
+    [shippingMethod]
+  );
+
+  // Otomatis nonaktifkan pilihan Instan/SPX jika lokasi tidak terverifikasi di Surabaya atau alamat di luar Surabaya
+  useEffect(() => {
+    if (!canUseSurabayaInstant && selectedShippingObj?.requiresSurabaya) {
+      setShippingMethod(DEFAULT_REGULAR_SHIPPING);
+    }
+  }, [canUseSurabayaInstant, selectedShippingObj]);
+
+  const requestAccurateLocation = useCallback(
+    async (opts?: { silent?: boolean; autoSelectMethod?: string }) => {
+      if (typeof window === "undefined" || !("geolocation" in navigator)) {
+        setGeoStatus("error");
+        if (!opts?.silent) {
+          showToast("Browser Anda tidak mendukung akses GPS / Lokasi Akurat.", "error");
+        }
+        return;
+      }
+
+      setGeoStatus("checking");
+      navigator.geolocation.getCurrentPosition(
+        async (pos) => {
+          try {
+            const res = await fetch("/api/shop/geo-check", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                lat: pos.coords.latitude,
+                lng: pos.coords.longitude,
+                accuracy: pos.coords.accuracy,
+              }),
+            });
+            const data = await res.json();
+            if (!res.ok || !data?.success) {
+              setGeoStatus("error");
+              if (!opts?.silent) showToast("Gagal memverifikasi titik lokasi. Coba lagi.", "error");
+              return;
+            }
+
+            const info: GeoVerifyInfo = {
+              cityLabel: String(data.cityLabel || (data.isSurabaya ? "Kota Surabaya" : "Luar Surabaya")),
+              distanceKm: typeof data.distanceKm === "number" ? data.distanceKm : null,
+              accuracyMeters: typeof data.accuracyMeters === "number" ? data.accuracyMeters : null,
+            };
+            setGeoInfo(info);
+
+            if (data.isSurabaya) {
+              setGeoStatus("surabaya");
+              const desired = opts?.autoSelectMethod || pendingInstantMethod;
+              setPendingInstantMethod(null);
+              if (desired && !isAddressOutsideSurabaya) {
+                setShippingMethod(desired);
+                setLocationPopup(null);
+                showToast(`Lokasi terverifikasi: ${info.cityLabel}. Pengiriman Instan / SPX aktif!`, "success");
+              } else {
+                setLocationPopup(null);
+                if (!opts?.silent) {
+                  showToast(`Lokasi terverifikasi di ${info.cityLabel}.`, "success");
+                }
+              }
+            } else {
+              setGeoStatus("outside");
+              setPendingInstantMethod(null);
+              setShippingMethod((cur) => {
+                const obj = SHIPPING_METHODS.find((m) => m.label === cur);
+                return obj?.requiresSurabaya ? DEFAULT_REGULAR_SHIPPING : cur;
+              });
+              if (opts?.autoSelectMethod || !opts?.silent) {
+                setLocationPopup({
+                  reason: "outside_surabaya",
+                  requestedMethod: opts?.autoSelectMethod,
+                });
+              }
+            }
+          } catch {
+            setGeoStatus("error");
+            if (!opts?.silent) showToast("Koneksi verifikasi lokasi terganggu. Coba lagi.", "error");
+          }
+        },
+        (err) => {
+          if (err.code === err.PERMISSION_DENIED) {
+            setGeoStatus("denied");
+            if (!opts?.silent) {
+              setLocationPopup({
+                reason: "require_location",
+                requestedMethod: opts?.autoSelectMethod || pendingInstantMethod || undefined,
+              });
+            }
+          } else {
+            setGeoStatus("error");
+            if (!opts?.silent) {
+              showToast("Gagal membaca sinyal GPS akurat. Pastikan GPS perangkat menyala.", "error");
+            }
+          }
+        },
+        {
+          enableHighAccuracy: true,
+          timeout: 12000,
+          maximumAge: 60000,
+        }
+      );
+    },
+    [isAddressOutsideSurabaya, pendingInstantMethod, showToast]
+  );
+
+  // Otomatis minta akses lokasi akurat saat pengunjung pertama kali masuk ke /shop
+  const geoAutoTriggeredRef = useRef(false);
+  useEffect(() => {
+    if (geoAutoTriggeredRef.current || typeof window === "undefined") return;
+    geoAutoTriggeredRef.current = true;
+    if (!("geolocation" in navigator)) {
+      setGeoStatus("error");
+      return;
+    }
+    const navAny = navigator as any;
+    if (navAny.permissions?.query) {
+      navAny.permissions
+        .query({ name: "geolocation" })
+        .then((perm: any) => {
+          if (perm.state === "denied") {
+            setGeoStatus("denied");
+          } else {
+            requestAccurateLocation({ silent: true });
+          }
+        })
+        .catch(() => {
+          requestAccurateLocation({ silent: true });
+        });
+    } else {
+      requestAccurateLocation({ silent: true });
+    }
+  }, [requestAccurateLocation]);
+
+  const handleSelectShippingMethod = (method: ShippingMethodOption) => {
+    if (!method.requiresSurabaya) {
+      setShippingMethod(method.label);
+      return;
+    }
+    if (isAddressOutsideSurabaya) {
+      setLocationPopup({
+        reason: "outside_address",
+        requestedMethod: method.label,
+      });
+      return;
+    }
+    if (geoStatus === "outside") {
+      setLocationPopup({
+        reason: "outside_surabaya",
+        requestedMethod: method.label,
+      });
+      return;
+    }
+    if (geoStatus !== "surabaya") {
+      setPendingInstantMethod(method.label);
+      setLocationPopup({
+        reason: "require_location",
+        requestedMethod: method.label,
+      });
+      return;
+    }
+    setShippingMethod(method.label);
+  };
 
   useEffect(() => {
     try {
@@ -1144,6 +1380,23 @@ export default function SukoEcommerceShopPage() {
     }
 
     if (fulfillmentType === "DELIVERY") {
+      // Guard keras: Pengiriman Instan / Same Day & Shopee Express (SPX) wajib lokasi GPS Surabaya + alamat Surabaya
+      if (selectedShippingObj?.requiresSurabaya) {
+        if (isAddressOutsideSurabaya) {
+          setLocationPopup({ reason: "outside_address", requestedMethod: selectedShippingObj.label });
+          return;
+        }
+        if (geoStatus === "outside") {
+          setLocationPopup({ reason: "outside_surabaya", requestedMethod: selectedShippingObj.label });
+          return;
+        }
+        if (geoStatus !== "surabaya") {
+          setPendingInstantMethod(selectedShippingObj.label);
+          setLocationPopup({ reason: "require_location", requestedMethod: selectedShippingObj.label });
+          return;
+        }
+      }
+
       if (
         !selectedProvinceName ||
         !selectedRegencyName ||
@@ -1207,6 +1460,15 @@ export default function SukoEcommerceShopPage() {
         ? `• Jadwal Ambil: ${pickupTime}`
         : `• Ekspedisi: ${shippingMethod}`
     );
+    if (fulfillmentType === "DELIVERY") {
+      const locNote =
+        geoStatus === "surabaya" && geoInfo
+          ? `Terverifikasi GPS Surabaya (${geoInfo.cityLabel}${geoInfo.distanceKm !== null ? `, ~${geoInfo.distanceKm} km` : ""})`
+          : geoStatus === "outside" && geoInfo
+            ? `GPS Luar Surabaya (${geoInfo.cityLabel}) — Reguler`
+            : "Lokasi GPS belum aktif — Reguler";
+      lines.push(`• Status Lokasi: ${locNote}`);
+    }
     if (customerNote.trim()) {
       lines.push(`• Catatan: ${customerNote.trim()}`);
     }
@@ -1374,6 +1636,55 @@ export default function SukoEcommerceShopPage() {
       </header>
 
       <main className="max-w-7xl mx-auto px-2.5 sm:px-4 pt-3 sm:pt-4 flex flex-col gap-3.5 sm:gap-4">
+        {/* =====================================================================
+            STRIP STATUS LOKASI AKURAT (SURABAYA INSTAN / LUAR SURABAYA REGULER)
+           ===================================================================== */}
+        <div
+          className={`rounded-xl border px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold shadow-2xs ${
+            geoStatus === "surabaya"
+              ? "bg-emerald-50/90 border-emerald-200 text-emerald-800"
+              : geoStatus === "outside"
+                ? "bg-amber-50/95 border-amber-200 text-amber-900"
+                : "bg-blue-50/90 border-blue-200 text-[#0B3B8C]"
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            {geoStatus === "checking" ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0 text-[#0E4DA4]" />
+            ) : geoStatus === "surabaya" ? (
+              <Navigation className="w-3.5 h-3.5 shrink-0 text-emerald-600" />
+            ) : geoStatus === "outside" ? (
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-600" />
+            ) : (
+              <MapPin className="w-3.5 h-3.5 shrink-0 text-[#0E4DA4]" />
+            )}
+            <span className="truncate sm:whitespace-normal">
+              {geoStatus === "checking"
+                ? "Mendeteksi lokasi akurat Anda untuk cek layanan pengiriman Instan / Same Day Surabaya..."
+                : geoStatus === "surabaya" && geoInfo
+                  ? `Lokasi Terverifikasi: ${geoInfo.cityLabel}${geoInfo.distanceKm !== null ? ` (~${geoInfo.distanceKm} km dari Pakuwon)` : ""} • Instan / SPX Aktif`
+                  : geoStatus === "outside" && geoInfo
+                    ? `Lokasi terdeteksi di luar Surabaya (${geoInfo.cityLabel}) • Pengiriman Instan / SPX nonaktif, tersedia Reguler (JNE / J&T / SiCepat)`
+                    : "Aktifkan Lokasi Akurat (GPS) untuk pengiriman Instan / Same Day & Shopee Express (Khusus Area Surabaya)"}
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={geoStatus === "checking"}
+            onClick={() => requestAccurateLocation({ silent: false })}
+            className={`h-7 px-2.5 rounded-lg text-[10px] font-black shrink-0 inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-60 ${
+              geoStatus === "surabaya"
+                ? "bg-white border border-emerald-200 text-emerald-700 hover:bg-emerald-100"
+                : geoStatus === "outside"
+                  ? "bg-white border border-amber-300 text-amber-800 hover:bg-amber-100"
+                  : "bg-[#0E4DA4] text-white hover:bg-[#0B3B8C]"
+            }`}
+          >
+            <Navigation className="w-3 h-3" />
+            {geoStatus === "surabaya" || geoStatus === "outside" ? "Cek Ulang" : "Aktifkan Lokasi"}
+          </button>
+        </div>
+
         {/* =====================================================================
             HERO BANNER PUTIH-BIRU KHAS SUKO
            ===================================================================== */}
@@ -2684,21 +2995,117 @@ export default function SukoEcommerceShopPage() {
                           </select>
                         </div>
                       ) : (
-                        <div>
-                          <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                            Metode Pengiriman / Kurir <span className="text-rose-500">*</span>
-                          </label>
-                          <select
-                            value={shippingMethod}
-                            onChange={(e) => setShippingMethod(e.target.value)}
-                            className="w-full h-9 px-2.5 text-xs font-semibold bg-white border border-blue-200/80 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0E4DA4]"
+                        <div className="flex flex-col gap-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <label className="block text-[11px] font-bold text-slate-600">
+                              Metode Pengiriman / Kurir <span className="text-rose-500">*</span>
+                            </label>
+                            <button
+                              type="button"
+                              disabled={geoStatus === "checking"}
+                              onClick={() => requestAccurateLocation({ silent: false })}
+                              className="text-[10px] font-black text-[#0E4DA4] hover:underline inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                            >
+                              {geoStatus === "checking" ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <Navigation className="w-3 h-3" />
+                              )}
+                              {geoStatus === "surabaya" ? "Perbarui GPS" : "Aktifkan GPS Akurat"}
+                            </button>
+                          </div>
+
+                          {/* Info Status GPS di Bagian Pengiriman */}
+                          <div
+                            className={`rounded-xl border px-2.5 py-2 text-[10px] font-bold flex items-start gap-2 ${
+                              canUseSurabayaInstant
+                                ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                                : geoStatus === "outside" || isAddressOutsideSurabaya
+                                  ? "bg-rose-50 border-rose-200 text-rose-700"
+                                  : "bg-amber-50 border-amber-200 text-amber-800"
+                            }`}
                           >
-                            {SHIPPING_METHODS.map((m) => (
-                              <option key={m.id} value={m.label}>
-                                {m.label}
-                              </option>
-                            ))}
-                          </select>
+                            {canUseSurabayaInstant ? (
+                              <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5 text-emerald-600" />
+                            ) : (
+                              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                            )}
+                            <span className="leading-snug">
+                              {canUseSurabayaInstant && geoInfo
+                                ? `Lokasi terverifikasi di ${geoInfo.cityLabel}. Pengiriman Instan / Same Day & Shopee Express aktif!`
+                                : isAddressOutsideSurabaya
+                                  ? `Alamat tujuan (${selectedRegencyName}) di luar Kota Surabaya. Pengiriman Instan / Same Day & Shopee Express dinonaktifkan — silakan pakai Reguler (JNE / J&T / SiCepat).`
+                                  : geoStatus === "outside" && geoInfo
+                                    ? `Lokasi GPS Anda terdeteksi di luar Surabaya (${geoInfo.cityLabel}). Pengiriman Instan / Same Day & Shopee Express dinonaktifkan — silakan pakai Reguler (JNE / J&T / SiCepat).`
+                                    : "Lokasi GPS belum aktif. Untuk memilih Instan / Same Day atau Shopee Express, wajib aktifkan Lokasi Akurat terlebih dahulu (khusus area Surabaya)."}
+                            </span>
+                          </div>
+
+                          {/* Daftar Kartu Pilihan Ekspedisi */}
+                          <div className="flex flex-col gap-1.5">
+                            {SHIPPING_METHODS.map((m) => {
+                              const isLockedOutside =
+                                m.requiresSurabaya && (geoStatus === "outside" || isAddressOutsideSurabaya);
+                              const isLockedNoGps =
+                                m.requiresSurabaya && !isLockedOutside && geoStatus !== "surabaya";
+                              const isLocked = isLockedOutside || isLockedNoGps;
+                              const isActive = !isLocked && shippingMethod === m.label;
+
+                              return (
+                                <button
+                                  key={m.id}
+                                  type="button"
+                                  onClick={() => handleSelectShippingMethod(m)}
+                                  className={`w-full text-left p-2.5 rounded-xl border transition-all flex items-start justify-between gap-2 cursor-pointer ${
+                                    isLocked
+                                      ? "bg-slate-100 border-slate-200 text-slate-500 hover:border-rose-300"
+                                      : isActive
+                                        ? "bg-[#EFF6FF] border-[#0E4DA4] text-[#0B3B8C] ring-2 ring-[#0E4DA4]/20"
+                                        : "bg-white border-blue-100 text-slate-700 hover:border-blue-300"
+                                  }`}
+                                >
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      {isLocked ? (
+                                        <Lock className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+                                      ) : isActive ? (
+                                        <CheckCircle2 className="w-3.5 h-3.5 text-[#0E4DA4] shrink-0" />
+                                      ) : (
+                                        <Truck className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                      )}
+                                      <span
+                                        className={`text-[11px] font-black leading-tight ${
+                                          isLocked ? "text-rose-600" : ""
+                                        }`}
+                                      >
+                                        {m.label}
+                                      </span>
+                                    </div>
+                                    <p className="text-[10px] opacity-80 mt-0.5 leading-snug">{m.desc}</p>
+                                  </div>
+                                  <span
+                                    className={`text-[9px] font-black px-2 py-0.5 rounded-full shrink-0 uppercase tracking-wide ${
+                                      isLockedOutside
+                                        ? "bg-rose-100 text-rose-700 border border-rose-200"
+                                        : isLockedNoGps
+                                          ? "bg-amber-100 text-amber-800 border border-amber-200"
+                                          : m.requiresSurabaya
+                                            ? "bg-emerald-100 text-emerald-700 border border-emerald-200"
+                                            : "bg-blue-50 text-[#0B3B8C] border border-blue-200"
+                                    }`}
+                                  >
+                                    {isLockedOutside
+                                      ? "Nonaktif"
+                                      : isLockedNoGps
+                                        ? "Wajib GPS"
+                                        : m.requiresSurabaya
+                                          ? "Surabaya"
+                                          : "Reguler"}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
                         </div>
                       )}
 
@@ -2755,6 +3162,144 @@ export default function SukoEcommerceShopPage() {
                 )}
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* =====================================================================
+          POPUP WAJIB AKTIFKAN LOKASI AKURAT / PERINGATAN LUAR SURABAYA
+         ===================================================================== */}
+      {locationPopup && (
+        <div
+          className="fixed inset-0 z-[70] bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setLocationPopup(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-white rounded-3xl shadow-2xl border border-blue-100 overflow-hidden"
+          >
+            <div
+              className={`px-5 py-4 text-white flex items-center justify-between ${
+                locationPopup.reason === "require_location"
+                  ? "bg-gradient-to-r from-[#082A6B] to-[#0E4DA4]"
+                  : "bg-gradient-to-r from-rose-600 to-rose-700"
+              }`}
+            >
+              <div className="flex items-center gap-2.5">
+                {locationPopup.reason === "require_location" ? (
+                  <Navigation className="w-5 h-5 shrink-0" />
+                ) : (
+                  <AlertTriangle className="w-5 h-5 shrink-0" />
+                )}
+                <h3 className="text-sm font-black tracking-tight">
+                  {locationPopup.reason === "require_location"
+                    ? "Wajib Aktifkan Lokasi Akurat (GPS)"
+                    : "Pengiriman Instan / SPX Khusus Surabaya"}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLocationPopup(null)}
+                className="w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center cursor-pointer"
+                aria-label="Tutup popup lokasi"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 flex flex-col gap-3.5 text-slate-700">
+              {locationPopup.reason === "require_location" ? (
+                <>
+                  <p className="text-xs sm:text-sm leading-relaxed">
+                    Untuk memilih pengiriman{" "}
+                    <strong className="text-[#0B3B8C]">
+                      {locationPopup.requestedMethod || "Instan / Same Day & Shopee Express (SPX)"}
+                    </strong>
+                    , Anda wajib mengaktifkan <strong>akses Lokasi Akurat (GPS)</strong> terlebih dahulu.
+                  </p>
+                  <div className="rounded-xl bg-blue-50 border border-blue-100 p-3 text-xs text-[#0B3B8C] leading-relaxed">
+                    <strong>Kenapa harus aktifkan lokasi?</strong> Layanan <strong>Instan / Same Day</strong> dan{" "}
+                    <strong>Shopee Express (SPX)</strong> hanya tersedia di dalam area <strong>Kota Surabaya</strong>.
+                    Untuk wilayah di luar Surabaya, pengiriman menggunakan kurir <strong>Reguler (JNE / J&amp;T / SiCepat)</strong>.
+                  </div>
+                  {geoStatus === "denied" && (
+                    <div className="rounded-xl bg-amber-50 border border-amber-200 p-3 text-[11px] text-amber-900 leading-relaxed">
+                      <strong>Izin lokasi sedang diblokir di browser Anda:</strong> Ketuk ikon{" "}
+                      <strong>Gembok / Pengaturan Situs</strong> di sebelah kiri alamat website pada browser Anda → pilih{" "}
+                      <strong>Lokasi → Izinkan</strong>, lalu tekan tombol <em>Aktifkan Lokasi Akurat</em> di bawah.
+                    </div>
+                  )}
+                </>
+              ) : locationPopup.reason === "outside_address" ? (
+                <>
+                  <p className="text-xs sm:text-sm leading-relaxed">
+                    Alamat pengiriman yang Anda pilih berada di{" "}
+                    <strong className="text-rose-600">{selectedRegencyName || "Luar Kota Surabaya"}</strong>.
+                  </p>
+                  <div className="rounded-xl bg-rose-50 border border-rose-200 p-3 text-xs text-rose-800 leading-relaxed">
+                    Pengiriman <strong>Instan / Same Day (GoSend / Grab)</strong> dan{" "}
+                    <strong>Shopee Express (SPX)</strong> tidak tersedia di luar Kota Surabaya. Silakan gunakan
+                    ekspedisi <strong>Reguler (JNE / J&amp;T / SiCepat)</strong> yang melayani seluruh Indonesia.
+                  </div>
+                </>
+              ) : (
+                <>
+                  <p className="text-xs sm:text-sm leading-relaxed">
+                    Lokasi Anda saat ini terdeteksi di luar Kota Surabaya:{" "}
+                    <strong className="text-rose-600">
+                      {geoInfo?.cityLabel || "Luar Surabaya"}
+                      {geoInfo?.distanceKm !== null && geoInfo?.distanceKm !== undefined
+                        ? ` (~${geoInfo.distanceKm} km dari Pakuwon)`
+                        : ""}
+                    </strong>
+                    .
+                  </p>
+                  <div className="rounded-xl bg-rose-50 border border-rose-200 p-3 text-xs text-rose-800 leading-relaxed">
+                    Karena di luar area <strong>Kota Surabaya</strong>, layanan <strong>Instan / Same Day</strong> dan{" "}
+                    <strong>Shopee Express (SPX)</strong> otomatis dinonaktifkan. Silakan pilih pengiriman{" "}
+                    <strong>Reguler lewat JNE, J&amp;T Express, atau SiCepat</strong>.
+                  </div>
+                </>
+              )}
+
+              <div className="flex flex-col gap-2 pt-1">
+                {locationPopup.reason !== "outside_address" && (
+                  <button
+                    type="button"
+                    disabled={geoStatus === "checking"}
+                    onClick={() =>
+                      requestAccurateLocation({
+                        silent: false,
+                        autoSelectMethod: locationPopup.requestedMethod || SHIPPING_METHODS[0].label,
+                      })
+                    }
+                    className="w-full h-11 rounded-xl bg-[#0E4DA4] hover:bg-[#0B3B8C] text-white font-black text-xs sm:text-sm flex items-center justify-center gap-2 shadow-sm cursor-pointer disabled:opacity-60"
+                  >
+                    {geoStatus === "checking" ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Navigation className="w-4 h-4" />
+                    )}
+                    {locationPopup.reason === "require_location"
+                      ? "Aktifkan Lokasi Akurat Sekarang"
+                      : "Cek Ulang Lokasi GPS Saya"}
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShippingMethod(DEFAULT_REGULAR_SHIPPING);
+                    setLocationPopup(null);
+                    showToast("Metode pengiriman dialihkan ke JNE (Reguler / YES).", "info");
+                  }}
+                  className="w-full h-11 rounded-xl bg-slate-100 hover:bg-blue-50 border border-slate-200 hover:border-blue-200 text-slate-800 font-black text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Truck className="w-4 h-4 text-[#0E4DA4]" />
+                  Gunakan Pengiriman Reguler (JNE / J&amp;T)
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}
