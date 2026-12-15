@@ -44,6 +44,43 @@ const WA_PHONE_DISPLAY = "0857-7112-3000";
 const CART_STORAGE_KEY = "suko_ecommerce_cart_v1";
 const CUSTOMER_STORAGE_KEY = "suko_ecommerce_customer_v1";
 const ORDERS_STORAGE_KEY = "suko_ecommerce_orders_v1";
+const VISITOR_STORAGE_KEY = "suko_shop_visitor_id_v1";
+
+function getOrCreateShopVisitorId(): string {
+  if (typeof window === "undefined") return "";
+  try {
+    let vid = localStorage.getItem(VISITOR_STORAGE_KEY) || "";
+    if (!vid || vid.length < 8) {
+      const rand = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+      vid = `v_${rand}`;
+      localStorage.setItem(VISITOR_STORAGE_KEY, vid);
+    }
+    return vid;
+  } catch {
+    return `v_${Date.now().toString(36)}`;
+  }
+}
+
+function sendShopTrackEvent(event: string, extra?: Record<string, unknown>) {
+  if (typeof window === "undefined") return;
+  try {
+    const visitorId = getOrCreateShopVisitorId();
+    if (!visitorId) return;
+    const payload = {
+      visitorId,
+      event,
+      screen: `${window.screen?.width || 0}x${window.screen?.height || 0}`,
+      referrer: document.referrer || "",
+      ...(extra || {}),
+    };
+    fetch("/api/shop/track", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      keepalive: true,
+    }).catch(() => {});
+  } catch {}
+}
 
 interface RegionOption {
   id: string;
@@ -620,6 +657,18 @@ export default function SukoEcommerceShopPage() {
             };
             setGeoInfo(info);
 
+            // Rekam lokasi GPS akurat ke analitik Super Admin (/super-admin/analitik-shop)
+            sendShopTrackEvent("geo", {
+              lat: pos.coords.latitude,
+              lng: pos.coords.longitude,
+              accuracyMeters: pos.coords.accuracy,
+              city: data.city || "",
+              locality: data.locality || "",
+              province: data.province || "",
+              isSurabaya: Boolean(data.isSurabaya),
+              distanceKm: data.distanceKm,
+            });
+
             if (data.isSurabaya) {
               setGeoStatus("surabaya");
               const desired = opts?.autoSelectMethod || pendingInstantMethod;
@@ -679,16 +728,30 @@ export default function SukoEcommerceShopPage() {
     [isAddressOutsideSurabaya, pendingInstantMethod, showToast]
   );
 
-  // Otomatis minta akses lokasi akurat saat pengunjung pertama kali masuk ke /shop
+  // Otomatis minta akses lokasi akurat & rekam kunjungan saat pengunjung pertama kali masuk ke /shop
   const geoAutoTriggeredRef = useRef(false);
   useEffect(() => {
     if (geoAutoTriggeredRef.current || typeof window === "undefined") return;
     geoAutoTriggeredRef.current = true;
+
+    // Rekam kunjungan awal (device, OS, browser, referrer + IP Geo fallback di server)
+    const navAny = navigator as any;
+    if (navAny.userAgentData?.getHighEntropyValues) {
+      navAny.userAgentData
+        .getHighEntropyValues(["model", "platform"])
+        .then((vals: any) => {
+          const hint = [vals?.model].filter(Boolean).join(" ").trim();
+          sendShopTrackEvent("visit", hint ? { deviceHint: hint } : undefined);
+        })
+        .catch(() => sendShopTrackEvent("visit"));
+    } else {
+      sendShopTrackEvent("visit");
+    }
+
     if (!("geolocation" in navigator)) {
       setGeoStatus("error");
       return;
     }
-    const navAny = navigator as any;
     if (navAny.permissions?.query) {
       navAny.permissions
         .query({ name: "geolocation" })
@@ -969,6 +1032,9 @@ export default function SukoEcommerceShopPage() {
   // =========================================================================
   const openProductDetail = async (card: ShopCardProduct) => {
     const reqSeq = ++syncSeqRef.current;
+    sendShopTrackEvent("view_product", {
+      productTitle: `${card.title} (${card.article})`,
+    });
     setDetailLoading(true);
     setLiveSyncDone(false);
     setLiveSyncing(false);
@@ -1293,6 +1359,9 @@ export default function SukoEcommerceShopPage() {
       ];
     });
 
+    sendShopTrackEvent("add_cart", {
+      productTitle: `${activeProduct.title} (${selectedVariant.color} ${selectedVariant.size})`,
+    });
     showToast(`Ditambahkan ke keranjang: ${activeProduct.title} (${selectedVariant.color} • ${selectedVariant.size})`, "success");
     if (openCartAfter) {
       setActiveProduct(null);
@@ -1494,7 +1563,19 @@ export default function SukoEcommerceShopPage() {
     const remainingItems = cart.filter((it) => !checkedSkuSet.has(it.sku));
     setCart(remainingItems);
 
-    // 3. Buka WhatsApp konfirmasi & reset tampilan halaman kembali ke beranda awal
+    // 3. Rekam konversi pesanan ke analitik Super Admin (untuk peta titik pemesan & iklan)
+    sendShopTrackEvent("checkout", {
+      customerName: customerName.trim(),
+      memberNumber: memberNumber.trim(),
+      address: fullAddressStr,
+      shippingMethod: fulfillmentLabel,
+      orderValue: checkedTotalPrice,
+      provinceName: selectedProvinceName,
+      regencyName: selectedRegencyName,
+      districtName: selectedDistrictName,
+    });
+
+    // 4. Buka WhatsApp konfirmasi & reset tampilan halaman kembali ke beranda awal
     window.open(buildWaUrl(waMessage), "_blank", "noopener,noreferrer");
     resetToStoreHome();
 

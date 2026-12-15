@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { ArrowLeft, UserCircle2, LogOut, Search, Activity, PauseCircle, Database, PackagePlus, DollarSign, FileSpreadsheet, ChevronRight, Boxes, TrendingUp, Tag, PackageSearch, Sparkles, RefreshCw, Bot, Trophy, ShieldCheck, ShoppingBag } from "lucide-react";
+import { ArrowLeft, UserCircle2, LogOut, Search, Activity, PauseCircle, Database, PackagePlus, DollarSign, FileSpreadsheet, ChevronRight, Boxes, TrendingUp, Tag, PackageSearch, Sparkles, RefreshCw, Bot, Trophy, ShieldCheck, ShoppingBag, MapPin } from "lucide-react";
 import AnimatedLogoutButton from "@/components/AnimatedLogoutButton";
 import Link from "next/link";
 
@@ -278,6 +278,29 @@ export default function SuperAdminDashboard() {
                 })}
               </div>
             )}
+          </Link>
+
+          <Link
+            href="/super-admin/analitik-shop"
+            className="flex items-center justify-between p-3.5 rounded-2xl border border-blue-200 bg-gradient-to-r from-[#082A6B] via-[#0B3B8C] to-[#0E4DA4] text-white hover:shadow-lg transition-all group"
+          >
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-white/15 border border-white/20 text-sky-200 flex items-center justify-center group-hover:scale-105 transition-transform shrink-0">
+                <MapPin className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <p className="font-black text-white text-sm">Analitik Pengunjung &amp; Peta Iklan /shop</p>
+                  <span className="px-1.5 py-0.5 text-[9px] font-black bg-emerald-400/20 text-emerald-200 border border-emerald-300/30 rounded-md uppercase tracking-wider">
+                    Map Offline • Targeting Ads
+                  </span>
+                </div>
+                <p className="text-[11px] text-blue-100 mt-0.5">
+                  Rekap Device, Lokasi GPS/IP, Titik Pemesan &amp; Rekomendasi Radius Iklan
+                </p>
+              </div>
+            </div>
+            <ChevronRight className="w-5 h-5 text-blue-200 group-hover:text-white group-hover:translate-x-0.5 transition-all shrink-0" />
           </Link>
 
           <Link href="/super-admin/saran-po" className="flex items-center justify-between p-3 rounded-lg border border-slate-100 bg-slate-50 hover:bg-indigo-50 hover:border-indigo-100 transition-all group">
