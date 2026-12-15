@@ -1290,14 +1290,33 @@ def build_weekly_summary_payload(
             "top10HighestStock": _rank(highest),
         }
 
+    def _is_promo_article(art: Dict[str, Any]) -> bool:
+        hp = int(art.get("hargaPromo") or 0)
+        hn = int(art.get("hargaNormal") or 0)
+        if hp > 0 and (hn <= 0 or hp < hn):
+            return True
+        dsk = str(art.get("diskon") or "").strip().lower()
+        if dsk and dsk not in ("-", "0", "0%", "normal", "none", "null", "n/a"):
+            return True
+        return False
+
+    for a in final_articles:
+        a["isPromo"] = _is_promo_article(a)
+
     five_div_articles = [a for a in final_articles if a["division"] in target_div_set]
     division_summaries: List[Dict[str, Any]] = []
     top10_by_division: Dict[str, Dict[str, List[Dict[str, Any]]]] = {}
+    top10_normal_by_division: Dict[str, Dict[str, List[Dict[str, Any]]]] = {}
+    top10_promo_by_division: Dict[str, Dict[str, List[Dict[str, Any]]]] = {}
 
     for div_key, div_label in [("ALL", "Semua 5 Divisi SUKO")] + list(TARGET_DIVISIONS):
         subset = five_div_articles if div_key == "ALL" else [a for a in five_div_articles if a["division"] == div_key]
+        normal_subset = [a for a in subset if not a.get("isPromo")]
+        promo_subset = [a for a in subset if a.get("isPromo")]
         div_prods = [p for p in products if (p["division"] in target_div_set if div_key == "ALL" else p["division"] == div_key)]
         top10_by_division[div_key] = _make_top10(subset)
+        top10_normal_by_division[div_key] = _make_top10(normal_subset)
+        top10_promo_by_division[div_key] = _make_top10(promo_subset)
 
         if div_key != "ALL":
             b_sum = sum(a["baseStock"] for a in subset)
@@ -1308,9 +1327,13 @@ def build_weekly_summary_payload(
                 "division": div_key,
                 "label": div_label,
                 "totalArticles": len(subset),
+                "normalArticles": len(normal_subset),
+                "promoArticles": len(promo_subset),
                 "totalSkus": len(div_prods),
                 "baseStock": b_sum,
                 "currentStock": c_sum,
+                "normalCurrentStock": sum(a["currentStock"] for a in normal_subset),
+                "promoCurrentStock": sum(a["currentStock"] for a in promo_subset),
                 "weekOut": o_sum,
                 "weekIn": i_sum,
                 "netChange": c_sum - b_sum,
@@ -1365,6 +1388,8 @@ def build_weekly_summary_payload(
         "workerTelemetry": worker_telemetry,
         "divisions": division_summaries,
         "top10ByDivision": top10_by_division,
+        "top10NormalByDivision": top10_normal_by_division,
+        "top10PromoByDivision": top10_promo_by_division,
         "weeklyArchive": weekly_archive[:12],
         "articles": five_div_articles,
         "skuMovements": sku_movements_detail,

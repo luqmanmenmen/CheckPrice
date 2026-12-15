@@ -31,11 +31,79 @@ import {
   X,
   Eye,
   ChevronRight,
+  Tag,
+  BadgePercent,
+  Columns2,
 } from "lucide-react";
 
 type DivisionKey = "ALL" | "MEN_CASUAL" | "LADIES_CASUAL" | "KIDS_BOY" | "KIDS_GIRL" | "SUKO_GO";
 type ConcreteDivisionKey = Exclude<DivisionKey, "ALL">;
 type Top10TabKey = "top10Out" | "top10HighestStock" | "top10Critical" | "top10In";
+type PriceSegmentMode = "SPLIT" | "NORMAL" | "PROMO";
+
+function isPromoPriceItem(item: {
+  isPromo?: boolean;
+  hargaNormal?: number | null;
+  hargaPromo?: number | null;
+  diskon?: string | null;
+}): boolean {
+  if (typeof item.isPromo === "boolean") return item.isPromo;
+  const hp = Number(item.hargaPromo || 0);
+  const hn = Number(item.hargaNormal || 0);
+  if (hp > 0 && (hn <= 0 || hp < hn)) return true;
+  const dsk = String(item.diskon || "").trim().toLowerCase();
+  if (dsk && !["-", "0", "0%", "normal", "none", "null", "n/a"].includes(dsk)) return true;
+  return false;
+}
+
+function buildRankedTop10(
+  artList: ArticleMovementItem[],
+  tab: Top10TabKey
+): ArticleMovementItem[] {
+  let list: ArticleMovementItem[] = [];
+  if (tab === "top10Out") {
+    list = artList
+      .filter((a) => a.weekOut > 0)
+      .sort((a, b) => {
+        const pa = a.isBulkPullback ? 1 : 0;
+        const pb = b.isBulkPullback ? 1 : 0;
+        if (pa !== pb) return pa - pb;
+        if (b.weekOut !== a.weekOut) return b.weekOut - a.weekOut;
+        if (b.movedVariantCount !== a.movedVariantCount) return b.movedVariantCount - a.movedVariantCount;
+        if (b.currentStock !== a.currentStock) return b.currentStock - a.currentStock;
+        return a.article.localeCompare(b.article);
+      });
+  } else if (tab === "top10In") {
+    list = artList
+      .filter((a) => a.weekIn > 0)
+      .sort(
+        (a, b) =>
+          b.weekIn - a.weekIn ||
+          b.currentStock - a.currentStock ||
+          a.article.localeCompare(b.article)
+      );
+  } else if (tab === "top10Critical") {
+    list = artList
+      .filter((a) => a.currentStock >= 1 && a.currentStock <= 10)
+      .sort(
+        (a, b) =>
+          b.weekOut - a.weekOut ||
+          a.currentStock - b.currentStock ||
+          b.variantCount - a.variantCount ||
+          a.article.localeCompare(b.article)
+      );
+  } else {
+    list = artList
+      .filter((a) => a.currentStock > 0)
+      .sort(
+        (a, b) =>
+          b.currentStock - a.currentStock ||
+          b.weekOut - a.weekOut ||
+          a.article.localeCompare(b.article)
+      );
+  }
+  return list.slice(0, 10).map((item, idx) => ({ ...item, rank: idx + 1 }));
+}
 
 interface ArticleMovementItem {
   rank?: number;
@@ -49,6 +117,7 @@ interface ArticleMovementItem {
   hargaNormal: number;
   hargaPromo?: number | null;
   diskon?: string | null;
+  isPromo?: boolean;
   variantCount: number;
   minusVariantCount?: number;
   isNewArrival?: boolean;
@@ -309,6 +378,8 @@ export default function PergerakanStokDashboardPage() {
   const [boardLayout, setBoardLayout] = useState<"multi-board" | "single-focus">("multi-board");
   const [selectedDivision, setSelectedDivision] = useState<DivisionKey>("ALL");
   const [top10Tab, setTop10Tab] = useState<Top10TabKey>("top10Out");
+  const [priceSegment, setPriceSegment] = useState<PriceSegmentMode>("SPLIT");
+  const [tablePriceFilter, setTablePriceFilter] = useState<"all" | "normal" | "promo">("all");
   const [pingMode, setPingMode] = useState<"hybrid" | "per-sku">("hybrid");
   const [workerCount, setWorkerCount] = useState<number>(50);
 
@@ -630,11 +701,62 @@ export default function PergerakanStokDashboardPage() {
       .sort((a, b) => b.totalCurrent - a.totalCurrent || a.color.localeCompare(b.color));
   }, [inspectedArticle, allHydratedSkus]);
 
+  // Pembagian Top 10 Normal Price vs Top 10 Produk Promo per Divisi (pakai hasil Python jika ada, atau hitung identik dari summary.articles)
+  const segmentedTop10 = useMemo(() => {
+    const rawArts: ArticleMovementItem[] = summary?.articles || [];
+    const divKeys: DivisionKey[] = [
+      "ALL",
+      "MEN_CASUAL",
+      "LADIES_CASUAL",
+      "KIDS_BOY",
+      "KIDS_GIRL",
+      "SUKO_GO",
+    ];
+    const normalByDiv: Record<string, ArticleMovementItem[]> = {};
+    const promoByDiv: Record<string, ArticleMovementItem[]> = {};
+    const countsByDiv: Record<
+      string,
+      {
+        normalArticles: number;
+        promoArticles: number;
+        normalStock: number;
+        promoStock: number;
+        normalOut: number;
+        promoOut: number;
+      }
+    > = {};
+
+    for (const dk of divKeys) {
+      const sub = dk === "ALL" ? rawArts : rawArts.filter((a) => a.division === dk);
+      const normSub = sub.filter((a) => !isPromoPriceItem(a));
+      const promSub = sub.filter((a) => isPromoPriceItem(a));
+
+      countsByDiv[dk] = {
+        normalArticles: normSub.length,
+        promoArticles: promSub.length,
+        normalStock: normSub.reduce((acc, x) => acc + Number(x.currentStock || 0), 0),
+        promoStock: promSub.reduce((acc, x) => acc + Number(x.currentStock || 0), 0),
+        normalOut: normSub.reduce((acc, x) => acc + Number(x.weekOut || 0), 0),
+        promoOut: promSub.reduce((acc, x) => acc + Number(x.weekOut || 0), 0),
+      };
+
+      const pyNormal = summary?.top10NormalByDivision?.[dk]?.[top10Tab];
+      const pyPromo = summary?.top10PromoByDivision?.[dk]?.[top10Tab];
+      normalByDiv[dk] = Array.isArray(pyNormal) ? pyNormal : buildRankedTop10(normSub, top10Tab);
+      promoByDiv[dk] = Array.isArray(pyPromo) ? pyPromo : buildRankedTop10(promSub, top10Tab);
+    }
+
+    return { normalByDiv, promoByDiv, countsByDiv };
+  }, [summary, top10Tab]);
+
   const filteredArticles: ArticleMovementItem[] = useMemo(() => {
     const raw: ArticleMovementItem[] = summary?.articles || [];
     const q = search.trim().toLowerCase();
     return raw.filter((a) => {
       if (selectedDivision !== "ALL" && a.division !== selectedDivision) return false;
+      const promoFlag = isPromoPriceItem(a);
+      if (tablePriceFilter === "normal" && promoFlag) return false;
+      if (tablePriceFilter === "promo" && !promoFlag) return false;
       if (statusFilter === "out" && a.weekOut <= 0) return false;
       if (statusFilter === "in" && a.weekIn <= 0) return false;
       if (statusFilter === "critical" && !(a.currentStock >= 1 && a.currentStock <= 10)) return false;
@@ -646,12 +768,15 @@ export default function PergerakanStokDashboardPage() {
       }
       return true;
     });
-  }, [summary, selectedDivision, statusFilter, search]);
+  }, [summary, selectedDivision, tablePriceFilter, statusFilter, search]);
 
   const filteredSkus: SkuMovementItem[] = useMemo(() => {
     const q = search.trim().toLowerCase();
     return allHydratedSkus.filter((s) => {
       if (selectedDivision !== "ALL" && s.division !== selectedDivision) return false;
+      const promoFlag = isPromoPriceItem(s);
+      if (tablePriceFilter === "normal" && promoFlag) return false;
+      if (tablePriceFilter === "promo" && !promoFlag) return false;
       if (statusFilter === "out" && s.weekOut <= 0) return false;
       if (statusFilter === "in" && s.weekIn <= 0) return false;
       if (statusFilter === "critical" && !(s.currentStock >= 1 && s.currentStock <= 5)) return false;
@@ -663,7 +788,7 @@ export default function PergerakanStokDashboardPage() {
       }
       return true;
     });
-  }, [allHydratedSkus, selectedDivision, statusFilter, search]);
+  }, [allHydratedSkus, selectedDivision, tablePriceFilter, statusFilter, search]);
 
   const activeList = detailTab === "articles" ? filteredArticles : filteredSkus;
   const totalPages = Math.max(1, Math.ceil(activeList.length / PAGE_SIZE));
@@ -671,7 +796,7 @@ export default function PergerakanStokDashboardPage() {
 
   useEffect(() => {
     setPage(1);
-  }, [selectedDivision, statusFilter, search, detailTab]);
+  }, [selectedDivision, tablePriceFilter, statusFilter, search, detailTab]);
 
   const handleSelectDivision = (div: DivisionKey) => {
     setSelectedDivision(div);
@@ -698,6 +823,7 @@ export default function PergerakanStokDashboardPage() {
         "Masuk Mingguan (+)",
         "Selisih Bersih",
         "Status Baru",
+        "Tipe Harga",
         "Harga Normal",
         "Harga Promo",
       ];
@@ -714,6 +840,7 @@ export default function PergerakanStokDashboardPage() {
         s.weekIn,
         s.netChange,
         s.isNewArrival ? "NEW ARRIVAL" : "EXISTING",
+        isPromoPriceItem(s) ? "PROMO" : "NORMAL PRICE",
         s.hargaNormal,
         s.hargaPromo || "",
       ]);
@@ -741,6 +868,7 @@ export default function PergerakanStokDashboardPage() {
       "Masuk Mingguan (+)",
       "Selisih Bersih",
       "Catatan",
+      "Tipe Harga",
       "Harga Normal",
       "Harga Promo",
     ];
@@ -756,6 +884,7 @@ export default function PergerakanStokDashboardPage() {
       a.weekIn,
       a.netChange,
       a.isBulkPullback ? "INDIKASI PULLBACK GUDANG" : a.isNewArrival ? "NEW ARRIVAL" : "ORGANIK",
+      isPromoPriceItem(a) ? "PROMO" : "NORMAL PRICE",
       a.hargaNormal,
       a.hargaPromo || "",
     ]);
@@ -1401,134 +1530,492 @@ export default function PergerakanStokDashboardPage() {
                 </div>
               </div>
 
-              {/* Strip Pemilih Divisi: Semua Papan Berdampingan vs Fokus 1 Divisi */}
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => handleSelectDivision("ALL")}
-                    className={`px-3.5 py-2 rounded-xl text-xs font-black border flex items-center gap-1.5 transition-all cursor-pointer ${
-                      selectedDivision === "ALL" && boardLayout === "multi-board"
-                        ? "bg-slate-900 text-white border-slate-900 shadow-xs"
-                        : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
-                    }`}
-                  >
-                    <LayoutGrid className="w-3.5 h-3.5" />
-                    Semua Papan Per Divisi (5)
-                  </button>
+              {/* Strip Pemilih Divisi + Pemisah Segmen Harga (Normal Price vs Promo) */}
+              <div className="flex flex-col gap-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleSelectDivision("ALL")}
+                      className={`px-3.5 py-2 rounded-xl text-xs font-black border flex items-center gap-1.5 transition-all cursor-pointer ${
+                        selectedDivision === "ALL" && boardLayout === "multi-board"
+                          ? "bg-slate-900 text-white border-slate-900 shadow-xs"
+                          : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
+                      }`}
+                    >
+                      <LayoutGrid className="w-3.5 h-3.5" />
+                      Semua Papan Per Divisi (5)
+                    </button>
 
-                  {DIVISION_CONFIGS.map((cfg) => {
-                    const dStat = divisions.find((d) => d.division === cfg.key);
-                    const isFocused = selectedDivision === cfg.key;
-                    return (
-                      <button
-                        key={cfg.key}
-                        type="button"
-                        onClick={() => handleSelectDivision(cfg.key)}
-                        className={`px-3 py-2 rounded-xl text-xs font-extrabold border transition-all cursor-pointer flex items-center gap-1.5 ${
-                          isFocused
-                            ? `bg-gradient-to-r ${cfg.headerBg} text-white border-transparent shadow-xs`
-                            : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
-                        }`}
-                      >
-                        <span>{cfg.label}</span>
-                        <span
-                          className={`text-[10px] px-1.5 py-0.2 rounded-md font-mono ${
-                            isFocused ? "bg-white/20 text-white" : "bg-slate-100 text-slate-500"
+                    {DIVISION_CONFIGS.map((cfg) => {
+                      const dStat = divisions.find((d) => d.division === cfg.key);
+                      const isFocused = selectedDivision === cfg.key;
+                      return (
+                        <button
+                          key={cfg.key}
+                          type="button"
+                          onClick={() => handleSelectDivision(cfg.key)}
+                          className={`px-3 py-2 rounded-xl text-xs font-extrabold border transition-all cursor-pointer flex items-center gap-1.5 ${
+                            isFocused
+                              ? `bg-gradient-to-r ${cfg.headerBg} text-white border-transparent shadow-xs`
+                              : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
                           }`}
                         >
-                          {formatNumber(dStat?.totalArticles || 0)}
-                        </span>
-                      </button>
-                    );
-                  })}
+                          <span>{cfg.label}</span>
+                          <span
+                            className={`text-[10px] px-1.5 py-0.2 rounded-md font-mono ${
+                              isFocused ? "bg-white/20 text-white" : "bg-slate-100 text-slate-500"
+                            }`}
+                          >
+                            {formatNumber(dStat?.totalArticles || 0)}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
+
+                {/* Switcher Segmen Harga: Pisah 2 (Normal Price + Promo) / Normal Price Saja / Produk Promo Saja */}
+                {(() => {
+                  const activeCounts = segmentedTop10.countsByDiv[selectedDivision] || {
+                    normalArticles: 0,
+                    promoArticles: 0,
+                    normalStock: 0,
+                    promoStock: 0,
+                    normalOut: 0,
+                    promoOut: 0,
+                  };
+                  return (
+                    <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-2xl bg-slate-50 border border-slate-200/80">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setPriceSegment("SPLIT")}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-black border flex items-center gap-1.5 transition-all cursor-pointer ${
+                            priceSegment === "SPLIT"
+                              ? "bg-slate-900 text-white border-slate-900 shadow-xs"
+                              : "bg-white text-slate-700 border-slate-200 hover:bg-slate-100"
+                          }`}
+                        >
+                          <Columns2 className="w-3.5 h-3.5" />
+                          <span>Pisah 2: Normal Price + Promo</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPriceSegment("NORMAL")}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-black border flex items-center gap-1.5 transition-all cursor-pointer ${
+                            priceSegment === "NORMAL"
+                              ? "bg-blue-700 text-white border-blue-700 shadow-xs"
+                              : "bg-white text-blue-800 border-blue-200 hover:bg-blue-50"
+                          }`}
+                        >
+                          <Tag className="w-3.5 h-3.5" />
+                          <span>Normal Price Saja</span>
+                          <span
+                            className={`text-[10px] px-1.5 rounded-md font-mono ${
+                              priceSegment === "NORMAL" ? "bg-white/20 text-white" : "bg-blue-100 text-blue-800"
+                            }`}
+                          >
+                            {formatNumber(activeCounts.normalArticles)} Art
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPriceSegment("PROMO")}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-black border flex items-center gap-1.5 transition-all cursor-pointer ${
+                            priceSegment === "PROMO"
+                              ? "bg-rose-600 text-white border-rose-600 shadow-xs"
+                              : "bg-white text-rose-700 border-rose-200 hover:bg-rose-50"
+                          }`}
+                        >
+                          <BadgePercent className="w-3.5 h-3.5" />
+                          <span>Produk Promo Saja</span>
+                          <span
+                            className={`text-[10px] px-1.5 rounded-md font-mono ${
+                              priceSegment === "PROMO" ? "bg-white/20 text-white" : "bg-rose-100 text-rose-700"
+                            }`}
+                          >
+                            {formatNumber(activeCounts.promoArticles)} Art
+                          </span>
+                        </button>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold text-slate-600">
+                        <span className="px-2.5 py-1 rounded-lg bg-blue-50 border border-blue-200 text-blue-800">
+                          Normal: <strong>{formatNumber(activeCounts.normalStock)} pcs</strong>
+                        </span>
+                        <span className="px-2.5 py-1 rounded-lg bg-rose-50 border border-rose-200 text-rose-700">
+                          Promo: <strong>{formatNumber(activeCounts.promoStock)} pcs</strong>
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* ================================================================
-                  MODE 1: PAPAN TOP 10 BERDAMPINGAN PER DIVISI (MEN, LADIES, BOY, GIRL, SUKO GO)
+                  MODE 1: PAPAN TOP 10 BERDAMPINGAN PER DIVISI (DIPISAH NORMAL PRICE & PROMO)
                  ================================================================ */}
               {boardLayout === "multi-board" && selectedDivision === "ALL" ? (
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mt-1">
-                  {DIVISION_CONFIGS.map((cfg) => {
-                    const dStat = divisions.find((d) => d.division === cfg.key);
-                    const divList: ArticleMovementItem[] =
-                      summary?.top10ByDivision?.[cfg.key]?.[top10Tab] || [];
+                <div className="flex flex-col gap-6 mt-1">
+                  {(priceSegment === "SPLIT"
+                    ? (["NORMAL", "PROMO"] as const)
+                    : priceSegment === "NORMAL"
+                      ? (["NORMAL"] as const)
+                      : (["PROMO"] as const)
+                  ).map((seg) => {
+                    const isPromoSeg = seg === "PROMO";
+                    const segTotals = segmentedTop10.countsByDiv["ALL"] || {
+                      normalArticles: 0,
+                      promoArticles: 0,
+                      normalStock: 0,
+                      promoStock: 0,
+                      normalOut: 0,
+                      promoOut: 0,
+                    };
+
+                    return (
+                      <div key={seg} className="flex flex-col gap-3">
+                        {/* Header Seksi: Normal Price vs Produk Promo */}
+                        <div
+                          className={`rounded-2xl px-4 py-3 border flex flex-wrap items-center justify-between gap-2 ${
+                            isPromoSeg
+                              ? "bg-gradient-to-r from-rose-50 via-white to-amber-50/70 border-rose-200"
+                              : "bg-gradient-to-r from-blue-50 via-white to-indigo-50/70 border-blue-200"
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5">
+                            <div
+                              className={`w-8 h-8 rounded-xl flex items-center justify-center text-white shrink-0 ${
+                                isPromoSeg ? "bg-rose-600" : "bg-blue-700"
+                              }`}
+                            >
+                              {isPromoSeg ? <BadgePercent className="w-4 h-4" /> : <Tag className="w-4 h-4" />}
+                            </div>
+                            <div>
+                              <h3
+                                className={`text-sm font-black tracking-tight ${
+                                  isPromoSeg ? "text-rose-900" : "text-blue-950"
+                                }`}
+                              >
+                                {isPromoSeg
+                                  ? "Top 10 PRODUK PROMO — Per Divisi SUKO"
+                                  : "Top 10 NORMAL PRICE (Fokus Utama) — Per Divisi SUKO"}
+                              </h3>
+                              <p className="text-[11px] text-slate-600">
+                                {isPromoSeg
+                                  ? `${formatNumber(segTotals.promoArticles)} Artikel Promo • Stok Live ${formatNumber(segTotals.promoStock)} pcs • Keluar -${formatNumber(segTotals.promoOut)} pcs`
+                                  : `${formatNumber(segTotals.normalArticles)} Artikel Harga Normal • Stok Live ${formatNumber(segTotals.normalStock)} pcs • Keluar -${formatNumber(segTotals.normalOut)} pcs`}
+                              </p>
+                            </div>
+                          </div>
+                          <span
+                            className={`px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider ${
+                              isPromoSeg
+                                ? "bg-rose-100 text-rose-700 border border-rose-200"
+                                : "bg-blue-100 text-blue-800 border border-blue-200"
+                            }`}
+                          >
+                            {isPromoSeg ? "Khusus Harga Promo" : "Khusus Normal Price"}
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                          {DIVISION_CONFIGS.map((cfg) => {
+                            const divCnt = segmentedTop10.countsByDiv[cfg.key] || {
+                              normalArticles: 0,
+                              promoArticles: 0,
+                              normalStock: 0,
+                              promoStock: 0,
+                              normalOut: 0,
+                              promoOut: 0,
+                            };
+                            const divList: ArticleMovementItem[] = isPromoSeg
+                              ? segmentedTop10.promoByDiv[cfg.key] || []
+                              : segmentedTop10.normalByDiv[cfg.key] || [];
+
+                            return (
+                              <div
+                                key={`${seg}-${cfg.key}`}
+                                className="rounded-2xl border border-slate-200/90 bg-white overflow-hidden flex flex-col shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
+                              >
+                                {/* Header Divisi */}
+                                <div
+                                  className={`bg-gradient-to-r ${cfg.headerBg} px-4 py-3 text-white flex items-center justify-between gap-2`}
+                                >
+                                  <div>
+                                    <div className="flex items-center gap-2 flex-wrap">
+                                      <h4 className="text-sm sm:text-base font-black tracking-tight">
+                                        Top 10 {cfg.label}
+                                      </h4>
+                                      <span
+                                        className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
+                                          isPromoSeg
+                                            ? "bg-rose-950/35 text-amber-200 border border-amber-300/40"
+                                            : "bg-white/25 text-white border border-white/30"
+                                        }`}
+                                      >
+                                        {isPromoSeg ? "PROMO" : "NORMAL PRICE"}
+                                      </span>
+                                    </div>
+                                    <p className="text-[11px] text-white/85 mt-0.5">
+                                      {isPromoSeg
+                                        ? `${formatNumber(divCnt.promoArticles)} Art Promo • Live ${formatNumber(divCnt.promoStock)} pcs • Keluar -${formatNumber(divCnt.promoOut)}`
+                                        : `${formatNumber(divCnt.normalArticles)} Art Normal • Live ${formatNumber(divCnt.normalStock)} pcs • Keluar -${formatNumber(divCnt.normalOut)}`}
+                                    </p>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSelectDivision(cfg.key)}
+                                    className="px-2.5 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-[11px] font-bold flex items-center gap-1 transition-colors cursor-pointer shrink-0"
+                                    title={`Fokus penuh ke ${cfg.label}`}
+                                  >
+                                    <Maximize2 className="w-3 h-3" />
+                                    <span>Fokus</span>
+                                  </button>
+                                </div>
+
+                                {/* Isi 10 Peringkat Divisi */}
+                                {divList.length === 0 ? (
+                                  <div className="p-7 text-center flex flex-col items-center justify-center gap-2 flex-1 bg-slate-50/50">
+                                    <Clock className="w-6 h-6 text-slate-400" />
+                                    <p className="text-xs font-bold text-slate-700">
+                                      {kpis?.isBaseStage && top10Tab === "top10Out"
+                                        ? `Base Data ${cfg.label} (${isPromoSeg ? "Promo" : "Normal Price"}) sudah terkunci hari ini.`
+                                        : `Belum ada produk ${isPromoSeg ? "Promo" : "Normal Price"} pada tab ini di ${cfg.label}.`}
+                                    </p>
+                                    {kpis?.isBaseStage && top10Tab === "top10Out" && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setTop10Tab("top10HighestStock")}
+                                        className="mt-1 px-3 py-1.5 rounded-xl bg-slate-900 text-white text-[11px] font-bold cursor-pointer"
+                                      >
+                                        Lihat Top 10 Stok Terbanyak →
+                                      </button>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <div className="divide-y divide-slate-100">
+                                    {divList.map((item, idx) => {
+                                      const rank = item.rank || idx + 1;
+                                      const badgeRank =
+                                        rank === 1
+                                          ? "bg-amber-400 text-amber-950 ring-2 ring-amber-200"
+                                          : rank === 2
+                                            ? "bg-slate-300 text-slate-900"
+                                            : rank === 3
+                                              ? "bg-orange-300 text-orange-950"
+                                              : "bg-slate-100 text-slate-600";
+
+                                      return (
+                                        <button
+                                          key={`${seg}-${cfg.key}-${item.article}-${rank}`}
+                                          type="button"
+                                          onClick={() => setInspectedArticle(item)}
+                                          className="w-full text-left px-3.5 py-2.5 hover:bg-slate-50 transition-colors flex items-center gap-3 group cursor-pointer"
+                                        >
+                                          <div
+                                            className={`w-7 h-7 rounded-lg font-black text-[11px] flex items-center justify-center shrink-0 ${badgeRank}`}
+                                          >
+                                            #{rank}
+                                          </div>
+
+                                          <SafeProductThumb
+                                            src={item.imageUrl}
+                                            alt={item.description}
+                                            sizeClass="w-10 h-12"
+                                            iconClass="w-4 h-4 text-slate-300"
+                                          />
+
+                                          <div className="flex-1 min-w-0">
+                                            <div className="flex items-center gap-1.5 flex-wrap">
+                                              <span className="font-mono text-[10px] font-black text-slate-700 bg-slate-100 border border-slate-200 px-1.5 py-0.2 rounded">
+                                                {item.article}
+                                              </span>
+                                              <span className="text-[10px] text-slate-400 font-semibold">
+                                                {item.variantCount} SKU
+                                              </span>
+                                              {isPromoSeg ? (
+                                                <span className="text-[9px] font-black px-1.5 py-0.2 rounded bg-rose-100 text-rose-700">
+                                                  {item.diskon || "PROMO"}
+                                                </span>
+                                              ) : (
+                                                <span className="text-[9px] font-black px-1.5 py-0.2 rounded bg-blue-50 text-blue-700 border border-blue-100">
+                                                  NORMAL
+                                                </span>
+                                              )}
+                                              {item.isNewArrival && (
+                                                <span className="text-[9px] font-black px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800">
+                                                  BARU
+                                                </span>
+                                              )}
+                                              {item.isBulkPullback && (
+                                                <span className="text-[9px] font-black px-1.5 py-0.2 rounded bg-amber-100 text-amber-800">
+                                                  ⚠️ Pullback
+                                                </span>
+                                              )}
+                                            </div>
+                                            <p className="text-xs font-bold text-slate-800 truncate mt-0.5 group-hover:text-indigo-700">
+                                              {item.description}
+                                            </p>
+                                            <p className="text-[10px] text-slate-500 mt-0.5 tabular-nums flex flex-wrap items-center gap-1">
+                                              <span>
+                                                Base <strong>{formatNumber(item.baseStock)}</strong> → Live{" "}
+                                                <strong className="text-slate-800">
+                                                  {formatNumber(item.currentStock)} pcs
+                                                </strong>
+                                              </span>
+                                              {item.hargaNormal > 0 && (
+                                                <span>
+                                                  •{" "}
+                                                  {isPromoSeg &&
+                                                  item.hargaPromo &&
+                                                  item.hargaPromo < item.hargaNormal ? (
+                                                    <>
+                                                      <strong className="text-rose-600">
+                                                        {formatRupiah(item.hargaPromo)}
+                                                      </strong>{" "}
+                                                      <span className="line-through text-slate-400">
+                                                        {formatRupiah(item.hargaNormal)}
+                                                      </span>
+                                                    </>
+                                                  ) : (
+                                                    <strong className="text-slate-700">
+                                                      {formatRupiah(item.hargaNormal)}
+                                                    </strong>
+                                                  )}
+                                                </span>
+                                              )}
+                                            </p>
+                                          </div>
+
+                                          <div className="flex items-center gap-1.5 shrink-0">
+                                            {renderMetricBadge(item)}
+                                            <ChevronRight className="w-4 h-4 text-slate-300 group-hover:text-slate-600" />
+                                          </div>
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                /* ================================================================
+                   MODE 2: FOKUS PENUH 1 DIVISI PILIHAN (BERDAMPINGAN NORMAL VS PROMO)
+                   ================================================================ */
+                <div
+                  className={
+                    priceSegment === "SPLIT"
+                      ? "grid grid-cols-1 xl:grid-cols-2 gap-4"
+                      : "flex flex-col gap-3"
+                  }
+                >
+                  {(priceSegment === "SPLIT"
+                    ? (["NORMAL", "PROMO"] as const)
+                    : priceSegment === "NORMAL"
+                      ? (["NORMAL"] as const)
+                      : (["PROMO"] as const)
+                  ).map((seg) => {
+                    const isPromoSeg = seg === "PROMO";
+                    const focusList: ArticleMovementItem[] = isPromoSeg
+                      ? segmentedTop10.promoByDiv[selectedDivision] || []
+                      : segmentedTop10.normalByDiv[selectedDivision] || [];
+                    const divCnt = segmentedTop10.countsByDiv[selectedDivision] || {
+                      normalArticles: 0,
+                      promoArticles: 0,
+                      normalStock: 0,
+                      promoStock: 0,
+                      normalOut: 0,
+                      promoOut: 0,
+                    };
 
                     return (
                       <div
-                        key={cfg.key}
-                        className="rounded-2xl border border-slate-200/90 bg-white overflow-hidden flex flex-col shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
+                        key={`focus-${seg}`}
+                        className={`rounded-2xl border overflow-hidden flex flex-col bg-white ${
+                          isPromoSeg ? "border-rose-200" : "border-blue-200"
+                        }`}
                       >
-                        {/* Header Divisi */}
-                        <div className={`bg-gradient-to-r ${cfg.headerBg} px-4 py-3.5 text-white flex items-center justify-between gap-2`}>
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <h3 className="text-sm sm:text-base font-black tracking-tight">
-                                Top 10 {cfg.label}
+                        <div
+                          className={`px-4 py-3 flex items-center justify-between gap-2 text-white ${
+                            isPromoSeg
+                              ? "bg-gradient-to-r from-rose-600 to-amber-600"
+                              : "bg-gradient-to-r from-[#082A6B] to-[#0E4DA4]"
+                          }`}
+                        >
+                          <div className="flex items-center gap-2">
+                            {isPromoSeg ? <BadgePercent className="w-4 h-4" /> : <Tag className="w-4 h-4" />}
+                            <div>
+                              <h3 className="text-sm font-black">
+                                {isPromoSeg
+                                  ? `Top 10 PRODUK PROMO — ${activeDivStats?.label}`
+                                  : `Top 10 NORMAL PRICE — ${activeDivStats?.label}`}
                               </h3>
-                              <span className="px-2 py-0.5 rounded-full bg-white/20 text-[10px] font-extrabold">
-                                {formatNumber(dStat?.totalArticles || 0)} Art • {formatNumber(dStat?.totalSkus || 0)} SKU
-                              </span>
+                              <p className="text-[11px] text-white/85">
+                                {isPromoSeg
+                                  ? `${formatNumber(divCnt.promoArticles)} Artikel Promo • Live ${formatNumber(divCnt.promoStock)} pcs`
+                                  : `${formatNumber(divCnt.normalArticles)} Artikel Normal • Live ${formatNumber(divCnt.normalStock)} pcs`}
+                              </p>
                             </div>
-                            <p className="text-[11px] text-white/85 mt-0.5">
-                              Stok Live: <strong>{formatNumber(dStat?.currentStock || 0)} pcs</strong> • Keluar:{" "}
-                              <strong>-{formatNumber(dStat?.weekOut || 0)}</strong> • Masuk:{" "}
-                              <strong>+{formatNumber(dStat?.weekIn || 0)}</strong>
-                            </p>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => handleSelectDivision(cfg.key)}
-                            className="px-2.5 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-[11px] font-bold flex items-center gap-1 transition-colors cursor-pointer shrink-0"
-                            title={`Fokus penuh ke ${cfg.label}`}
-                          >
-                            <Maximize2 className="w-3 h-3" />
-                            <span>Fokus</span>
-                          </button>
                         </div>
 
-                        {/* Isi 10 Peringkat Divisi */}
-                        {divList.length === 0 ? (
-                          <div className="p-8 text-center flex flex-col items-center justify-center gap-2 flex-1 bg-slate-50/50">
-                            <Clock className="w-6 h-6 text-slate-400" />
-                            <p className="text-xs font-bold text-slate-700">
-                              {kpis?.isBaseStage
-                                ? `Base Data ${cfg.label} (${formatNumber(dStat?.baseStock)} pcs) sudah terkunci hari ini.`
-                                : `Belum ada pergerakan pada tab ini di ${cfg.label}.`}
+                        {focusList.length === 0 ? (
+                          <div className="p-10 text-center flex flex-col items-center gap-2 bg-slate-50/60">
+                            <AlertTriangle className="w-6 h-6 text-amber-500" />
+                            <p className="text-xs sm:text-sm font-bold text-slate-800">
+                              {kpis?.isBaseStage && top10Tab === "top10Out"
+                                ? `Base Data ${activeDivStats?.label} (${isPromoSeg ? "Promo" : "Normal Price"}) sudah terkunci hari ini.`
+                                : `Belum ada artikel ${isPromoSeg ? "Produk Promo" : "Normal Price"} pada kategori ini.`}
                             </p>
                             {kpis?.isBaseStage && top10Tab === "top10Out" && (
                               <button
                                 type="button"
                                 onClick={() => setTop10Tab("top10HighestStock")}
-                                className="mt-1 px-3 py-1.5 rounded-xl bg-slate-900 text-white text-[11px] font-bold cursor-pointer"
+                                className="mt-1 px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold cursor-pointer"
                               >
-                                Lihat Top 10 Stok Terbanyak {cfg.label} →
+                                Tampilkan Top 10 Stok Terbanyak Sekarang
                               </button>
                             )}
                           </div>
                         ) : (
-                          <div className="divide-y divide-slate-100">
-                            {divList.map((item, idx) => {
+                          <div
+                            className={
+                              priceSegment === "SPLIT"
+                                ? "divide-y divide-slate-100"
+                                : "grid grid-cols-1 md:grid-cols-2 gap-3 p-3.5"
+                            }
+                          >
+                            {focusList.map((item, idx) => {
                               const rank = item.rank || idx + 1;
-                              const badgeRank =
+                              const rankColor =
                                 rank === 1
-                                  ? "bg-amber-400 text-amber-950 ring-2 ring-amber-200"
+                                  ? "bg-amber-400 text-amber-950"
                                   : rank === 2
-                                  ? "bg-slate-300 text-slate-900"
-                                  : rank === 3
-                                  ? "bg-orange-300 text-orange-950"
-                                  : "bg-slate-100 text-slate-600";
-
+                                    ? "bg-slate-300 text-slate-900"
+                                    : rank === 3
+                                      ? "bg-orange-300 text-orange-950"
+                                      : "bg-slate-100 text-slate-700";
                               return (
                                 <button
-                                  key={`${cfg.key}-${item.article}-${rank}`}
+                                  key={`focus-${seg}-${item.division}-${item.article}-${rank}`}
                                   type="button"
                                   onClick={() => setInspectedArticle(item)}
-                                  className="w-full text-left px-3.5 py-2.5 hover:bg-slate-50 transition-colors flex items-center gap-3 group cursor-pointer"
+                                  className={`text-left flex items-center gap-3 p-3 transition-all group cursor-pointer ${
+                                    priceSegment === "SPLIT"
+                                      ? "w-full hover:bg-slate-50"
+                                      : "rounded-2xl border border-slate-200 bg-white hover:border-slate-400 hover:shadow-sm"
+                                  }`}
                                 >
                                   <div
-                                    className={`w-7 h-7 rounded-lg font-black text-[11px] flex items-center justify-center shrink-0 ${badgeRank}`}
+                                    className={`w-8 h-8 rounded-xl font-black text-xs flex items-center justify-center shrink-0 ${rankColor}`}
                                   >
                                     #{rank}
                                   </div>
@@ -1536,44 +2023,60 @@ export default function PergerakanStokDashboardPage() {
                                   <SafeProductThumb
                                     src={item.imageUrl}
                                     alt={item.description}
-                                    sizeClass="w-10 h-12"
-                                    iconClass="w-4 h-4 text-slate-300"
+                                    sizeClass="w-11 h-14"
+                                    iconClass="w-5 h-5 text-slate-400"
                                   />
 
                                   <div className="flex-1 min-w-0">
-                                    <div className="flex items-center gap-1.5">
-                                      <span className="font-mono text-[10px] font-black text-slate-700 bg-slate-100 border border-slate-200 px-1.5 py-0.2 rounded">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span className="font-mono text-[10px] font-black bg-slate-900 text-white px-1.5 py-0.5 rounded">
                                         {item.article}
                                       </span>
                                       <span className="text-[10px] text-slate-400 font-semibold">
-                                        {item.variantCount} SKU
+                                        {item.variantCount} SKU ({item.colors?.length || 1} warna)
                                       </span>
-                                      {item.isNewArrival && (
-                                        <span className="text-[9px] font-black px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800">
-                                          BARU
+                                      {isPromoSeg ? (
+                                        <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-rose-100 text-rose-700">
+                                          {item.diskon || "PROMO"}
                                         </span>
-                                      )}
-                                      {item.isBulkPullback && (
-                                        <span className="text-[9px] font-black px-1.5 py-0.2 rounded bg-amber-100 text-amber-800">
-                                          ⚠️ Pullback
+                                      ) : (
+                                        <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200">
+                                          NORMAL PRICE
                                         </span>
                                       )}
                                     </div>
-                                    <p className="text-xs font-bold text-slate-800 truncate mt-0.5 group-hover:text-indigo-700">
+                                    <p className="text-xs sm:text-sm font-black text-slate-900 truncate mt-1 group-hover:text-indigo-700">
                                       {item.description}
                                     </p>
-                                    <p className="text-[10px] text-slate-500 mt-0.5 tabular-nums">
-                                      Base <strong>{formatNumber(item.baseStock)}</strong> → Live{" "}
-                                      <strong className="text-slate-800">{formatNumber(item.currentStock)} pcs</strong>
-                                      {item.hargaNormal > 0
-                                        ? ` • ${formatRupiah(item.hargaPromo || item.hargaNormal)}`
-                                        : ""}
-                                    </p>
+                                    <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[11px] text-slate-500">
+                                      <span>
+                                        Base <strong className="text-slate-700">{formatNumber(item.baseStock)}</strong> → Live{" "}
+                                        <strong className="text-slate-900">{formatNumber(item.currentStock)} pcs</strong>
+                                      </span>
+                                      {item.hargaNormal > 0 && (
+                                        <span>
+                                          •{" "}
+                                          {isPromoSeg && item.hargaPromo && item.hargaPromo < item.hargaNormal ? (
+                                            <>
+                                              <strong className="text-rose-600">{formatRupiah(item.hargaPromo)}</strong>{" "}
+                                              <span className="line-through text-slate-400">
+                                                {formatRupiah(item.hargaNormal)}
+                                              </span>
+                                            </>
+                                          ) : (
+                                            <strong className="text-slate-700">{formatRupiah(item.hargaNormal)}</strong>
+                                          )}
+                                        </span>
+                                      )}
+                                    </div>
                                   </div>
 
-                                  <div className="flex items-center gap-1.5 shrink-0">
+                                  <div className="flex flex-col items-end gap-1 shrink-0">
                                     {renderMetricBadge(item)}
-                                    <ChevronRight className="w-4 h-4 text-slate-300 group-hover:text-slate-600" />
+                                    <span className="text-[10px] font-bold text-indigo-600 flex items-center gap-0.5 opacity-80 group-hover:opacity-100">
+                                      <Eye className="w-3 h-3" />
+                                      Cek SKU
+                                    </span>
                                   </div>
                                 </button>
                               );
@@ -1583,114 +2086,6 @@ export default function PergerakanStokDashboardPage() {
                       </div>
                     );
                   })}
-                </div>
-              ) : (
-                /* ================================================================
-                   MODE 2: FOKUS PENUH 1 DIVISI PILIHAN
-                   ================================================================ */
-                <div>
-                  {(() => {
-                    const focusList: ArticleMovementItem[] =
-                      summary?.top10ByDivision?.[selectedDivision]?.[top10Tab] || [];
-                    if (focusList.length === 0) {
-                      return (
-                        <div className="rounded-2xl bg-slate-50 border border-dashed border-slate-200 p-10 text-center flex flex-col items-center gap-2">
-                          <AlertTriangle className="w-7 h-7 text-amber-500" />
-                          <p className="text-sm font-bold text-slate-800">
-                            {kpis?.isBaseStage
-                              ? `Base Data ${activeDivStats?.label} (${formatNumber(activeDivStats?.baseStock)} pcs) sudah terkunci hari ini.`
-                              : `Belum ada artikel pada kategori ini untuk ${activeDivStats?.label}.`}
-                          </p>
-                          {kpis?.isBaseStage && top10Tab === "top10Out" && (
-                            <button
-                              type="button"
-                              onClick={() => setTop10Tab("top10HighestStock")}
-                              className="mt-2 px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold cursor-pointer"
-                            >
-                              Tampilkan Top 10 Stok Terbanyak Sekarang
-                            </button>
-                          )}
-                        </div>
-                      );
-                    }
-                    return (
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                        {focusList.map((item, idx) => {
-                          const rank = item.rank || idx + 1;
-                          const rankColor =
-                            rank === 1
-                              ? "bg-amber-400 text-amber-950"
-                              : rank === 2
-                              ? "bg-slate-300 text-slate-900"
-                              : rank === 3
-                              ? "bg-orange-300 text-orange-950"
-                              : "bg-slate-100 text-slate-700";
-                          return (
-                            <button
-                              key={`${item.division}-${item.article}-${rank}`}
-                              type="button"
-                              onClick={() => setInspectedArticle(item)}
-                              className="text-left flex items-center gap-3.5 p-3.5 rounded-2xl border border-slate-200 bg-white hover:border-slate-400 hover:shadow-sm transition-all group cursor-pointer"
-                            >
-                              <div
-                                className={`w-9 h-9 rounded-xl font-black text-xs flex items-center justify-center shrink-0 ${rankColor}`}
-                              >
-                                #{rank}
-                              </div>
-
-                              <SafeProductThumb
-                                src={item.imageUrl}
-                                alt={item.description}
-                                sizeClass="w-13 h-16"
-                                iconClass="w-5 h-5 text-slate-400"
-                              />
-
-                              <div className="flex-1 min-w-0">
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  <span className="font-mono text-[10px] font-black bg-slate-900 text-white px-1.5 py-0.5 rounded">
-                                    {item.article}
-                                  </span>
-                                  <span
-                                    className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${
-                                      DIVISION_THEME_MAP[item.division]?.pillClass ||
-                                      "bg-slate-100 text-slate-700 border-slate-200"
-                                    }`}
-                                  >
-                                    {item.divisionLabel}
-                                  </span>
-                                  <span className="text-[10px] text-slate-400 font-semibold">
-                                    {item.variantCount} SKU ({item.colors?.length || 1} warna)
-                                  </span>
-                                </div>
-                                <p className="text-xs sm:text-sm font-black text-slate-900 truncate mt-1 group-hover:text-indigo-700">
-                                  {item.description}
-                                </p>
-                                <div className="flex flex-wrap items-center gap-2 mt-1 text-[11px] text-slate-500">
-                                  <span>
-                                    Base <strong className="text-slate-700">{formatNumber(item.baseStock)}</strong> → Live{" "}
-                                    <strong className="text-slate-900">{formatNumber(item.currentStock)} pcs</strong>
-                                  </span>
-                                  {item.hargaNormal > 0 && (
-                                    <span className="text-slate-400">
-                                      • {formatRupiah(item.hargaPromo || item.hargaNormal)}
-                                    </span>
-                                  )}
-                                </div>
-                              </div>
-
-                              <div className="flex flex-col items-end gap-1 shrink-0">
-                                {renderMetricBadge(item)}
-                                <span className="text-[10px] font-bold text-indigo-600 flex items-center gap-0.5 opacity-80 group-hover:opacity-100">
-                                  <Eye className="w-3 h-3" />
-                                  Cek SKU
-                                </span>
-                              </div>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    );
-                  })()}
                 </div>
               )}
             </div>
@@ -1740,6 +2135,15 @@ export default function PergerakanStokDashboardPage() {
                         className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-slate-900"
                       />
                     </div>
+                    <select
+                      value={tablePriceFilter}
+                      onChange={(e) => setTablePriceFilter(e.target.value as any)}
+                      className="px-3 py-2 text-xs font-bold bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-slate-900"
+                    >
+                      <option value="all">Semua Harga</option>
+                      <option value="normal">Normal Price Saja</option>
+                      <option value="promo">Produk Promo Saja</option>
+                    </select>
                     <select
                       value={statusFilter}
                       onChange={(e) => setStatusFilter(e.target.value as any)}
