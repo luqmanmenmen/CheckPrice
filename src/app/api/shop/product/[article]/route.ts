@@ -10,6 +10,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma as db } from "@/lib/prisma";
 import { sanitizeRetailImageUrl, sanitizeRetailImageList } from "@/lib/imageController";
+import { signShopImageUrl, signShopImageList } from "@/lib/shopImageGuard";
 
 export const dynamic = "force-dynamic";
 
@@ -199,10 +200,16 @@ export async function GET(
               ? Math.max(1, Math.min(95, Math.round(((hargaNormal - rawPromo) / hargaNormal) * 100)))
               : 0,
           promoLabel: validPromo ? v.diskon || null : null,
-          imageUrl: imgs[0] || sanitizeRetailImageUrl(v.imageUrl) || null,
+          imageUrl: signShopImageUrl(imgs[0] || sanitizeRetailImageUrl(v.imageUrl) || null),
         };
       })
       .sort((a, b) => a.color.localeCompare(b.color) || compareSizes(a.size, b.size));
+
+    const signedColorImages: Record<string, string[]> = {};
+    for (const [ck, cUrls] of Object.entries(colorImagesMap)) {
+      signedColorImages[ck] = signShopImageList(cUrls);
+    }
+    const signedGallery = signShopImageList(allGallery);
 
     const colors = Array.from(new Set(safeVariants.map((v) => v.color)));
     const anyReady = safeVariants.some((v) => v.isReady);
@@ -232,8 +239,8 @@ export async function GET(
         discountPct: bestPromoVariant?.discountPct || 0,
         promoLabel: bestPromoVariant?.promoLabel || null,
         colors,
-        colorImages: colorImagesMap,
-        gallery: allGallery,
+        colorImages: signedColorImages,
+        gallery: signedGallery,
         variants: safeVariants,
       },
     });

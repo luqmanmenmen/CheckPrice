@@ -32,12 +32,9 @@ import {
   Receipt,
 } from "lucide-react";
 import {
-  sanitizeRetailImageUrl,
   isJunkRetailImageDimensions,
-  reportJunkImageToServer,
 } from "@/lib/imageController";
 import { buildAdminUniqueProductUrl } from "@/lib/shopLinkCode";
-import { updateOfflineFamilyImages, patchLocalModelImage } from "@/lib/offlineDb";
 
 const WA_PHONE_INTL = "6285771123000";
 const WA_PHONE_DISPLAY = "0857-7112-3000";
@@ -167,12 +164,47 @@ function buildWaUrl(text: string) {
   return `https://wa.me/${WA_PHONE_INTL}?text=${encodeURIComponent(text)}`;
 }
 
+// Cache biner gambar sementara di memori JS (hilang saat tab ditutup, 0% tersimpan sebagai file/URL publik)
+const shopDecodedBlobCache = new Map<string, Blob>();
+const SHOP_BLOB_CACHE_MAX = 120;
+
+async function fetchProtectedShopImageBlob(signedPath: string): Promise<Blob | null> {
+  if (!signedPath || !signedPath.startsWith("/api/shop/img?t=")) return null;
+  const cached = shopDecodedBlobCache.get(signedPath);
+  if (cached) return cached;
+
+  const res = await fetch(signedPath, {
+    method: "GET",
+    headers: { "x-shop-render": "1" },
+    cache: "no-store",
+    credentials: "same-origin",
+  });
+  if (!res.ok) return null;
+
+  const mime = res.headers.get("x-shop-mime") || "image/jpeg";
+  const enc = new Uint8Array(await res.arrayBuffer());
+  if (enc.length < 16) return null;
+
+  const seed = enc[1];
+  if ((enc[0] ^ seed) !== 0x53) return null;
+
+  const plain = new Uint8Array(enc.length - 2);
+  for (let i = 0; i < plain.length; i++) {
+    plain[i] = enc[i + 2] ^ ((seed + i * 17) & 0xff);
+  }
+  const blob = new Blob([plain], { type: mime });
+  if (shopDecodedBlobCache.size >= SHOP_BLOB_CACHE_MAX) {
+    const oldest = shopDecodedBlobCache.keys().next().value;
+    if (oldest !== undefined) shopDecodedBlobCache.delete(oldest);
+  }
+  shopDecodedBlobCache.set(signedPath, blob);
+  return blob;
+}
+
 function ShopImage({
   src,
   alt,
-  sku,
-  article,
-  className = "w-full h-full object-cover object-top",
+  className = "w-full h-full",
 }: {
   src?: string | null;
   alt: string;
@@ -180,44 +212,157 @@ function ShopImage({
   article?: string;
   className?: string;
 }) {
-  const cleanUrl = useMemo(() => sanitizeRetailImageUrl(src), [src]);
-  const [broken, setBroken] = useState(false);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [inView, setInView] = useState(false);
+  const [status, setStatus] = useState<"idle" | "loading" | "ready" | "error">("idle");
+
+  const validTokenPath = useMemo(() => {
+    const s = String(src || "").trim();
+    return s.startsWith("/api/shop/img?t=") ? s : "";
+  }, [src]);
 
   useEffect(() => {
-    setBroken(false);
-  }, [cleanUrl]);
-
-  if (!cleanUrl || broken) {
-    return (
-      <div className="w-full h-full flex flex-col items-center justify-center bg-slate-100 text-slate-300 gap-1 p-3">
-        <Package className="w-8 h-8" />
-        <span className="text-[10px] font-bold text-slate-400">SUKO</span>
-      </div>
+    if (!validTokenPath) {
+      setStatus("error");
+      return;
+    }
+    const el = containerRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") {
+      setInView(true);
+      return;
+    }
+    const obs = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setInView(true);
+          obs.disconnect();
+        }
+      },
+      { rootMargin: "220px" }
     );
-  }
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [validTokenPath]);
+
+  useEffect(() => {
+    if (!inView || !validTokenPath) return;
+    let cancelled = false;
+    setStatus("loading");
+
+    (async () => {
+      try {
+        const blob = await fetchProtectedShopImageBlob(validTokenPath);
+        if (cancelled) return;
+        if (!blob) {
+          setStatus("error");
+          return;
+        }
+        const bitmap = await createImageBitmap(blob);
+        if (cancelled) {
+          bitmap.close();
+          return;
+        }
+        if (isJunkRetailImageDimensions(bitmap.width, bitmap.height)) {
+          bitmap.close();
+          setStatus("error");
+          return;
+        }
+
+        const canvas = canvasRef.current;
+        const box = containerRef.current;
+        if (!canvas || !box) {
+          bitmap.close();
+          return;
+        }
+
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
+        const rawW = box.clientWidth || 300;
+        const rawH = box.clientHeight || Math.round(rawW * 1.25);
+        const cssW = Math.max(48, rawW);
+        const cssH = Math.max(48, rawH);
+        canvas.width = Math.round(cssW * dpr);
+        canvas.height = Math.round(cssH * dpr);
+
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          bitmap.close();
+          setStatus("error");
+          return;
+        }
+
+        // Render proporsional ala `object-cover object-top`
+        const scale = Math.max(canvas.width / bitmap.width, canvas.height / bitmap.height);
+        const drawW = bitmap.width * scale;
+        const drawH = bitmap.height * scale;
+        const dx = (canvas.width - drawW) / 2;
+        const dy = 0; // object-top agar wajah/bagian atas produk selalu utuh
+
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(bitmap, dx, dy, drawW, drawH);
+        bitmap.close();
+
+        // Watermark diagonal halus anti-curi foto (tetap bersih & jernih dilihat customer)
+        if (cssW >= 110) {
+          ctx.save();
+          ctx.translate(canvas.width / 2, canvas.height / 2);
+          ctx.rotate(-Math.PI / 6);
+          ctx.font = `800 ${Math.max(11, Math.round(canvas.width * 0.055))}px sans-serif`;
+          ctx.fillStyle = "rgba(11, 59, 140, 0.11)";
+          ctx.textAlign = "center";
+          ctx.fillText("SUKO PAKUWON", 0, 0);
+          ctx.restore();
+        }
+
+        setStatus("ready");
+      } catch {
+        if (!cancelled) setStatus("error");
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [inView, validTokenPath]);
 
   return (
-    <img
-      src={cleanUrl}
-      alt={alt}
-      className={className}
-      loading="lazy"
-      referrerPolicy="no-referrer"
-      onError={() => setBroken(true)}
-      onLoad={(e) => {
-        const img = e.currentTarget;
-        if (isJunkRetailImageDimensions(img.naturalWidth, img.naturalHeight)) {
-          setBroken(true);
-          reportJunkImageToServer({
-            imageUrl: cleanUrl,
-            sku: sku || null,
-            article: article || null,
-            width: img.naturalWidth,
-            height: img.naturalHeight,
-          });
-        }
-      }}
-    />
+    <div
+      ref={containerRef}
+      aria-label={alt}
+      onContextMenu={(e) => e.preventDefault()}
+      onDragStart={(e) => e.preventDefault()}
+      style={{ WebkitTouchCallout: "none", WebkitUserSelect: "none", userSelect: "none" }}
+      className={`relative select-none overflow-hidden bg-slate-100 ${className}`}
+    >
+      {status === "error" || !validTokenPath ? (
+        <div className="w-full h-full flex flex-col items-center justify-center bg-slate-100 text-slate-300 gap-1 p-3">
+          <Package className="w-8 h-8" />
+          <span className="text-[10px] font-bold text-slate-400">SUKO</span>
+        </div>
+      ) : (
+        <>
+          <canvas
+            ref={canvasRef}
+            onContextMenu={(e) => e.preventDefault()}
+            onDragStart={(e) => e.preventDefault()}
+            className={`w-full h-full block pointer-events-none transition-opacity duration-200 ${
+              status === "ready" ? "opacity-100" : "opacity-0"
+            }`}
+          />
+          {status !== "ready" && (
+            <div className="absolute inset-0 bg-slate-100 animate-pulse flex items-center justify-center">
+              <Package className="w-6 h-6 text-slate-300" />
+            </div>
+          )}
+          {/* Lapisan perisai transparan memblokir long-press / klik kanan langsung ke elemen canvas */}
+          <div
+            onContextMenu={(e) => e.preventDefault()}
+            onDragStart={(e) => e.preventDefault()}
+            className="absolute inset-0 z-10 bg-transparent select-none"
+          />
+        </>
+      )}
+    </div>
   );
 }
 
@@ -289,6 +434,38 @@ export default function SukoEcommerceShopPage() {
   const showToast = useCallback((msg: string, type: "success" | "error" | "info" = "success") => {
     setToast({ msg, type });
     setTimeout(() => setToast(null), 3200);
+  }, []);
+
+  // Proteksi anti-download & anti-inspect shortcut global khusus halaman /shop
+  useEffect(() => {
+    const blockContext = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      const tag = target.tagName.toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select") return;
+      e.preventDefault();
+    };
+    const blockKeys = (e: KeyboardEvent) => {
+      const k = e.key.toLowerCase();
+      if (
+        e.key === "F12" ||
+        ((e.ctrlKey || e.metaKey) && (k === "s" || k === "u")) ||
+        ((e.ctrlKey || e.metaKey) && e.shiftKey && (k === "i" || k === "j" || k === "c"))
+      ) {
+        e.preventDefault();
+      }
+    };
+    const blockDrag = (e: DragEvent) => {
+      e.preventDefault();
+    };
+    document.addEventListener("contextmenu", blockContext);
+    document.addEventListener("keydown", blockKeys);
+    document.addEventListener("dragstart", blockDrag);
+    return () => {
+      document.removeEventListener("contextmenu", blockContext);
+      document.removeEventListener("keydown", blockKeys);
+      document.removeEventListener("dragstart", blockDrag);
+    };
   }, []);
 
   useEffect(() => {
@@ -676,21 +853,6 @@ export default function SukoEcommerceShopPage() {
           const freshMainImg =
             Array.isArray(syncData.gallery) && syncData.gallery[0] ? syncData.gallery[0] : null;
           const sp = syncData.summaryPrice;
-
-          // Simpan otomatis foto terbaru hasil server ke Offline IndexedDB (SukoScannerDB) agar sinkron dengan Price Checker offline!
-          const offlineImgUpdates = Object.entries(statusMap)
-            .filter(([, st]) => Boolean(st?.imageUrl || (st?.images && st.images.length > 0)))
-            .map(([skuKey, st]) => ({
-              sku: skuKey,
-              imageUrl: st.imageUrl,
-              images: st.images && st.images.length > 0 ? st.images : st.imageUrl ? [st.imageUrl] : [],
-            }));
-          if (offlineImgUpdates.length > 0) {
-            updateOfflineFamilyImages(offlineImgUpdates, prod.article).catch(() => {});
-          }
-          if (freshMainImg) {
-            patchLocalModelImage(prod.article, prod.repSku, freshMainImg, Boolean(syncData.imageHealed)).catch(() => {});
-          }
           setItems((prevItems) =>
             prevItems.map((it) =>
               it.article === prod.article
@@ -829,6 +991,15 @@ export default function SukoEcommerceShopPage() {
             syncData.variantStatusBySku || {};
           setActiveProduct((prev) => {
             if (!prev || prev.article !== targetArt) return prev;
+            const updatedVariants = prev.variants.map((v) => {
+              const liveV = statusMap[v.sku];
+              if (!liveV) return v;
+              return {
+                ...v,
+                isReady: liveV.isReady,
+                imageUrl: liveV.imageUrl || v.imageUrl,
+              };
+            });
             return {
               ...prev,
               colorImages:
@@ -839,21 +1010,9 @@ export default function SukoEcommerceShopPage() {
                 Array.isArray(syncData.gallery) && syncData.gallery.length > 0
                   ? syncData.gallery
                   : prev.gallery,
+              variants: updatedVariants,
             };
           });
-          const offlineImgUpdates = Object.entries(statusMap)
-            .filter(([, st]) => Boolean(st?.imageUrl || (st?.images && st.images.length > 0)))
-            .map(([skuKey, st]) => ({
-              sku: skuKey,
-              imageUrl: st.imageUrl,
-              images: st.images && st.images.length > 0 ? st.images : st.imageUrl ? [st.imageUrl] : [],
-            }));
-          if (offlineImgUpdates.length > 0) {
-            updateOfflineFamilyImages(offlineImgUpdates, targetArt).catch(() => {});
-          }
-          if (Array.isArray(syncData.gallery) && syncData.gallery[0]) {
-            patchLocalModelImage(targetArt, chosen.sku, syncData.gallery[0], Boolean(syncData.imageHealed)).catch(() => {});
-          }
         })
         .catch(() => {})
         .finally(() => setLiveSyncing(false));

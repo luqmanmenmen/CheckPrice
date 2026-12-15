@@ -14,6 +14,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma as db } from "@/lib/prisma";
 import { invokePythonLiveEngine, FastLiveVariantInput } from "@/lib/pyLiveBridge";
 import { sanitizeRetailImageList, sanitizeRetailImageUrl } from "@/lib/imageController";
+import { signShopImageUrl, signShopImageList } from "@/lib/shopImageGuard";
 import { invalidateShopProductsCache } from "@/lib/shopCacheControl";
 
 export const dynamic = "force-dynamic";
@@ -238,10 +239,16 @@ export async function POST(req: NextRequest) {
         effectivePrice: effPrice,
         discountPct: discPct,
         promoLabel: pLbl,
-        imageUrl: imgs[0] || sanitizeRetailImageUrl(v.imageUrl) || null,
-        images: imgs,
+        imageUrl: signShopImageUrl(imgs[0] || sanitizeRetailImageUrl(v.imageUrl) || null),
+        images: signShopImageList(imgs),
       };
     }
+
+    const signedColorImages: Record<string, string[]> = {};
+    for (const [ck, cUrls] of Object.entries(colorImagesMap)) {
+      signedColorImages[ck] = signShopImageList(cUrls);
+    }
+    const signedGallery = signShopImageList(allGallery);
 
     // Sinkronkan juga CatalogArticle di Turso Cloud DB (stok + harga/promo + foto utama) & bersihkan cache server!
     if (article && (stockOk || priceSynced || imageHealed || allGallery.length > 0)) {
@@ -304,8 +311,8 @@ export async function POST(req: NextRequest) {
             }
           : null,
       checkedAt: todayWib,
-      colorImages: colorImagesMap,
-      gallery: allGallery,
+      colorImages: signedColorImages,
+      gallery: signedGallery,
       variantStatusBySku,
     });
   } catch (err: any) {

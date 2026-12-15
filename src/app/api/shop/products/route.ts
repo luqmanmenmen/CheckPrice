@@ -17,6 +17,7 @@ import {
   GenderKey,
 } from "@/lib/productTaxonomy";
 import { sanitizeRetailImageUrl } from "@/lib/imageController";
+import { signShopImageUrl } from "@/lib/shopImageGuard";
 import {
   SHOP_CACHE_TTL_MS,
   SHOP_CACHE_MAX,
@@ -232,7 +233,8 @@ export async function GET(request: NextRequest) {
         : null;
 
       const resolvedGender = classifyProductGender(row);
-      const cleanImage = sanitizeRetailImageUrl(row.imageUrl);
+      const rawCleanImage = sanitizeRetailImageUrl(row.imageUrl);
+      const cleanImage = signShopImageUrl(rawCleanImage);
       const colors = parseStringArray(row.articleColors);
       const sizes = parseStringArray(row.articleSizes);
       const title = cleanDisplayTitle(descRaw);
