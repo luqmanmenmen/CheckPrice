@@ -27,6 +27,9 @@ import {
   Truck,
   CreditCard,
   User,
+  Check,
+  Clock,
+  Receipt,
 } from "lucide-react";
 import {
   sanitizeRetailImageUrl,
@@ -39,6 +42,7 @@ const WA_PHONE_INTL = "6285771123000";
 const WA_PHONE_DISPLAY = "0857-7112-3000";
 const CART_STORAGE_KEY = "suko_ecommerce_cart_v1";
 const CUSTOMER_STORAGE_KEY = "suko_ecommerce_customer_v1";
+const ORDERS_STORAGE_KEY = "suko_ecommerce_orders_v1";
 
 interface RegionOption {
   id: string;
@@ -122,6 +126,18 @@ interface CartItem {
   hargaNormal: number;
   imageUrl: string | null;
   qty: number;
+  selected?: boolean;
+}
+
+interface CheckedOutOrder {
+  id: string;
+  createdAt: string;
+  customerName: string;
+  fulfillmentLabel: string;
+  totalQty: number;
+  totalPrice: number;
+  items: CartItem[];
+  waMessage: string;
 }
 
 const CATEGORY_STRIP = [
@@ -229,8 +245,10 @@ export default function SukoEcommerceShopPage() {
   const [detailQty, setDetailQty] = useState(1);
   const [activePhotoIdx, setActivePhotoIdx] = useState(0);
 
-  // Cart Drawer & Checkout WA (Nama, No Member, Alamat Berjenjang Seluruh Indonesia + Kode Pos, Pickup/Pengiriman)
+  // Cart Drawer, Riwayat Checkout Lokal (Tanpa Login) & Checkout WA
   const [cart, setCart] = useState<CartItem[]>([]);
+  const [orderHistory, setOrderHistory] = useState<CheckedOutOrder[]>([]);
+  const [drawerTab, setDrawerTab] = useState<"cart" | "orders">("cart");
   const [cartOpen, setCartOpen] = useState(false);
   const [customerName, setCustomerName] = useState("");
   const [memberNumber, setMemberNumber] = useState("");
@@ -274,7 +292,19 @@ export default function SukoEcommerceShopPage() {
       const saved = localStorage.getItem(CART_STORAGE_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) setCart(parsed);
+        if (Array.isArray(parsed)) {
+          setCart(
+            parsed.map((item: any) => ({
+              ...item,
+              selected: item?.selected !== false,
+            }))
+          );
+        }
+      }
+      const savedOrders = localStorage.getItem(ORDERS_STORAGE_KEY);
+      if (savedOrders) {
+        const parsedOrders = JSON.parse(savedOrders);
+        if (Array.isArray(parsedOrders)) setOrderHistory(parsedOrders);
       }
       const savedCust = localStorage.getItem(CUSTOMER_STORAGE_KEY);
       if (savedCust) {
@@ -297,6 +327,12 @@ export default function SukoEcommerceShopPage() {
       localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cart));
     } catch {}
   }, [cart]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(ORDERS_STORAGE_KEY, JSON.stringify(orderHistory));
+    } catch {}
+  }, [orderHistory]);
 
   useEffect(() => {
     try {
@@ -719,7 +755,12 @@ export default function SukoEcommerceShopPage() {
       const idx = prev.findIndex((c) => c.sku === selectedVariant.sku);
       if (idx >= 0) {
         const next = [...prev];
-        next[idx] = { ...next[idx], qty: next[idx].qty + detailQty, price: selectedVariant.effectivePrice };
+        next[idx] = {
+          ...next[idx],
+          qty: next[idx].qty + detailQty,
+          price: selectedVariant.effectivePrice,
+          selected: true,
+        };
         return next;
       }
       return [
@@ -734,6 +775,7 @@ export default function SukoEcommerceShopPage() {
           hargaNormal: selectedVariant.hargaNormal,
           imageUrl: thumb,
           qty: detailQty,
+          selected: true,
         },
       ];
     });
@@ -741,8 +783,25 @@ export default function SukoEcommerceShopPage() {
     showToast(`Ditambahkan ke keranjang: ${activeProduct.title} (${selectedVariant.color} • ${selectedVariant.size})`, "success");
     if (openCartAfter) {
       setActiveProduct(null);
+      setDrawerTab("cart");
       setCartOpen(true);
     }
+  };
+
+  const toggleCartItemSelected = (sku: string) => {
+    setCart((prev) =>
+      prev.map((c) => (c.sku === sku ? { ...c, selected: c.selected === false ? true : false } : c))
+    );
+  };
+
+  const allCartSelected = useMemo(
+    () => cart.length > 0 && cart.every((c) => c.selected !== false),
+    [cart]
+  );
+
+  const toggleSelectAllCart = () => {
+    const nextVal = !allCartSelected;
+    setCart((prev) => prev.map((c) => ({ ...c, selected: nextVal })));
   };
 
   const updateCartQty = (sku: string, delta: number) => {
@@ -760,6 +819,33 @@ export default function SukoEcommerceShopPage() {
   const totalCartItems = useMemo(() => cart.reduce((s, c) => s + c.qty, 0), [cart]);
   const totalCartPrice = useMemo(() => cart.reduce((s, c) => s + c.price * c.qty, 0), [cart]);
 
+  const checkedCartItems = useMemo(() => cart.filter((c) => c.selected !== false), [cart]);
+  const checkedTotalQty = useMemo(() => checkedCartItems.reduce((s, c) => s + c.qty, 0), [checkedCartItems]);
+  const checkedTotalPrice = useMemo(
+    () => checkedCartItems.reduce((s, c) => s + c.price * c.qty, 0),
+    [checkedCartItems]
+  );
+
+  const resetToStoreHome = useCallback(() => {
+    setCartOpen(false);
+    setDrawerTab("cart");
+    setActiveProduct(null);
+    setSearchInput("");
+    setSearchQuery("");
+    setActiveStripIdx(0);
+    setBrandFilter("SUKO");
+    setCategory("ALL");
+    setGender("ALL");
+    setOnlyPromo(false);
+    setOnlyReady(true);
+    setSort("RECOMMENDED");
+    setPage(1);
+    setCustomerNote("");
+    if (typeof window !== "undefined") {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  }, []);
+
   const handleCheckoutWhatsApp = () => {
     if (cart.length === 0) {
       window.open(
@@ -767,6 +853,11 @@ export default function SukoEcommerceShopPage() {
         "_blank",
         "noopener,noreferrer"
       );
+      return;
+    }
+
+    if (checkedCartItems.length === 0) {
+      showToast("Centang minimal 1 produk yang ingin di-checkout ya!", "error");
       return;
     }
 
@@ -805,7 +896,7 @@ export default function SukoEcommerceShopPage() {
       "Halo Kak, saya ingin pesan produk berikut dari *SUKO Official Online Store*:",
       "",
     ];
-    cart.forEach((c, idx) => {
+    checkedCartItems.forEach((c, idx) => {
       const uniqueCheckLink = buildAdminUniqueProductUrl(c.sku);
       lines.push(
         `${idx + 1}. *${c.title}*`,
@@ -818,8 +909,8 @@ export default function SukoEcommerceShopPage() {
     });
     lines.push(
       "────────────────────",
-      `🛒 Total Pesanan: *${totalCartItems} pcs*`,
-      `💰 Estimasi Total: *${formatRupiah(totalCartPrice)}*`,
+      `🛒 Total Pesanan: *${checkedTotalQty} pcs*`,
+      `💰 Estimasi Total: *${formatRupiah(checkedTotalPrice)}*`,
       "",
       "👤 *DATA PEMESAN*",
       `• Nama: ${customerName.trim()}`,
@@ -828,6 +919,10 @@ export default function SukoEcommerceShopPage() {
     if (fullAddressStr) {
       lines.push(`• Alamat: ${fullAddressStr}`);
     }
+    const fulfillmentLabel =
+      fulfillmentType === "PICKUP"
+        ? `Ambil di Toko (${pickupTime})`
+        : `Pengiriman (${shippingMethod})`;
     lines.push(
       "",
       fulfillmentType === "PICKUP" ? "🏪 *METODE: AMBIL DI TOKO (PICKUP)*" : "🚚 *METODE: PENGIRIMAN KURIR*",
@@ -840,7 +935,36 @@ export default function SukoEcommerceShopPage() {
     }
     lines.push("", "Mohon konfirmasi & proses pesanannya ya Kak. Terima kasih!");
 
-    window.open(buildWaUrl(lines.join("\n")), "_blank", "noopener,noreferrer");
+    const waMessage = lines.join("\n");
+
+    // 1. Simpan barang yang di-checkout ke cache Riwayat Pesanan browser (tanpa login)
+    const newOrder: CheckedOutOrder = {
+      id: `ORD-${Date.now().toString(36).toUpperCase()}`,
+      createdAt: new Date().toISOString(),
+      customerName: customerName.trim(),
+      fulfillmentLabel,
+      totalQty: checkedTotalQty,
+      totalPrice: checkedTotalPrice,
+      items: checkedCartItems.map((it) => ({ ...it })),
+      waMessage,
+    };
+    setOrderHistory((prev) => [newOrder, ...prev].slice(0, 25));
+
+    // 2. Hapus HANYA barang yang di-checkout dari keranjang; yang tidak dicentang tetap tersimpan!
+    const checkedSkuSet = new Set(checkedCartItems.map((it) => it.sku));
+    const remainingItems = cart.filter((it) => !checkedSkuSet.has(it.sku));
+    setCart(remainingItems);
+
+    // 3. Buka WhatsApp konfirmasi & reset tampilan halaman kembali ke beranda awal
+    window.open(buildWaUrl(waMessage), "_blank", "noopener,noreferrer");
+    resetToStoreHome();
+
+    showToast(
+      remainingItems.length > 0
+        ? `Checkout ${checkedTotalQty} pcs terkirim ke WA! Sisa ${remainingItems.length} produk belum dicentang tetap tersimpan di keranjang.`
+        : `Checkout ${checkedTotalQty} pcs terkirim ke WA! Keranjang direset & pesanan tersimpan di riwayat.`,
+      "success"
+    );
   };
 
   const handleChatProductWa = () => {
@@ -1817,7 +1941,7 @@ export default function SukoEcommerceShopPage() {
               <div className="flex items-center gap-2">
                 <ShoppingCart className="w-5 h-5" />
                 <h2 className="font-black text-sm sm:text-base">
-                  Keranjang Belanja ({totalCartItems})
+                  Keranjang &amp; Pesanan
                 </h2>
               </div>
               <button
@@ -1829,8 +1953,115 @@ export default function SukoEcommerceShopPage() {
               </button>
             </div>
 
+            {/* Tab Keranjang vs Riwayat Sudah Checkout (Tersimpan di Cache Browser Tanpa Login) */}
+            <div className="grid grid-cols-2 bg-blue-50/70 p-1.5 gap-1.5 border-b border-blue-100">
+              <button
+                type="button"
+                onClick={() => setDrawerTab("cart")}
+                className={`h-9 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                  drawerTab === "cart"
+                    ? "bg-[#0E4DA4] text-white shadow-2xs"
+                    : "bg-white text-slate-600 hover:bg-blue-50"
+                }`}
+              >
+                <ShoppingCart className="w-3.5 h-3.5" />
+                <span>Keranjang ({totalCartItems})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setDrawerTab("orders")}
+                className={`h-9 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                  drawerTab === "orders"
+                    ? "bg-[#0E4DA4] text-white shadow-2xs"
+                    : "bg-white text-slate-600 hover:bg-blue-50"
+                }`}
+              >
+                <Receipt className="w-3.5 h-3.5" />
+                <span>Sudah Checkout ({orderHistory.length})</span>
+              </button>
+            </div>
+
             <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-3">
-              {cart.length === 0 ? (
+              {drawerTab === "orders" ? (
+                orderHistory.length === 0 ? (
+                  <div className="flex-1 flex flex-col items-center justify-center text-center py-14 gap-2.5">
+                    <div className="w-16 h-16 rounded-full bg-blue-50 text-blue-300 flex items-center justify-center">
+                      <Receipt className="w-8 h-8" />
+                    </div>
+                    <p className="font-black text-slate-700 text-sm">Belum ada riwayat checkout</p>
+                    <p className="text-xs text-slate-500 max-w-xs">
+                      Produk yang sudah kamu konfirmasi ke WhatsApp akan tersimpan otomatis di perangkat ini tanpa perlu login!
+                    </p>
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-3">
+                    {orderHistory.map((ord) => (
+                      <div
+                        key={ord.id}
+                        className="rounded-2xl border border-blue-100 bg-[#F8FAFC] p-3 flex flex-col gap-2"
+                      >
+                        <div className="flex items-center justify-between gap-2 pb-2 border-b border-blue-100/80">
+                          <div className="min-w-0">
+                            <p className="text-[11px] font-black text-[#0B3B8C] flex items-center gap-1">
+                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                              {ord.id}
+                            </p>
+                            <p className="text-[10px] text-slate-500 flex items-center gap-1 mt-0.5">
+                              <Clock className="w-3 h-3" />
+                              {new Date(ord.createdAt).toLocaleString("id-ID", {
+                                day: "numeric",
+                                month: "short",
+                                hour: "2-digit",
+                                minute: "2-digit",
+                              })}{" "}
+                              • {ord.fulfillmentLabel}
+                            </p>
+                          </div>
+                          <span className="text-xs font-black text-[#0B3B8C] tabular-nums shrink-0">
+                            {formatRupiah(ord.totalPrice)}
+                          </span>
+                        </div>
+
+                        <div className="flex flex-col gap-1.5">
+                          {ord.items.map((it) => (
+                            <div key={`${ord.id}-${it.sku}`} className="flex items-center gap-2 text-[11px]">
+                              <div className="w-8 h-10 rounded-lg overflow-hidden bg-slate-100 border border-slate-200 shrink-0">
+                                <ShopImage src={it.imageUrl} alt={it.title} sku={it.sku} article={it.article} />
+                              </div>
+                              <div className="flex-1 min-w-0">
+                                <p className="font-bold text-slate-800 truncate">{it.title}</p>
+                                <p className="text-[10px] text-slate-500">
+                                  {it.color} • Size {it.size} • {it.qty} pcs
+                                </p>
+                              </div>
+                              <span className="font-extrabold text-slate-700 tabular-nums shrink-0">
+                                {formatRupiah(it.price * it.qty)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => window.open(buildWaUrl(ord.waMessage), "_blank", "noopener,noreferrer")}
+                          className="mt-1 w-full h-8 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-700 text-[11px] font-black flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          Kirim Ulang Konfirmasi ke WA
+                        </button>
+                      </div>
+                    ))}
+
+                    <button
+                      type="button"
+                      onClick={() => setOrderHistory([])}
+                      className="text-[11px] font-bold text-slate-400 hover:text-rose-600 py-1 cursor-pointer"
+                    >
+                      Hapus Riwayat Pesanan
+                    </button>
+                  </div>
+                )
+              ) : cart.length === 0 ? (
                 <div className="flex-1 flex flex-col items-center justify-center text-center py-14 gap-2.5">
                   <div className="w-16 h-16 rounded-full bg-blue-50 text-blue-300 flex items-center justify-center">
                     <ShoppingCart className="w-8 h-8" />
@@ -1842,12 +2073,60 @@ export default function SukoEcommerceShopPage() {
                 </div>
               ) : (
                 <>
-                  {cart.map((c) => (
+                  {/* Pilih Semua ala Shopee: hanya barang yang dicentang ikut checkout */}
+                  <div className="flex items-center justify-between px-1">
+                    <button
+                      type="button"
+                      onClick={toggleSelectAllCart}
+                      className="flex items-center gap-2 text-xs font-black text-[#0B3B8C] cursor-pointer"
+                    >
+                      <span
+                        className={`w-5 h-5 rounded-md border-2 flex items-center justify-center transition-colors ${
+                          allCartSelected
+                            ? "bg-[#0E4DA4] border-[#0E4DA4] text-white"
+                            : "bg-white border-slate-300"
+                        }`}
+                      >
+                        {allCartSelected && <Check className="w-3.5 h-3.5 stroke-[3]" />}
+                      </span>
+                      <span>
+                        Pilih Semua ({checkedCartItems.length}/{cart.length})
+                      </span>
+                    </button>
+                    <span className="text-[10px] font-semibold text-slate-400">
+                      Yang tidak dicentang tetap tersimpan
+                    </span>
+                  </div>
+
+                  {cart.map((c) => {
+                    const isChecked = c.selected !== false;
+                    return (
                     <div
                       key={c.sku}
-                      className="flex gap-3 p-3 rounded-2xl border border-blue-100 bg-[#F8FAFC]"
+                      className={`flex items-start gap-2.5 p-3 rounded-2xl border transition-all ${
+                        isChecked
+                          ? "border-[#0E4DA4]/40 bg-[#F8FAFC]"
+                          : "border-slate-200 bg-white opacity-70"
+                      }`}
                     >
-                      <div className="w-16 h-20 rounded-xl overflow-hidden bg-slate-100 border border-slate-200 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => toggleCartItemSelected(c.sku)}
+                        aria-label={`Pilih ${c.title}`}
+                        className="pt-1 shrink-0 cursor-pointer"
+                      >
+                        <span
+                          className={`w-5 h-5 rounded-md border-2 flex items-center justify-center transition-colors ${
+                            isChecked
+                              ? "bg-[#0E4DA4] border-[#0E4DA4] text-white"
+                              : "bg-white border-slate-300"
+                          }`}
+                        >
+                          {isChecked && <Check className="w-3.5 h-3.5 stroke-[3]" />}
+                        </span>
+                      </button>
+
+                      <div className="w-14 h-18 rounded-xl overflow-hidden bg-slate-100 border border-slate-200 shrink-0">
                         <ShopImage src={c.imageUrl} alt={c.title} sku={c.sku} article={c.article} />
                       </div>
                       <div className="flex-1 min-w-0 flex flex-col justify-between">
@@ -1867,6 +2146,11 @@ export default function SukoEcommerceShopPage() {
                           <p className="text-[11px] font-bold text-slate-500 mt-0.5">
                             {c.color} • Size {c.size}
                           </p>
+                          {!isChecked && (
+                            <p className="text-[10px] font-semibold text-amber-600 mt-0.5">
+                              Disimpan dulu (tidak ikut checkout)
+                            </p>
+                          )}
                         </div>
 
                         <div className="flex items-center justify-between mt-2">
@@ -1895,7 +2179,8 @@ export default function SukoEcommerceShopPage() {
                         </div>
                       </div>
                     </div>
-                  ))}
+                  );
+                  })}
 
                   {/* ==========================================================
                       FORM DATA PEMESAN, ALAMAT SELURUH INDONESIA (OPSI ALA CPNS),
@@ -2182,38 +2467,41 @@ export default function SukoEcommerceShopPage() {
               )}
             </div>
 
-            {/* Footer Checkout WhatsApp */}
-            <div className="p-4 border-t border-blue-100 bg-white flex flex-col gap-2.5">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-bold text-slate-500">
-                  Total ({totalCartItems} pcs)
-                </span>
-                <span className="text-lg font-black text-[#0B3B8C] tabular-nums">
-                  {formatRupiah(totalCartPrice)}
-                </span>
-              </div>
+            {/* Footer Checkout WhatsApp (Hanya tampil di tab Keranjang) */}
+            {drawerTab === "cart" && (
+              <div className="p-4 border-t border-blue-100 bg-white flex flex-col gap-2.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-bold text-slate-500">
+                    Total Dipilih ({checkedTotalQty} pcs)
+                  </span>
+                  <span className="text-lg font-black text-[#0B3B8C] tabular-nums">
+                    {formatRupiah(checkedTotalPrice)}
+                  </span>
+                </div>
 
-              <button
-                type="button"
-                onClick={handleCheckoutWhatsApp}
-                className="w-full py-3.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm flex items-center justify-center gap-2 shadow-md transition-colors cursor-pointer"
-              >
-                <MessageCircle className="w-5 h-5" />
-                {cart.length > 0
-                  ? `Checkout via WhatsApp (${WA_PHONE_DISPLAY})`
-                  : `Chat Admin WhatsApp (${WA_PHONE_DISPLAY})`}
-              </button>
-
-              {cart.length > 0 && (
                 <button
                   type="button"
-                  onClick={() => setCart([])}
-                  className="text-[11px] font-bold text-slate-400 hover:text-rose-600 py-1 cursor-pointer"
+                  disabled={cart.length > 0 && checkedCartItems.length === 0}
+                  onClick={handleCheckoutWhatsApp}
+                  className="w-full py-3.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 disabled:cursor-not-allowed text-white font-black text-sm flex items-center justify-center gap-2 shadow-md transition-colors cursor-pointer"
                 >
-                  Kosongkan Keranjang
+                  <MessageCircle className="w-5 h-5" />
+                  {cart.length > 0
+                    ? `Checkout (${checkedTotalQty}) via WhatsApp`
+                    : `Chat Admin WhatsApp (${WA_PHONE_DISPLAY})`}
                 </button>
-              )}
-            </div>
+
+                {cart.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setCart([])}
+                    className="text-[11px] font-bold text-slate-400 hover:text-rose-600 py-1 cursor-pointer"
+                  >
+                    Kosongkan Semua Keranjang
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}
