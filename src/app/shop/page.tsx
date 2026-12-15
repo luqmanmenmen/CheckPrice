@@ -22,6 +22,11 @@ import {
   Tag,
   Package,
   SlidersHorizontal,
+  MapPin,
+  Store,
+  Truck,
+  CreditCard,
+  User,
 } from "lucide-react";
 import {
   sanitizeRetailImageUrl,
@@ -32,6 +37,26 @@ import {
 const WA_PHONE_INTL = "6285771123000";
 const WA_PHONE_DISPLAY = "0857-7112-3000";
 const CART_STORAGE_KEY = "suko_ecommerce_cart_v1";
+const CUSTOMER_STORAGE_KEY = "suko_ecommerce_customer_v1";
+
+interface RegionOption {
+  id: string;
+  name: string;
+}
+
+const SHIPPING_METHODS = [
+  { id: "INSTANT", label: "Instan / Same Day (GoSend / GrabExpress)" },
+  { id: "JNT", label: "J&T Express (Reguler)" },
+  { id: "JNE", label: "JNE (Reguler / YES)" },
+  { id: "SICEPAT", label: "SiCepat / AnterAja" },
+  { id: "SPX", label: "SPX Express / Ekspedisi Lainnya" },
+];
+
+const PICKUP_TIME_OPTIONS = [
+  "Hari Ini (Ambil Langsung di Toko)",
+  "Besok (Konfirmasi Jam via WA)",
+  "Jadwal Lain (Diskusi dengan Admin WA)",
+];
 
 interface ShopCardProduct {
   key: string;
@@ -203,11 +228,37 @@ export default function SukoEcommerceShopPage() {
   const [detailQty, setDetailQty] = useState(1);
   const [activePhotoIdx, setActivePhotoIdx] = useState(0);
 
-  // Cart Drawer & Checkout WA
+  // Cart Drawer & Checkout WA (Nama, No Member, Alamat Berjenjang Seluruh Indonesia + Kode Pos, Pickup/Pengiriman)
   const [cart, setCart] = useState<CartItem[]>([]);
   const [cartOpen, setCartOpen] = useState(false);
   const [customerName, setCustomerName] = useState("");
+  const [memberNumber, setMemberNumber] = useState("");
+  const [streetDetail, setStreetDetail] = useState("");
   const [customerNote, setCustomerNote] = useState("");
+
+  // Dropdown Berjenjang Wilayah Seluruh Indonesia (ala daftar CPNS)
+  const [provinces, setProvinces] = useState<RegionOption[]>([]);
+  const [regencies, setRegencies] = useState<RegionOption[]>([]);
+  const [districts, setDistricts] = useState<RegionOption[]>([]);
+  const [villages, setVillages] = useState<RegionOption[]>([]);
+  const [postalOptions, setPostalOptions] = useState<RegionOption[]>([]);
+
+  const [selectedProvinceId, setSelectedProvinceId] = useState("");
+  const [selectedProvinceName, setSelectedProvinceName] = useState("");
+  const [selectedRegencyId, setSelectedRegencyId] = useState("");
+  const [selectedRegencyName, setSelectedRegencyName] = useState("");
+  const [selectedDistrictId, setSelectedDistrictId] = useState("");
+  const [selectedDistrictName, setSelectedDistrictName] = useState("");
+  const [selectedVillageId, setSelectedVillageId] = useState("");
+  const [selectedVillageName, setSelectedVillageName] = useState("");
+  const [selectedPostalCode, setSelectedPostalCode] = useState("");
+  const [loadingRegionLevel, setLoadingRegionLevel] = useState<string>("");
+
+  // Metode Penerimaan (di bawah sendiri): Pickup di Toko vs Pengiriman + Metode Ekspedisi
+  const [fulfillmentType, setFulfillmentType] = useState<"PICKUP" | "DELIVERY">("PICKUP");
+  const [shippingMethod, setShippingMethod] = useState<string>(SHIPPING_METHODS[0].label);
+  const [pickupTime, setPickupTime] = useState<string>(PICKUP_TIME_OPTIONS[0]);
+
   const [toast, setToast] = useState<{ msg: string; type: "success" | "error" | "info" } | null>(null);
 
   const syncSeqRef = useRef(0);
@@ -224,6 +275,19 @@ export default function SukoEcommerceShopPage() {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed)) setCart(parsed);
       }
+      const savedCust = localStorage.getItem(CUSTOMER_STORAGE_KEY);
+      if (savedCust) {
+        const c = JSON.parse(savedCust);
+        if (c && typeof c === "object") {
+          if (c.customerName) setCustomerName(String(c.customerName));
+          if (c.memberNumber) setMemberNumber(String(c.memberNumber));
+          if (c.streetDetail) setStreetDetail(String(c.streetDetail));
+          if (c.fulfillmentType === "DELIVERY" || c.fulfillmentType === "PICKUP") {
+            setFulfillmentType(c.fulfillmentType);
+          }
+          if (c.shippingMethod) setShippingMethod(String(c.shippingMethod));
+        }
+      }
     } catch {}
   }, []);
 
@@ -232,6 +296,156 @@ export default function SukoEcommerceShopPage() {
       localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cart));
     } catch {}
   }, [cart]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        CUSTOMER_STORAGE_KEY,
+        JSON.stringify({
+          customerName,
+          memberNumber,
+          streetDetail,
+          fulfillmentType,
+          shippingMethod,
+        })
+      );
+    } catch {}
+  }, [customerName, memberNumber, streetDetail, fulfillmentType, shippingMethod]);
+
+  // Muat daftar 38 Provinsi Indonesia begitu Keranjang dibuka
+  useEffect(() => {
+    if (!cartOpen || provinces.length > 0) return;
+    let active = true;
+    setLoadingRegionLevel("provinces");
+    fetch("/api/shop/regions?level=provinces")
+      .then((r) => r.json())
+      .then((d) => {
+        if (active && d?.success && Array.isArray(d.items)) {
+          setProvinces(d.items);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setLoadingRegionLevel("");
+      });
+    return () => {
+      active = false;
+    };
+  }, [cartOpen, provinces.length]);
+
+  const handleProvinceChange = async (provId: string) => {
+    const found = provinces.find((p) => p.id === provId);
+    setSelectedProvinceId(provId);
+    setSelectedProvinceName(found?.name || "");
+    setRegencies([]);
+    setDistricts([]);
+    setVillages([]);
+    setPostalOptions([]);
+    setSelectedRegencyId("");
+    setSelectedRegencyName("");
+    setSelectedDistrictId("");
+    setSelectedDistrictName("");
+    setSelectedVillageId("");
+    setSelectedVillageName("");
+    setSelectedPostalCode("");
+    if (!provId) return;
+
+    setLoadingRegionLevel("regencies");
+    try {
+      const res = await fetch(`/api/shop/regions?level=regencies&provinceId=${encodeURIComponent(provId)}`);
+      const data = await res.json();
+      if (data?.success && Array.isArray(data.items)) setRegencies(data.items);
+    } catch {
+      showToast("Gagal memuat daftar Kota/Kabupaten.", "error");
+    } finally {
+      setLoadingRegionLevel("");
+    }
+  };
+
+  const handleRegencyChange = async (regId: string) => {
+    const found = regencies.find((r) => r.id === regId);
+    setSelectedRegencyId(regId);
+    setSelectedRegencyName(found?.name || "");
+    setDistricts([]);
+    setVillages([]);
+    setPostalOptions([]);
+    setSelectedDistrictId("");
+    setSelectedDistrictName("");
+    setSelectedVillageId("");
+    setSelectedVillageName("");
+    setSelectedPostalCode("");
+    if (!regId) return;
+
+    setLoadingRegionLevel("districts");
+    try {
+      const res = await fetch(`/api/shop/regions?level=districts&regencyId=${encodeURIComponent(regId)}`);
+      const data = await res.json();
+      if (data?.success && Array.isArray(data.items)) setDistricts(data.items);
+    } catch {
+      showToast("Gagal memuat daftar Kecamatan.", "error");
+    } finally {
+      setLoadingRegionLevel("");
+    }
+  };
+
+  const handleDistrictChange = async (disId: string) => {
+    const found = districts.find((d) => d.id === disId);
+    setSelectedDistrictId(disId);
+    setSelectedDistrictName(found?.name || "");
+    setVillages([]);
+    setPostalOptions([]);
+    setSelectedVillageId("");
+    setSelectedVillageName("");
+    setSelectedPostalCode("");
+    if (!disId) return;
+
+    setLoadingRegionLevel("villages");
+    try {
+      const res = await fetch(`/api/shop/regions?level=villages&districtId=${encodeURIComponent(disId)}`);
+      const data = await res.json();
+      if (data?.success && Array.isArray(data.items)) setVillages(data.items);
+    } catch {
+      showToast("Gagal memuat daftar Kelurahan/Desa.", "error");
+    } finally {
+      setLoadingRegionLevel("");
+    }
+  };
+
+  const handleVillageChange = async (vilId: string) => {
+    const found = villages.find((v) => v.id === vilId);
+    const vilName = found?.name || "";
+    setSelectedVillageId(vilId);
+    setSelectedVillageName(vilName);
+    setPostalOptions([]);
+    setSelectedPostalCode("");
+    if (!vilId) return;
+
+    setLoadingRegionLevel("postal");
+    try {
+      const qs = new URLSearchParams({
+        level: "postal",
+        regencyId: selectedRegencyId,
+        districtId: selectedDistrictId,
+        villageName: vilName,
+        districtName: selectedDistrictName,
+        regencyName: selectedRegencyName,
+      });
+      const res = await fetch(`/api/shop/regions?${qs.toString()}`);
+      const data = await res.json();
+      if (data?.success && Array.isArray(data.items)) {
+        setPostalOptions(data.items);
+        if (data.recommended) {
+          setSelectedPostalCode(String(data.recommended));
+        } else if (data.items[0]?.id) {
+          setSelectedPostalCode(String(data.items[0].id));
+        }
+      }
+    } catch {
+      showToast("Gagal memuat opsi Kode Pos.", "error");
+    } finally {
+      setLoadingRegionLevel("");
+    }
+  };
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -555,8 +769,39 @@ export default function SukoEcommerceShopPage() {
       return;
     }
 
+    if (!customerName.trim()) {
+      showToast("Mohon isi Nama Lengkap terlebih dahulu.", "error");
+      return;
+    }
+
+    if (fulfillmentType === "DELIVERY") {
+      if (
+        !selectedProvinceName ||
+        !selectedRegencyName ||
+        !selectedDistrictName ||
+        !selectedVillageName ||
+        !selectedPostalCode
+      ) {
+        showToast(
+          "Mohon lengkapi pilihan Alamat (Provinsi s/d Kelurahan & Kode Pos) untuk pengiriman.",
+          "error"
+        );
+        return;
+      }
+    }
+
+    const regionParts = [
+      streetDetail.trim(),
+      selectedVillageName ? `Kel. ${selectedVillageName}` : "",
+      selectedDistrictName ? `Kec. ${selectedDistrictName}` : "",
+      selectedRegencyName,
+      selectedProvinceName,
+      selectedPostalCode ? `Kode Pos ${selectedPostalCode}` : "",
+    ].filter(Boolean);
+    const fullAddressStr = regionParts.join(", ");
+
     const lines: string[] = [
-      "Halo Kak, saya ingin pesan produk berikut dari *SUKO Online Shop*:",
+      "Halo Kak, saya ingin pesan produk berikut dari *SUKO Official Online Store*:",
       "",
     ];
     cart.forEach((c, idx) => {
@@ -571,15 +816,26 @@ export default function SukoEcommerceShopPage() {
     lines.push(
       "────────────────────",
       `🛒 Total Pesanan: *${totalCartItems} pcs*`,
-      `💰 Estimasi Total: *${formatRupiah(totalCartPrice)}*`
+      `💰 Estimasi Total: *${formatRupiah(totalCartPrice)}*`,
+      "",
+      "👤 *DATA PEMESAN*",
+      `• Nama: ${customerName.trim()}`,
+      `• No. Member: ${memberNumber.trim() || "Belum ada / Non-Member"}`
     );
-    if (customerName.trim()) {
-      lines.push(`👤 Nama: ${customerName.trim()}`);
+    if (fullAddressStr) {
+      lines.push(`• Alamat: ${fullAddressStr}`);
     }
+    lines.push(
+      "",
+      fulfillmentType === "PICKUP" ? "🏪 *METODE: AMBIL DI TOKO (PICKUP)*" : "🚚 *METODE: PENGIRIMAN KURIR*",
+      fulfillmentType === "PICKUP"
+        ? `• Jadwal Ambil: ${pickupTime}`
+        : `• Ekspedisi: ${shippingMethod}`
+    );
     if (customerNote.trim()) {
-      lines.push(`📝 Catatan: ${customerNote.trim()}`);
+      lines.push(`• Catatan: ${customerNote.trim()}`);
     }
-    lines.push("", "Mohon konfirmasi ketersediaan & cara pembayarannya ya Kak. Terima kasih!");
+    lines.push("", "Mohon konfirmasi & proses pesanannya ya Kak. Terima kasih!");
 
     window.open(buildWaUrl(lines.join("\n")), "_blank", "noopener,noreferrer");
   };
@@ -1636,31 +1892,285 @@ export default function SukoEcommerceShopPage() {
                     </div>
                   ))}
 
-                  {/* Form Opsional Pemesan */}
-                  <div className="mt-2 pt-3 border-t border-slate-200 flex flex-col gap-2.5">
-                    <div>
-                      <label className="block text-[11px] font-black text-slate-600 mb-1">
-                        Nama Pemesan (Opsional)
-                      </label>
-                      <input
-                        type="text"
-                        value={customerName}
-                        onChange={(e) => setCustomerName(e.target.value)}
-                        placeholder="Masukkan nama kamu..."
-                        className="w-full px-3 py-2 text-xs bg-[#F4F7FB] border border-blue-100 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0E4DA4]"
-                      />
+                  {/* ==========================================================
+                      FORM DATA PEMESAN, ALAMAT SELURUH INDONESIA (OPSI ALA CPNS),
+                      NO. MEMBER, & METODE PICKUP / PENGIRIMAN DI BAGIAN BAWAH
+                     ========================================================== */}
+                  <div className="mt-1 pt-3.5 border-t border-blue-100 flex flex-col gap-3">
+                    {/* Bagian 1: Identitas & Nomor Member */}
+                    <div className="rounded-2xl bg-[#F8FAFC] border border-blue-100 p-3 flex flex-col gap-2.5">
+                      <p className="text-[11px] font-black text-[#0B3B8C] uppercase tracking-wider flex items-center gap-1.5">
+                        <User className="w-3.5 h-3.5" />
+                        Data Pemesan &amp; Member
+                      </p>
+
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                          Nama Lengkap <span className="text-rose-500">*</span>
+                        </label>
+                        <input
+                          type="text"
+                          value={customerName}
+                          onChange={(e) => setCustomerName(e.target.value)}
+                          placeholder="Masukkan nama lengkap..."
+                          className="w-full h-9 px-3 text-xs bg-white border border-blue-200/80 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0E4DA4]"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 mb-1 flex items-center gap-1">
+                          <CreditCard className="w-3 h-3 text-[#0E4DA4]" />
+                          Nomor Member <span className="text-[10px] font-normal text-slate-400">(Opsional)</span>
+                        </label>
+                        <input
+                          type="text"
+                          value={memberNumber}
+                          onChange={(e) => setMemberNumber(e.target.value)}
+                          placeholder="Nomor member / No. HP terdaftar..."
+                          className="w-full h-9 px-3 text-xs bg-white border border-blue-200/80 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0E4DA4]"
+                        />
+                      </div>
                     </div>
-                    <div>
-                      <label className="block text-[11px] font-black text-slate-600 mb-1">
-                        Catatan Pengiriman / Ambil di Toko (Opsional)
-                      </label>
-                      <input
-                        type="text"
-                        value={customerNote}
-                        onChange={(e) => setCustomerNote(e.target.value)}
-                        placeholder="Misal: Ambil di toko hari ini / kirim gosend..."
-                        className="w-full px-3 py-2 text-xs bg-[#F4F7FB] border border-blue-100 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0E4DA4]"
-                      />
+
+                    {/* Bagian 2: Alamat Berjenjang Seluruh Indonesia (Opsi Dropdown + Kode Pos Otomatis) */}
+                    <div className="rounded-2xl bg-[#F8FAFC] border border-blue-100 p-3 flex flex-col gap-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-[11px] font-black text-[#0B3B8C] uppercase tracking-wider flex items-center gap-1.5">
+                          <MapPin className="w-3.5 h-3.5" />
+                          Alamat Lengkap (Indonesia)
+                        </p>
+                        {loadingRegionLevel && (
+                          <span className="text-[10px] font-bold text-[#0E4DA4] flex items-center gap-1">
+                            <Loader2 className="w-3 h-3 animate-spin" /> Memuat...
+                          </span>
+                        )}
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                          Provinsi {fulfillmentType === "DELIVERY" && <span className="text-rose-500">*</span>}
+                        </label>
+                        <select
+                          value={selectedProvinceId}
+                          onChange={(e) => handleProvinceChange(e.target.value)}
+                          className="w-full h-9 px-2.5 text-xs font-semibold bg-white border border-blue-200/80 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0E4DA4]"
+                        >
+                          <option value="">-- Pilih Provinsi --</option>
+                          {provinces.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                          Kota / Kabupaten {fulfillmentType === "DELIVERY" && <span className="text-rose-500">*</span>}
+                        </label>
+                        <select
+                          value={selectedRegencyId}
+                          disabled={!selectedProvinceId || loadingRegionLevel === "regencies"}
+                          onChange={(e) => handleRegencyChange(e.target.value)}
+                          className="w-full h-9 px-2.5 text-xs font-semibold bg-white border border-blue-200/80 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0E4DA4] disabled:bg-slate-100 disabled:text-slate-400"
+                        >
+                          <option value="">
+                            {!selectedProvinceId
+                              ? "-- Pilih Provinsi Dahulu --"
+                              : loadingRegionLevel === "regencies"
+                              ? "Memuat Kota/Kab..."
+                              : "-- Pilih Kota / Kabupaten --"}
+                          </option>
+                          {regencies.map((r) => (
+                            <option key={r.id} value={r.id}>
+                              {r.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                            Kecamatan {fulfillmentType === "DELIVERY" && <span className="text-rose-500">*</span>}
+                          </label>
+                          <select
+                            value={selectedDistrictId}
+                            disabled={!selectedRegencyId || loadingRegionLevel === "districts"}
+                            onChange={(e) => handleDistrictChange(e.target.value)}
+                            className="w-full h-9 px-2.5 text-xs font-semibold bg-white border border-blue-200/80 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0E4DA4] disabled:bg-slate-100 disabled:text-slate-400"
+                          >
+                            <option value="">
+                              {!selectedRegencyId
+                                ? "-- Pilih Kota/Kab --"
+                                : loadingRegionLevel === "districts"
+                                ? "Memuat..."
+                                : "-- Pilih Kecamatan --"}
+                            </option>
+                            {districts.map((d) => (
+                              <option key={d.id} value={d.id}>
+                                {d.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                            Kelurahan / Desa {fulfillmentType === "DELIVERY" && <span className="text-rose-500">*</span>}
+                          </label>
+                          <select
+                            value={selectedVillageId}
+                            disabled={!selectedDistrictId || loadingRegionLevel === "villages"}
+                            onChange={(e) => handleVillageChange(e.target.value)}
+                            className="w-full h-9 px-2.5 text-xs font-semibold bg-white border border-blue-200/80 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0E4DA4] disabled:bg-slate-100 disabled:text-slate-400"
+                          >
+                            <option value="">
+                              {!selectedDistrictId
+                                ? "-- Pilih Kecamatan --"
+                                : loadingRegionLevel === "villages"
+                                ? "Memuat..."
+                                : "-- Pilih Kelurahan/Desa --"}
+                            </option>
+                            {villages.map((v) => (
+                              <option key={v.id} value={v.id}>
+                                {v.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                          Kode Pos (Otomatis Sesuai Wilayah){" "}
+                          {fulfillmentType === "DELIVERY" && <span className="text-rose-500">*</span>}
+                        </label>
+                        <select
+                          value={selectedPostalCode}
+                          disabled={!selectedVillageId || loadingRegionLevel === "postal"}
+                          onChange={(e) => setSelectedPostalCode(e.target.value)}
+                          className="w-full h-9 px-2.5 text-xs font-bold bg-white border border-blue-200/80 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0E4DA4] disabled:bg-slate-100 disabled:text-slate-400"
+                        >
+                          <option value="">
+                            {!selectedVillageId
+                              ? "-- Pilih Kelurahan/Desa Dahulu --"
+                              : loadingRegionLevel === "postal"
+                              ? "Mencari Kode Pos..."
+                              : postalOptions.length === 0
+                              ? "-- Kode Pos Tidak Ditemukan --"
+                              : "-- Pilih Kode Pos --"}
+                          </option>
+                          {postalOptions.map((kp) => (
+                            <option key={kp.id} value={kp.id}>
+                              {kp.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                          Detail Jalan / No. Rumah / Patokan
+                        </label>
+                        <input
+                          type="text"
+                          value={streetDetail}
+                          onChange={(e) => setStreetDetail(e.target.value)}
+                          placeholder="Nama jalan, nomor rumah, RT/RW..."
+                          className="w-full h-9 px-3 text-xs bg-white border border-blue-200/80 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0E4DA4]"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Bagian 3 (Paling Bawah): Pickup di Toko vs Pengiriman + Metode Ekspedisi */}
+                    <div className="rounded-2xl bg-[#F8FAFC] border border-blue-100 p-3 flex flex-col gap-2.5">
+                      <p className="text-[11px] font-black text-[#0B3B8C] uppercase tracking-wider">
+                        Pilih Pengambilan / Pengiriman
+                      </p>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setFulfillmentType("PICKUP")}
+                          className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer flex items-center gap-2 ${
+                            fulfillmentType === "PICKUP"
+                              ? "bg-[#EFF6FF] border-[#0E4DA4] text-[#0B3B8C] ring-2 ring-[#0E4DA4]/20"
+                              : "bg-white border-slate-200 text-slate-600 hover:border-blue-200"
+                          }`}
+                        >
+                          <Store className="w-4 h-4 shrink-0" />
+                          <div className="min-w-0">
+                            <p className="text-xs font-black leading-tight">Ambil di Toko</p>
+                            <p className="text-[10px] opacity-75 truncate">Pickup Langsung</p>
+                          </div>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setFulfillmentType("DELIVERY")}
+                          className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer flex items-center gap-2 ${
+                            fulfillmentType === "DELIVERY"
+                              ? "bg-[#EFF6FF] border-[#0E4DA4] text-[#0B3B8C] ring-2 ring-[#0E4DA4]/20"
+                              : "bg-white border-slate-200 text-slate-600 hover:border-blue-200"
+                          }`}
+                        >
+                          <Truck className="w-4 h-4 shrink-0" />
+                          <div className="min-w-0">
+                            <p className="text-xs font-black leading-tight">Pengiriman</p>
+                            <p className="text-[10px] opacity-75 truncate">Kurir / Ekspedisi</p>
+                          </div>
+                        </button>
+                      </div>
+
+                      {fulfillmentType === "PICKUP" ? (
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                            Rencana Waktu Ambil di Toko
+                          </label>
+                          <select
+                            value={pickupTime}
+                            onChange={(e) => setPickupTime(e.target.value)}
+                            className="w-full h-9 px-2.5 text-xs font-semibold bg-white border border-blue-200/80 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0E4DA4]"
+                          >
+                            {PICKUP_TIME_OPTIONS.map((opt) => (
+                              <option key={opt} value={opt}>
+                                {opt}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      ) : (
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                            Metode Pengiriman / Kurir <span className="text-rose-500">*</span>
+                          </label>
+                          <select
+                            value={shippingMethod}
+                            onChange={(e) => setShippingMethod(e.target.value)}
+                            className="w-full h-9 px-2.5 text-xs font-semibold bg-white border border-blue-200/80 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0E4DA4]"
+                          >
+                            {SHIPPING_METHODS.map((m) => (
+                              <option key={m.id} value={m.label}>
+                                {m.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                          Catatan Tambahan (Opsional)
+                        </label>
+                        <input
+                          type="text"
+                          value={customerNote}
+                          onChange={(e) => setCustomerNote(e.target.value)}
+                          placeholder="Catatan khusus untuk admin..."
+                          className="w-full h-9 px-3 text-xs bg-white border border-blue-200/80 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0E4DA4]"
+                        />
+                      </div>
                     </div>
                   </div>
                 </>
