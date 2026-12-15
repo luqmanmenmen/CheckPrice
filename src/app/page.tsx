@@ -3323,6 +3323,22 @@ export default function Home() {
     }
   };
 
+  // Auto-buka produk saat diakses lewat link cepat dari Dashboard Super Admin (contoh: /?q=54715325)
+  const urlDeepLinkHandledRef = useRef(false);
+  useEffect(() => {
+    if (urlDeepLinkHandledRef.current || typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const qParam = (params.get("q") || params.get("sku") || params.get("barcode") || "").trim();
+    if (!qParam) return;
+    urlDeepLinkHandledRef.current = true;
+    manualInputRef.current = qParam;
+    setManualInput(qParam);
+    setHasInputText(true);
+    if (inputRef.current) inputRef.current.value = qParam;
+    searchProduct(qParam, 1, true, "ALL", "ALL", "", undefined, "ALL", "ALL");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const handleClear = () => {
     activeSearchAbortRef.current?.abort();
     activeSearchAbortRef.current = null;

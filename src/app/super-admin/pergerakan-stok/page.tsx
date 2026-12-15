@@ -34,12 +34,66 @@ import {
   Tag,
   BadgePercent,
   Columns2,
+  ExternalLink,
+  Barcode,
+  Hash,
 } from "lucide-react";
 
 type DivisionKey = "ALL" | "MEN_CASUAL" | "LADIES_CASUAL" | "KIDS_BOY" | "KIDS_GIRL" | "SUKO_GO";
 type ConcreteDivisionKey = Exclude<DivisionKey, "ALL">;
 type Top10TabKey = "top10Out" | "top10HighestStock" | "top10Critical" | "top10In";
 type PriceSegmentMode = "SPLIT" | "NORMAL" | "PROMO";
+type Top10LevelMode = "ARTICLE" | "SKU";
+
+function buildSaAppProductUrl(skuOrBarcode?: string | null): string {
+  const clean = String(skuOrBarcode || "").trim();
+  return clean ? `/?q=${encodeURIComponent(clean)}` : "/";
+}
+
+function buildRankedTop10Skus(
+  skuList: SkuMovementItem[],
+  tab: Top10TabKey
+): (SkuMovementItem & { rank: number })[] {
+  let list: SkuMovementItem[] = [];
+  if (tab === "top10Out") {
+    list = skuList
+      .filter((s) => s.weekOut > 0)
+      .sort(
+        (a, b) =>
+          b.weekOut - a.weekOut ||
+          b.currentStock - a.currentStock ||
+          a.sku.localeCompare(b.sku)
+      );
+  } else if (tab === "top10In") {
+    list = skuList
+      .filter((s) => s.weekIn > 0)
+      .sort(
+        (a, b) =>
+          b.weekIn - a.weekIn ||
+          b.currentStock - a.currentStock ||
+          a.sku.localeCompare(b.sku)
+      );
+  } else if (tab === "top10Critical") {
+    list = skuList
+      .filter((s) => s.currentStock >= 1 && s.currentStock <= 5)
+      .sort(
+        (a, b) =>
+          b.weekOut - a.weekOut ||
+          a.currentStock - b.currentStock ||
+          a.sku.localeCompare(b.sku)
+      );
+  } else {
+    list = skuList
+      .filter((s) => s.currentStock > 0)
+      .sort(
+        (a, b) =>
+          b.currentStock - a.currentStock ||
+          b.weekOut - a.weekOut ||
+          a.sku.localeCompare(b.sku)
+      );
+  }
+  return list.slice(0, 10).map((item, idx) => ({ ...item, rank: idx + 1 }));
+}
 
 function isPromoPriceItem(item: {
   isPromo?: boolean;
@@ -109,6 +163,7 @@ interface ArticleMovementItem {
   rank?: number;
   article: string;
   sku: string;
+  barcode?: string | null;
   description: string;
   division: string;
   divisionLabel: string;
@@ -133,7 +188,9 @@ interface ArticleMovementItem {
 }
 
 interface SkuMovementItem {
+  rank?: number;
   sku: string;
+  barcode?: string | null;
   article: string;
   description: string;
   division: string;
@@ -378,6 +435,7 @@ export default function PergerakanStokDashboardPage() {
   const [boardLayout, setBoardLayout] = useState<"multi-board" | "single-focus">("multi-board");
   const [selectedDivision, setSelectedDivision] = useState<DivisionKey>("ALL");
   const [top10Tab, setTop10Tab] = useState<Top10TabKey>("top10Out");
+  const [top10Level, setTop10Level] = useState<Top10LevelMode>("ARTICLE");
   const [priceSegment, setPriceSegment] = useState<PriceSegmentMode>("SPLIT");
   const [tablePriceFilter, setTablePriceFilter] = useState<"all" | "normal" | "promo">("all");
   const [pingMode, setPingMode] = useState<"hybrid" | "per-sku">("hybrid");
@@ -654,6 +712,7 @@ export default function PergerakanStokDashboardPage() {
       const parentArt = articleLookup.get(`${div}::${rawItem.article}`) || articleLookup.get(rawItem.article);
       return {
         sku: rawItem.sku,
+        barcode: rawItem.barcode || parentArt?.barcode || null,
         article: rawItem.article,
         description: rawItem.description || parentArt?.description || rawItem.article || rawItem.sku,
         division: div,
@@ -698,8 +757,50 @@ export default function PergerakanStokDashboardPage() {
         totalIn: items.reduce((acc, x) => acc + x.weekIn, 0),
         items: items.sort((a, b) => sortSizeToken(a.size, b.size)),
       }))
-      .sort((a, b) => b.totalCurrent - a.totalCurrent || a.color.localeCompare(b.color));
+      .sort((a, b) => b.totalOut - a.totalOut || b.totalCurrent - a.totalCurrent || a.color.localeCompare(b.color));
   }, [inspectedArticle, allHydratedSkus]);
+
+  // Ranking SKU paling banyak keluar / stok terbanyak di dalam modal artikel
+  const inspectedTopSkus = useMemo(() => {
+    if (!inspectedArticle) return [];
+    const matching = allHydratedSkus.filter(
+      (s) => s.article === inspectedArticle.article && s.division === inspectedArticle.division
+    );
+    return [...matching]
+      .sort(
+        (a, b) =>
+          b.weekOut - a.weekOut ||
+          b.currentStock - a.currentStock ||
+          sortSizeToken(a.size, b.size)
+      )
+      .slice(0, 8);
+  }, [inspectedArticle, allHydratedSkus]);
+
+  // Pembagian Top 10 Per-SKU (Normal Price vs Produk Promo) per Divisi
+  const segmentedTop10Skus = useMemo(() => {
+    const divKeys: DivisionKey[] = [
+      "ALL",
+      "MEN_CASUAL",
+      "LADIES_CASUAL",
+      "KIDS_BOY",
+      "KIDS_GIRL",
+      "SUKO_GO",
+    ];
+    const normalByDiv: Record<string, (SkuMovementItem & { rank: number })[]> = {};
+    const promoByDiv: Record<string, (SkuMovementItem & { rank: number })[]> = {};
+    for (const dk of divKeys) {
+      const sub = dk === "ALL" ? allHydratedSkus : allHydratedSkus.filter((s) => s.division === dk);
+      normalByDiv[dk] = buildRankedTop10Skus(
+        sub.filter((s) => !isPromoPriceItem(s)),
+        top10Tab
+      );
+      promoByDiv[dk] = buildRankedTop10Skus(
+        sub.filter((s) => isPromoPriceItem(s)),
+        top10Tab
+      );
+    }
+    return { normalByDiv, promoByDiv };
+  }, [allHydratedSkus, top10Tab]);
 
   // Pembagian Top 10 Normal Price vs Top 10 Produk Promo per Divisi (pakai hasil Python jika ada, atau hitung identik dari summary.articles)
   const segmentedTop10 = useMemo(() => {
@@ -763,7 +864,7 @@ export default function PergerakanStokDashboardPage() {
       if (statusFilter === "empty" && a.currentStock > 0) return false;
       if (statusFilter === "new" && !a.isNewArrival) return false;
       if (q) {
-        const hay = `${a.article} ${a.sku} ${a.description} ${a.divisionLabel} ${a.dept}`.toLowerCase();
+        const hay = `${a.article} ${a.sku} ${a.barcode || ""} ${a.description} ${a.divisionLabel} ${a.dept}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -783,7 +884,7 @@ export default function PergerakanStokDashboardPage() {
       if (statusFilter === "empty" && s.currentStock > 0) return false;
       if (statusFilter === "new" && !s.isNewArrival) return false;
       if (q) {
-        const hay = `${s.sku} ${s.article} ${s.description} ${s.color} ${s.size} ${s.divisionLabel}`.toLowerCase();
+        const hay = `${s.sku} ${s.barcode || ""} ${s.article} ${s.description} ${s.color} ${s.size} ${s.divisionLabel}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -908,7 +1009,7 @@ export default function PergerakanStokDashboardPage() {
     top10In: "Top 10 Barang Masuk / Restock Terbanyak",
   };
 
-  const renderMetricBadge = (item: ArticleMovementItem) => {
+  const renderMetricBadge = (item: { weekOut: number; weekIn: number; currentStock: number }) => {
     if (top10Tab === "top10Out") {
       return (
         <span className="px-2.5 py-1 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 font-black text-xs tabular-nums">
@@ -997,7 +1098,7 @@ export default function PergerakanStokDashboardPage() {
             className="bg-white rounded-3xl max-w-3xl w-full max-h-[88vh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="p-4 sm:p-5 border-b border-slate-200 flex items-start justify-between gap-4 bg-slate-50/70">
+            <div className="p-4 sm:p-5 border-b border-slate-200 flex items-start justify-between gap-4 bg-slate-50/70 shrink-0">
               <div className="flex items-center gap-3.5 min-w-0">
                 <SafeProductThumb
                   src={inspectedArticle.imageUrl}
@@ -1010,6 +1111,15 @@ export default function PergerakanStokDashboardPage() {
                     <span className="font-mono text-xs font-black bg-slate-900 text-white px-2 py-0.5 rounded-md">
                       ART: {inspectedArticle.article}
                     </span>
+                    <span className="font-mono text-[11px] font-bold bg-blue-50 text-blue-800 border border-blue-200 px-2 py-0.5 rounded-md">
+                      SKU: {inspectedArticle.sku}
+                    </span>
+                    {inspectedArticle.barcode && (
+                      <span className="font-mono text-[11px] font-bold bg-slate-100 text-slate-700 border border-slate-200 px-2 py-0.5 rounded-md inline-flex items-center gap-1">
+                        <Barcode className="w-3 h-3" />
+                        {inspectedArticle.barcode}
+                      </span>
+                    )}
                     <span
                       className={`text-[11px] font-extrabold px-2 py-0.5 rounded-md border ${
                         DIVISION_THEME_MAP[inspectedArticle.division]?.pillClass ||
@@ -1026,7 +1136,7 @@ export default function PergerakanStokDashboardPage() {
                   <h3 className="text-sm sm:text-base font-black text-slate-900 mt-1.5 leading-snug">
                     {inspectedArticle.description}
                   </h3>
-                  <div className="flex flex-wrap items-center gap-2 mt-1 text-xs">
+                  <div className="flex flex-wrap items-center gap-2 mt-1.5 text-xs">
                     {inspectedArticle.hargaPromo && inspectedArticle.hargaPromo < inspectedArticle.hargaNormal ? (
                       <>
                         <span className="font-black text-rose-600">{formatRupiah(inspectedArticle.hargaPromo)}</span>
@@ -1037,6 +1147,14 @@ export default function PergerakanStokDashboardPage() {
                     )}
                     <span className="text-slate-300">•</span>
                     <span className="text-slate-500 font-semibold">Dept: {inspectedArticle.dept}</span>
+                    <Link
+                      href={buildSaAppProductUrl(inspectedArticle.sku || inspectedArticle.barcode)}
+                      target="_blank"
+                      className="ml-1 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0E4DA4] hover:bg-[#0B3B8C] text-white text-[11px] font-black shadow-2xs transition-colors"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                      Lihat di Katalog App Toko SA
+                    </Link>
                   </div>
                 </div>
               </div>
@@ -1050,7 +1168,7 @@ export default function PergerakanStokDashboardPage() {
             </div>
 
             {/* Ringkasan Akuntansi Artikel */}
-            <div className="grid grid-cols-4 gap-2 p-3.5 bg-white border-b border-slate-100 text-center">
+            <div className="grid grid-cols-4 gap-2 p-3.5 bg-white border-b border-slate-100 text-center shrink-0">
               <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/70">
                 <p className="text-[10px] font-bold uppercase text-slate-500">Base Awal</p>
                 <p className="text-base font-black text-slate-900 tabular-nums mt-0.5">
@@ -1077,43 +1195,125 @@ export default function PergerakanStokDashboardPage() {
               </div>
             </div>
 
-            {/* Rincian Matriks Warna & Size Per SKU */}
-            <div className="p-4 sm:p-5 overflow-y-auto flex-1 flex flex-col gap-3.5">
+            {/* Rincian Matriks Warna & Size Per SKU (anti-gepeng: block layout + min-h-0 overflow-y-auto) */}
+            <div className="p-4 sm:p-5 overflow-y-auto flex-1 min-h-0 space-y-4">
+              {/* Ranking SKU Paling Banyak Keluar / Teraktif di Artikel Ini */}
+              {inspectedTopSkus.length > 0 && (
+                <div className="rounded-2xl border border-blue-200 bg-blue-50/40 p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                    <div>
+                      <h4 className="text-xs font-black text-[#0B3B8C] uppercase tracking-wide flex items-center gap-1.5">
+                        <Trophy className="w-3.5 h-3.5 text-amber-500" />
+                        Analisis Per-SKU: Urutan SKU Keluar Terbanyak / Stok Teraktif
+                      </h4>
+                      <p className="text-[10px] text-slate-500">
+                        Klik kartu SKU mana saja untuk langsung melihat produk ini di Katalog App Toko SA
+                      </p>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {inspectedTopSkus.map((v, idx) => (
+                      <Link
+                        key={`top-sku-${v.sku}`}
+                        href={buildSaAppProductUrl(v.sku)}
+                        target="_blank"
+                        className="p-2.5 rounded-xl bg-white border border-blue-100 hover:border-[#0E4DA4] hover:shadow-xs transition-all flex items-center justify-between gap-2 group"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className={`w-6 h-6 rounded-lg text-[10px] font-black flex items-center justify-center shrink-0 ${
+                              idx === 0
+                                ? "bg-amber-400 text-amber-950"
+                                : idx === 1
+                                  ? "bg-slate-300 text-slate-900"
+                                  : idx === 2
+                                    ? "bg-orange-300 text-orange-950"
+                                    : "bg-slate-100 text-slate-600"
+                            }`}
+                          >
+                            #{idx + 1}
+                          </span>
+                          <div className="min-w-0">
+                            <p className="text-[11px] font-black text-slate-900 truncate group-hover:text-[#0E4DA4]">
+                              {v.color} • Size {v.size}
+                            </p>
+                            <p className="font-mono text-[10px] text-slate-500 truncate">
+                              SKU: <strong>{v.sku}</strong>
+                              {v.barcode ? ` • BC: ${v.barcode}` : ""}
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0 text-[10px] font-black tabular-nums">
+                          {v.weekOut > 0 ? (
+                            <span className="px-2 py-0.5 rounded-md bg-rose-100 text-rose-700">
+                              -{formatNumber(v.weekOut)} keluar
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded-md bg-slate-900 text-white">
+                              {formatNumber(v.currentStock)} pcs
+                            </span>
+                          )}
+                          <ExternalLink className="w-3 h-3 text-slate-400 group-hover:text-[#0E4DA4]" />
+                        </div>
+                      </Link>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {inspectedVariantsByColor.length === 0 ? (
                 <p className="text-xs text-slate-500 text-center py-6">Rincian varian SKU tidak ditemukan.</p>
               ) : (
                 inspectedVariantsByColor.map((grp) => (
-                  <div key={grp.color} className="rounded-2xl border border-slate-200 overflow-hidden">
+                  <div key={grp.color} className="rounded-2xl border border-slate-200 overflow-hidden bg-white">
                     <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
                       <span className="text-xs font-black text-slate-800 uppercase tracking-wide">
-                        Warna: {grp.color}
+                        Warna: {grp.color} ({grp.items.length} Size)
                       </span>
                       <div className="flex items-center gap-2 text-[11px] font-bold tabular-nums">
                         <span className="text-slate-500">Base {formatNumber(grp.totalBase)}</span>
-                        {grp.totalOut > 0 && <span className="text-rose-600">-{formatNumber(grp.totalOut)}</span>}
+                        {grp.totalOut > 0 && <span className="text-rose-600">-{formatNumber(grp.totalOut)} keluar</span>}
                         {grp.totalIn > 0 && <span className="text-emerald-600">+{formatNumber(grp.totalIn)}</span>}
                         <span className="px-2 py-0.5 rounded-md bg-slate-900 text-white">
                           Live {formatNumber(grp.totalCurrent)} pcs
                         </span>
                       </div>
                     </div>
-                    <div className="p-3 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
+                    <div className="p-3 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
                       {grp.items.map((v) => (
-                        <div
+                        <Link
                           key={v.sku}
-                          className={`p-2.5 rounded-xl border text-xs flex flex-col justify-between ${
+                          href={buildSaAppProductUrl(v.sku)}
+                          target="_blank"
+                          title={`Klik untuk buka SKU ${v.sku} di Katalog App Toko SA`}
+                          className={`p-2.5 rounded-xl border text-xs flex flex-col justify-between transition-all hover:border-[#0E4DA4] hover:shadow-xs group ${
                             v.currentStock > 0
                               ? "bg-white border-slate-200"
-                              : "bg-slate-50/80 border-slate-200/60 opacity-75"
+                              : "bg-slate-50/80 border-slate-200/60 opacity-80"
                           }`}
                         >
-                          <div className="flex items-center justify-between gap-1">
+                          <div className="flex items-center justify-between gap-1.5">
                             <span className="px-2 py-0.5 rounded-md bg-slate-900 text-white font-black text-[11px]">
-                              {v.size}
+                              Size {v.size}
                             </span>
-                            <span className="font-mono text-[10px] font-bold text-slate-500">#{v.sku}</span>
+                            <span className="inline-flex items-center gap-1 text-[10px] font-black text-[#0E4DA4] opacity-80 group-hover:opacity-100">
+                              App SA <ExternalLink className="w-3 h-3" />
+                            </span>
                           </div>
-                          <div className="mt-2 flex items-end justify-between">
+
+                          <div className="mt-2 font-mono text-[10px] text-slate-600 space-y-0.5">
+                            <p className="truncate">
+                              SKU: <strong className="text-slate-900">{v.sku}</strong>
+                            </p>
+                            {v.barcode && (
+                              <p className="truncate text-slate-500 flex items-center gap-1">
+                                <Barcode className="w-3 h-3 shrink-0" />
+                                <span>{v.barcode}</span>
+                              </p>
+                            )}
+                          </div>
+
+                          <div className="mt-2 pt-1.5 border-t border-slate-100 flex items-end justify-between">
                             <div>
                               <p className="text-[10px] text-slate-400 font-semibold">
                                 Base: {formatNumber(v.baseStock)}
@@ -1123,19 +1323,27 @@ export default function PergerakanStokDashboardPage() {
                                   v.currentStock <= 0
                                     ? "text-rose-500"
                                     : v.currentStock <= 3
-                                    ? "text-amber-600"
-                                    : "text-slate-900"
+                                      ? "text-amber-600"
+                                      : "text-slate-900"
                                 }`}
                               >
                                 {formatNumber(v.currentStock)} pcs
                               </p>
                             </div>
                             <div className="flex flex-col items-end text-[10px] font-black tabular-nums">
-                              {v.weekOut > 0 && <span className="text-rose-600">-{formatNumber(v.weekOut)}</span>}
-                              {v.weekIn > 0 && <span className="text-emerald-600">+{formatNumber(v.weekIn)}</span>}
+                              {v.weekOut > 0 && (
+                                <span className="px-1.5 py-0.5 rounded bg-rose-50 text-rose-600">
+                                  -{formatNumber(v.weekOut)} keluar
+                                </span>
+                              )}
+                              {v.weekIn > 0 && (
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-600 mt-0.5">
+                                  +{formatNumber(v.weekIn)} masuk
+                                </span>
+                              )}
                             </div>
                           </div>
-                        </div>
+                        </Link>
                       ))}
                     </div>
                   </div>
@@ -1588,6 +1796,34 @@ export default function PergerakanStokDashboardPage() {
                   return (
                     <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-2xl bg-slate-50 border border-slate-200/80">
                       <div className="flex flex-wrap items-center gap-1.5">
+                        {/* Switcher Level Analisis: Per Artikel vs Per SKU (Warna & Size) */}
+                        <div className="flex items-center bg-white border border-slate-200 rounded-xl p-0.5 mr-1">
+                          <button
+                            type="button"
+                            onClick={() => setTop10Level("ARTICLE")}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-black flex items-center gap-1 transition-all cursor-pointer ${
+                              top10Level === "ARTICLE"
+                                ? "bg-indigo-600 text-white shadow-2xs"
+                                : "text-slate-600 hover:bg-slate-100"
+                            }`}
+                          >
+                            <Layers className="w-3 h-3" />
+                            Per Artikel
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setTop10Level("SKU")}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-black flex items-center gap-1 transition-all cursor-pointer ${
+                              top10Level === "SKU"
+                                ? "bg-indigo-600 text-white shadow-2xs"
+                                : "text-slate-600 hover:bg-slate-100"
+                            }`}
+                          >
+                            <Hash className="w-3 h-3" />
+                            Per SKU (Warna/Size)
+                          </button>
+                        </div>
+
                         <button
                           type="button"
                           onClick={() => setPriceSegment("SPLIT")}
@@ -1733,6 +1969,10 @@ export default function PergerakanStokDashboardPage() {
                             const divList: ArticleMovementItem[] = isPromoSeg
                               ? segmentedTop10.promoByDiv[cfg.key] || []
                               : segmentedTop10.normalByDiv[cfg.key] || [];
+                            const divSkuList = isPromoSeg
+                              ? segmentedTop10Skus.promoByDiv[cfg.key] || []
+                              : segmentedTop10Skus.normalByDiv[cfg.key] || [];
+                            const isEmptyDiv = top10Level === "SKU" ? divSkuList.length === 0 : divList.length === 0;
 
                             return (
                               <div
@@ -1775,14 +2015,14 @@ export default function PergerakanStokDashboardPage() {
                                   </button>
                                 </div>
 
-                                {/* Isi 10 Peringkat Divisi */}
-                                {divList.length === 0 ? (
+                                {/* Isi 10 Peringkat Divisi (Mode Per Artikel vs Per SKU) */}
+                                {isEmptyDiv ? (
                                   <div className="p-7 text-center flex flex-col items-center justify-center gap-2 flex-1 bg-slate-50/50">
                                     <Clock className="w-6 h-6 text-slate-400" />
                                     <p className="text-xs font-bold text-slate-700">
                                       {kpis?.isBaseStage && top10Tab === "top10Out"
                                         ? `Base Data ${cfg.label} (${isPromoSeg ? "Promo" : "Normal Price"}) sudah terkunci hari ini.`
-                                        : `Belum ada produk ${isPromoSeg ? "Promo" : "Normal Price"} pada tab ini di ${cfg.label}.`}
+                                        : `Belum ada ${top10Level === "SKU" ? "SKU" : "produk"} ${isPromoSeg ? "Promo" : "Normal Price"} pada tab ini di ${cfg.label}.`}
                                     </p>
                                     {kpis?.isBaseStage && top10Tab === "top10Out" && (
                                       <button
@@ -1793,6 +2033,94 @@ export default function PergerakanStokDashboardPage() {
                                         Lihat Top 10 Stok Terbanyak →
                                       </button>
                                     )}
+                                  </div>
+                                ) : top10Level === "SKU" ? (
+                                  <div className="divide-y divide-slate-100">
+                                    {divSkuList.map((skuItem, idx) => {
+                                      const rank = skuItem.rank || idx + 1;
+                                      const badgeRank =
+                                        rank === 1
+                                          ? "bg-amber-400 text-amber-950 ring-2 ring-amber-200"
+                                          : rank === 2
+                                            ? "bg-slate-300 text-slate-900"
+                                            : rank === 3
+                                              ? "bg-orange-300 text-orange-950"
+                                              : "bg-slate-100 text-slate-600";
+                                      return (
+                                        <Link
+                                          key={`sku-${seg}-${cfg.key}-${skuItem.sku}-${rank}`}
+                                          href={buildSaAppProductUrl(skuItem.sku)}
+                                          target="_blank"
+                                          className="w-full text-left px-3.5 py-2.5 hover:bg-blue-50/40 transition-colors flex items-center gap-3 group"
+                                        >
+                                          <div
+                                            className={`w-7 h-7 rounded-lg font-black text-[11px] flex items-center justify-center shrink-0 ${badgeRank}`}
+                                          >
+                                            #{rank}
+                                          </div>
+                                          <SafeProductThumb
+                                            src={skuItem.imageUrl}
+                                            alt={skuItem.description}
+                                            sizeClass="w-10 h-12"
+                                            iconClass="w-4 h-4 text-slate-300"
+                                          />
+                                          <div className="flex-1 min-w-0">
+                                            <div className="flex items-center gap-1.5 flex-wrap">
+                                              <span className="font-mono text-[10px] font-black text-white bg-slate-900 px-1.5 py-0.2 rounded">
+                                                SKU: {skuItem.sku}
+                                              </span>
+                                              <span className="text-[10px] font-black px-1.5 py-0.2 rounded bg-indigo-50 text-indigo-800 border border-indigo-200">
+                                                {skuItem.color} • {skuItem.size}
+                                              </span>
+                                              {skuItem.barcode && (
+                                                <span className="font-mono text-[9px] text-slate-500 inline-flex items-center gap-0.5">
+                                                  <Barcode className="w-3 h-3" />
+                                                  {skuItem.barcode}
+                                                </span>
+                                              )}
+                                            </div>
+                                            <p className="text-xs font-bold text-slate-800 truncate mt-0.5 group-hover:text-[#0E4DA4]">
+                                              {skuItem.description}
+                                            </p>
+                                            <p className="text-[10px] text-slate-500 mt-0.5 tabular-nums flex flex-wrap items-center gap-1">
+                                              <span>
+                                                Base <strong>{formatNumber(skuItem.baseStock)}</strong> → Live{" "}
+                                                <strong className="text-slate-800">
+                                                  {formatNumber(skuItem.currentStock)} pcs
+                                                </strong>
+                                              </span>
+                                              {skuItem.hargaNormal > 0 && (
+                                                <span>
+                                                  •{" "}
+                                                  {isPromoSeg &&
+                                                  skuItem.hargaPromo &&
+                                                  skuItem.hargaPromo < skuItem.hargaNormal ? (
+                                                    <>
+                                                      <strong className="text-rose-600">
+                                                        {formatRupiah(skuItem.hargaPromo)}
+                                                      </strong>{" "}
+                                                      <span className="line-through text-slate-400">
+                                                        {formatRupiah(skuItem.hargaNormal)}
+                                                      </span>
+                                                    </>
+                                                  ) : (
+                                                    <strong className="text-slate-700">
+                                                      {formatRupiah(skuItem.hargaNormal)}
+                                                    </strong>
+                                                  )}
+                                                </span>
+                                              )}
+                                            </p>
+                                          </div>
+                                          <div className="flex flex-col items-end gap-1 shrink-0">
+                                            {renderMetricBadge(skuItem)}
+                                            <span className="text-[9px] font-black text-[#0E4DA4] inline-flex items-center gap-0.5">
+                                              App SA <ExternalLink className="w-2.5 h-2.5" />
+                                            </span>
+                                          </div>
+                                        </Link>
+                                      );
+                                    })}
                                   </div>
                                 ) : (
                                   <div className="divide-y divide-slate-100">
@@ -1808,9 +2136,8 @@ export default function PergerakanStokDashboardPage() {
                                               : "bg-slate-100 text-slate-600";
 
                                       return (
-                                        <button
+                                        <div
                                           key={`${seg}-${cfg.key}-${item.article}-${rank}`}
-                                          type="button"
                                           onClick={() => setInspectedArticle(item)}
                                           className="w-full text-left px-3.5 py-2.5 hover:bg-slate-50 transition-colors flex items-center gap-3 group cursor-pointer"
                                         >
@@ -1831,6 +2158,9 @@ export default function PergerakanStokDashboardPage() {
                                             <div className="flex items-center gap-1.5 flex-wrap">
                                               <span className="font-mono text-[10px] font-black text-slate-700 bg-slate-100 border border-slate-200 px-1.5 py-0.2 rounded">
                                                 {item.article}
+                                              </span>
+                                              <span className="font-mono text-[10px] font-bold text-blue-800 bg-blue-50 border border-blue-100 px-1.5 py-0.2 rounded">
+                                                SKU: {item.sku}
                                               </span>
                                               <span className="text-[10px] text-slate-400 font-semibold">
                                                 {item.variantCount} SKU
@@ -1865,6 +2195,12 @@ export default function PergerakanStokDashboardPage() {
                                                   {formatNumber(item.currentStock)} pcs
                                                 </strong>
                                               </span>
+                                              {item.barcode && (
+                                                <span className="font-mono text-[9px] text-slate-500 inline-flex items-center gap-0.5">
+                                                  • <Barcode className="w-2.5 h-2.5" />
+                                                  {item.barcode}
+                                                </span>
+                                              )}
                                               {item.hargaNormal > 0 && (
                                                 <span>
                                                   •{" "}
@@ -1889,11 +2225,19 @@ export default function PergerakanStokDashboardPage() {
                                             </p>
                                           </div>
 
-                                          <div className="flex items-center gap-1.5 shrink-0">
+                                          <div className="flex flex-col items-end gap-1 shrink-0">
                                             {renderMetricBadge(item)}
-                                            <ChevronRight className="w-4 h-4 text-slate-300 group-hover:text-slate-600" />
+                                            <Link
+                                              href={buildSaAppProductUrl(item.sku || item.barcode)}
+                                              target="_blank"
+                                              onClick={(e) => e.stopPropagation()}
+                                              className="px-2 py-0.5 rounded-md bg-blue-50 hover:bg-[#0E4DA4] text-[#0B3B8C] hover:text-white text-[9px] font-black inline-flex items-center gap-0.5 transition-colors"
+                                              title={`Buka SKU ${item.sku} di Katalog App Toko SA`}
+                                            >
+                                              App SA <ExternalLink className="w-2.5 h-2.5" />
+                                            </Link>
                                           </div>
-                                        </button>
+                                        </div>
                                       );
                                     })}
                                   </div>
@@ -1927,6 +2271,10 @@ export default function PergerakanStokDashboardPage() {
                     const focusList: ArticleMovementItem[] = isPromoSeg
                       ? segmentedTop10.promoByDiv[selectedDivision] || []
                       : segmentedTop10.normalByDiv[selectedDivision] || [];
+                    const focusSkuList = isPromoSeg
+                      ? segmentedTop10Skus.promoByDiv[selectedDivision] || []
+                      : segmentedTop10Skus.normalByDiv[selectedDivision] || [];
+                    const isEmptyFocus = top10Level === "SKU" ? focusSkuList.length === 0 : focusList.length === 0;
                     const divCnt = segmentedTop10.countsByDiv[selectedDivision] || {
                       normalArticles: 0,
                       promoArticles: 0,
@@ -1967,13 +2315,13 @@ export default function PergerakanStokDashboardPage() {
                           </div>
                         </div>
 
-                        {focusList.length === 0 ? (
+                        {isEmptyFocus ? (
                           <div className="p-10 text-center flex flex-col items-center gap-2 bg-slate-50/60">
                             <AlertTriangle className="w-6 h-6 text-amber-500" />
                             <p className="text-xs sm:text-sm font-bold text-slate-800">
                               {kpis?.isBaseStage && top10Tab === "top10Out"
                                 ? `Base Data ${activeDivStats?.label} (${isPromoSeg ? "Promo" : "Normal Price"}) sudah terkunci hari ini.`
-                                : `Belum ada artikel ${isPromoSeg ? "Produk Promo" : "Normal Price"} pada kategori ini.`}
+                                : `Belum ada ${top10Level === "SKU" ? "SKU" : "artikel"} ${isPromoSeg ? "Produk Promo" : "Normal Price"} pada kategori ini.`}
                             </p>
                             {kpis?.isBaseStage && top10Tab === "top10Out" && (
                               <button
@@ -1984,6 +2332,96 @@ export default function PergerakanStokDashboardPage() {
                                 Tampilkan Top 10 Stok Terbanyak Sekarang
                               </button>
                             )}
+                          </div>
+                        ) : top10Level === "SKU" ? (
+                          <div
+                            className={
+                              priceSegment === "SPLIT"
+                                ? "divide-y divide-slate-100"
+                                : "grid grid-cols-1 md:grid-cols-2 gap-3 p-3.5"
+                            }
+                          >
+                            {focusSkuList.map((skuItem, idx) => {
+                              const rank = skuItem.rank || idx + 1;
+                              const rankColor =
+                                rank === 1
+                                  ? "bg-amber-400 text-amber-950"
+                                  : rank === 2
+                                    ? "bg-slate-300 text-slate-900"
+                                    : rank === 3
+                                      ? "bg-orange-300 text-orange-950"
+                                      : "bg-slate-100 text-slate-700";
+                              return (
+                                <Link
+                                  key={`focus-sku-${seg}-${skuItem.sku}-${rank}`}
+                                  href={buildSaAppProductUrl(skuItem.sku)}
+                                  target="_blank"
+                                  className={`text-left flex items-center gap-3 p-3 transition-all group ${
+                                    priceSegment === "SPLIT"
+                                      ? "w-full hover:bg-blue-50/40"
+                                      : "rounded-2xl border border-slate-200 bg-white hover:border-[#0E4DA4] hover:shadow-sm"
+                                  }`}
+                                >
+                                  <div
+                                    className={`w-8 h-8 rounded-xl font-black text-xs flex items-center justify-center shrink-0 ${rankColor}`}
+                                  >
+                                    #{rank}
+                                  </div>
+                                  <SafeProductThumb
+                                    src={skuItem.imageUrl}
+                                    alt={skuItem.description}
+                                    sizeClass="w-11 h-14"
+                                    iconClass="w-5 h-5 text-slate-400"
+                                  />
+                                  <div className="flex-1 min-w-0">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span className="font-mono text-[10px] font-black bg-slate-900 text-white px-1.5 py-0.5 rounded">
+                                        SKU: {skuItem.sku}
+                                      </span>
+                                      <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200">
+                                        {skuItem.color} • Size {skuItem.size}
+                                      </span>
+                                      {skuItem.barcode && (
+                                        <span className="font-mono text-[10px] text-slate-500 inline-flex items-center gap-0.5">
+                                          <Barcode className="w-3 h-3" />
+                                          {skuItem.barcode}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <p className="text-xs sm:text-sm font-black text-slate-900 truncate mt-1 group-hover:text-[#0E4DA4]">
+                                      {skuItem.description}
+                                    </p>
+                                    <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[11px] text-slate-500">
+                                      <span>
+                                        Base <strong className="text-slate-700">{formatNumber(skuItem.baseStock)}</strong> → Live{" "}
+                                        <strong className="text-slate-900">{formatNumber(skuItem.currentStock)} pcs</strong>
+                                      </span>
+                                      {skuItem.hargaNormal > 0 && (
+                                        <span>
+                                          •{" "}
+                                          {isPromoSeg && skuItem.hargaPromo && skuItem.hargaPromo < skuItem.hargaNormal ? (
+                                            <>
+                                              <strong className="text-rose-600">{formatRupiah(skuItem.hargaPromo)}</strong>{" "}
+                                              <span className="line-through text-slate-400">
+                                                {formatRupiah(skuItem.hargaNormal)}
+                                              </span>
+                                            </>
+                                          ) : (
+                                            <strong className="text-slate-700">{formatRupiah(skuItem.hargaNormal)}</strong>
+                                          )}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                  <div className="flex flex-col items-end gap-1 shrink-0">
+                                    {renderMetricBadge(skuItem)}
+                                    <span className="text-[10px] font-black text-[#0E4DA4] flex items-center gap-0.5">
+                                      App SA <ExternalLink className="w-3 h-3" />
+                                    </span>
+                                  </div>
+                                </Link>
+                              );
+                            })}
                           </div>
                         ) : (
                           <div
@@ -2004,9 +2442,8 @@ export default function PergerakanStokDashboardPage() {
                                       ? "bg-orange-300 text-orange-950"
                                       : "bg-slate-100 text-slate-700";
                               return (
-                                <button
+                                <div
                                   key={`focus-${seg}-${item.division}-${item.article}-${rank}`}
-                                  type="button"
                                   onClick={() => setInspectedArticle(item)}
                                   className={`text-left flex items-center gap-3 p-3 transition-all group cursor-pointer ${
                                     priceSegment === "SPLIT"
@@ -2032,6 +2469,9 @@ export default function PergerakanStokDashboardPage() {
                                       <span className="font-mono text-[10px] font-black bg-slate-900 text-white px-1.5 py-0.5 rounded">
                                         {item.article}
                                       </span>
+                                      <span className="font-mono text-[10px] font-bold bg-blue-50 text-blue-800 border border-blue-200 px-1.5 py-0.5 rounded">
+                                        SKU: {item.sku}
+                                      </span>
                                       <span className="text-[10px] text-slate-400 font-semibold">
                                         {item.variantCount} SKU ({item.colors?.length || 1} warna)
                                       </span>
@@ -2053,6 +2493,12 @@ export default function PergerakanStokDashboardPage() {
                                         Base <strong className="text-slate-700">{formatNumber(item.baseStock)}</strong> → Live{" "}
                                         <strong className="text-slate-900">{formatNumber(item.currentStock)} pcs</strong>
                                       </span>
+                                      {item.barcode && (
+                                        <span className="font-mono text-[10px] text-slate-500 inline-flex items-center gap-0.5">
+                                          • <Barcode className="w-3 h-3" />
+                                          {item.barcode}
+                                        </span>
+                                      )}
                                       {item.hargaNormal > 0 && (
                                         <span>
                                           •{" "}
@@ -2073,12 +2519,16 @@ export default function PergerakanStokDashboardPage() {
 
                                   <div className="flex flex-col items-end gap-1 shrink-0">
                                     {renderMetricBadge(item)}
-                                    <span className="text-[10px] font-bold text-indigo-600 flex items-center gap-0.5 opacity-80 group-hover:opacity-100">
-                                      <Eye className="w-3 h-3" />
-                                      Cek SKU
-                                    </span>
+                                    <Link
+                                      href={buildSaAppProductUrl(item.sku || item.barcode)}
+                                      target="_blank"
+                                      onClick={(e) => e.stopPropagation()}
+                                      className="px-2 py-0.5 rounded-md bg-blue-50 hover:bg-[#0E4DA4] text-[#0B3B8C] hover:text-white text-[10px] font-black flex items-center gap-0.5 transition-colors"
+                                    >
+                                      App SA <ExternalLink className="w-3 h-3" />
+                                    </Link>
                                   </div>
-                                </button>
+                                </div>
                               );
                             })}
                           </div>
@@ -2245,10 +2695,28 @@ export default function PergerakanStokDashboardPage() {
                                         </span>
                                       )}
                                     </div>
-                                    <p className="text-[10px] font-mono text-slate-500 mt-0.5">
-                                      ART: <strong>{row.article}</strong> • SKU: {row.sku}
-                                      {detailTab === "articles" && row.variantCount ? ` • ${row.variantCount} SKU` : ""}
-                                    </p>
+                                    <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono text-slate-500 mt-0.5">
+                                      <span>
+                                        ART: <strong>{row.article}</strong> • SKU: <strong className="text-slate-800">{row.sku}</strong>
+                                      </span>
+                                      {row.barcode && (
+                                        <span className="inline-flex items-center gap-0.5 text-slate-500">
+                                          • <Barcode className="w-3 h-3" />
+                                          {row.barcode}
+                                        </span>
+                                      )}
+                                      {detailTab === "articles" && row.variantCount ? (
+                                        <span>• {row.variantCount} SKU</span>
+                                      ) : null}
+                                      <Link
+                                        href={buildSaAppProductUrl(row.sku || row.barcode)}
+                                        target="_blank"
+                                        onClick={(e) => e.stopPropagation()}
+                                        className="px-1.5 py-0.2 rounded bg-blue-50 hover:bg-[#0E4DA4] text-[#0B3B8C] hover:text-white font-sans font-black inline-flex items-center gap-0.5 transition-colors"
+                                      >
+                                        App SA <ExternalLink className="w-2.5 h-2.5" />
+                                      </Link>
+                                    </div>
                                   </div>
                                 </div>
                               </td>

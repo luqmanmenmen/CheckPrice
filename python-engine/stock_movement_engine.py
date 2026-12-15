@@ -1152,6 +1152,7 @@ def build_weekly_summary_payload(
         if div in target_div_set:
             sku_entry: Dict[str, Any] = {
                 "sku": sku,
+                "barcode": p.get("barcode") or "",
                 "article": art,
                 "division": div,
                 "color": p["color"] or "-",
@@ -1173,6 +1174,7 @@ def build_weekly_summary_payload(
             agg = {
                 "article": art,
                 "repSku": sku,
+                "repBarcode": p.get("barcode") or "",
                 "description": clean_name,
                 "division": div,
                 "divisionLabel": p["divisionLabel"],
@@ -1208,6 +1210,8 @@ def build_weekly_summary_payload(
             agg["sizes"].add(p["size"])
         if not agg["imageUrl"] and p["imageUrl"]:
             agg["imageUrl"] = p["imageUrl"]
+        if not agg.get("repBarcode") and p.get("barcode"):
+            agg["repBarcode"] = p["barcode"]
         if p["hargaPromo"] and (not agg["hargaPromo"] or p["hargaPromo"] < agg["hargaPromo"]):
             agg["hargaPromo"] = p["hargaPromo"]
             agg["diskon"] = p["diskon"]
@@ -1236,6 +1240,7 @@ def build_weekly_summary_payload(
         final_articles.append({
             "article": agg["article"],
             "sku": agg["repSku"],
+            "barcode": agg.get("repBarcode") or "",
             "description": agg["description"],
             "division": agg["division"],
             "divisionLabel": agg["divisionLabel"],

@@ -24,6 +24,69 @@ export const maxDuration = 30;
 const REPO_OWNER = 'luqmanmenmen';
 const REPO_NAME = 'CheckPrice';
 
+// Cache ringan 5 menit untuk enrichment Barcode 13-digit resmi per-SKU SUKO dari Turso Cloud
+const BARCODE_CACHE_TTL_MS = 5 * 60 * 1000;
+let sukoBarcodeCache: { map: Map<string, string>; expiresAt: number } | null = null;
+
+async function getSukoBarcodeMap(): Promise<Map<string, string>> {
+  if (sukoBarcodeCache && Date.now() < sukoBarcodeCache.expiresAt) {
+    return sukoBarcodeCache.map;
+  }
+  const map = new Map<string, string>();
+  try {
+    const rows = (await prisma.$queryRawUnsafe(
+      `SELECT sku, barcode FROM Product WHERE (UPPER(COALESCE(brand,'')) LIKE '%SUKO%' OR UPPER(COALESCE(dept,'')) LIKE '%SUKO%') AND barcode IS NOT NULL AND barcode != ''`
+    )) as Array<{ sku: string; barcode: string }>;
+    for (const r of rows) {
+      const s = String(r?.sku || '').trim();
+      const b = String(r?.barcode || '').trim();
+      if (s && b) map.set(s, b);
+    }
+    sukoBarcodeCache = { map, expiresAt: Date.now() + BARCODE_CACHE_TTL_MS };
+  } catch (err) {
+    console.warn('[STOCK-MOVEMENT] Gagal enrich barcode map:', err);
+  }
+  return map;
+}
+
+function attachBarcodesToSummary(summary: any, bcMap: Map<string, string>): any {
+  if (!summary || bcMap.size === 0) return summary;
+  const fillItem = (it: any) => {
+    if (!it || typeof it !== 'object') return it;
+    if (it.barcode) return it;
+    const sku = String(it.sku || '').trim();
+    const bc = sku ? bcMap.get(sku) || '' : '';
+    return bc ? { ...it, barcode: bc } : it;
+  };
+  const fillTopMap = (topObj: any) => {
+    if (!topObj || typeof topObj !== 'object') return topObj;
+    const out: Record<string, any> = {};
+    for (const [divKey, tabs] of Object.entries(topObj)) {
+      if (!tabs || typeof tabs !== 'object') {
+        out[divKey] = tabs;
+        continue;
+      }
+      const nextTabs: Record<string, any> = {};
+      for (const [tabKey, arr] of Object.entries(tabs as Record<string, any>)) {
+        nextTabs[tabKey] = Array.isArray(arr) ? arr.map(fillItem) : arr;
+      }
+      out[divKey] = nextTabs;
+    }
+    return out;
+  };
+
+  return {
+    ...summary,
+    articles: Array.isArray(summary.articles) ? summary.articles.map(fillItem) : summary.articles,
+    skuMovements: Array.isArray(summary.skuMovements)
+      ? summary.skuMovements.map(fillItem)
+      : summary.skuMovements,
+    top10ByDivision: fillTopMap(summary.top10ByDivision),
+    top10NormalByDivision: fillTopMap(summary.top10NormalByDivision),
+    top10PromoByDivision: fillTopMap(summary.top10PromoByDivision),
+  };
+}
+
 const SENSITIVE_SOURCE_RE =
   /(storehub\.mdsretailing\.id|mdsretailing\.id|mds\s*bisa|mds\s*retailing|\bmds\b|storehub|matahari\.com|matahari|suko\.id|shopify|M223515|M223708)/gi;
 
@@ -208,8 +271,8 @@ export async function GET(request: Request) {
       });
     }
 
-    const summary = await readTursoStorageJson<any>('analytics/stock-movement-summary.json').catch(() => null);
-    if (!summary) {
+    const rawSummary = await readTursoStorageJson<any>('analytics/stock-movement-summary.json').catch(() => null);
+    if (!rawSummary) {
       return NextResponse.json({
         success: true,
         empty: true,
@@ -217,6 +280,9 @@ export async function GET(request: Request) {
         liveStatus,
       });
     }
+
+    const bcMap = await getSukoBarcodeMap();
+    const summary = attachBarcodesToSummary(rawSummary, bcMap);
 
     return NextResponse.json({
       success: true,
