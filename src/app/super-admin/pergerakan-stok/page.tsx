@@ -37,7 +37,9 @@ import {
   ExternalLink,
   Barcode,
   Hash,
+  FileText,
 } from "lucide-react";
+import { exportSukoTop10NormalPricePdf, PdfDivisionSectionInput } from "@/lib/sukoTop10Pdf";
 
 type DivisionKey = "ALL" | "MEN_CASUAL" | "LADIES_CASUAL" | "KIDS_BOY" | "KIDS_GIRL" | "SUKO_GO";
 type ConcreteDivisionKey = Exclude<DivisionKey, "ALL">;
@@ -427,6 +429,7 @@ export default function PergerakanStokDashboardPage() {
   const [error, setError] = useState("");
   const [dispatching, setDispatching] = useState(false);
   const [selfHealing, setSelfHealing] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
   const [confirmResetBase, setConfirmResetBase] = useState(false);
   const [inspectedArticle, setInspectedArticle] = useState<ArticleMovementItem | null>(null);
   const [toast, setToast] = useState<{ msg: string; type: "success" | "error" | "info" } | null>(null);
@@ -1002,6 +1005,122 @@ export default function PergerakanStokDashboardPage() {
   const canExportCsv = detailTab === "skus" ? filteredSkus.length > 0 : filteredArticles.length > 0;
   const lastLiveTimestamp = telemetry?.completedAt || summary?.generatedAt || kpis?.baseCapturedAt;
 
+  const handleExportNormalPricePdf = async () => {
+    if (exportingPdf || !summary) return;
+    setExportingPdf(true);
+    try {
+      const divRgbMap: Record<ConcreteDivisionKey, [number, number, number]> = {
+        MEN_CASUAL: [37, 99, 235],
+        LADIES_CASUAL: [225, 29, 72],
+        KIDS_BOY: [217, 119, 6],
+        KIDS_GIRL: [162, 28, 175],
+        SUKO_GO: [5, 150, 105],
+      };
+
+      const targetDivs: DivisionTheme[] =
+        selectedDivision === "ALL"
+          ? DIVISION_CONFIGS
+          : DIVISION_CONFIGS.filter((d) => d.key === selectedDivision);
+
+      // Jika tab aktif top10Out tapi masih Base Stage (0 keluar), otomatis gunakan Stok Live Terbanyak agar PDF tetap terisi rapi
+      const activeTotalRows = targetDivs.reduce((sum, cfg) => {
+        const list =
+          top10Level === "SKU"
+            ? segmentedTop10Skus.normalByDiv[cfg.key] || []
+            : segmentedTop10.normalByDiv[cfg.key] || [];
+        return sum + list.length;
+      }, 0);
+
+      const useFallbackHighest = activeTotalRows === 0 && top10Tab === "top10Out";
+      const effectiveTab: Top10TabKey = useFallbackHighest ? "top10HighestStock" : top10Tab;
+
+      const rawArts: ArticleMovementItem[] = summary?.articles || [];
+      const sections: PdfDivisionSectionInput[] = targetDivs.map((cfg) => {
+        if (top10Level === "SKU") {
+          const list = useFallbackHighest
+            ? buildRankedTop10Skus(
+                allHydratedSkus.filter((s) => s.division === cfg.key && !isPromoPriceItem(s)),
+                "top10HighestStock"
+              )
+            : segmentedTop10Skus.normalByDiv[cfg.key] || [];
+          return {
+            divisionKey: cfg.key,
+            divisionLabel: cfg.label,
+            accentRgb: divRgbMap[cfg.key],
+            rows: list.map((it, idx) => ({
+              rank: it.rank || idx + 1,
+              article: it.article,
+              sku: it.sku,
+              barcode: it.barcode || "",
+              description: it.description,
+              color: it.color,
+              size: it.size,
+              imageUrl: it.imageUrl,
+              hargaNormal: Number(it.hargaNormal || 0),
+              baseStock: Number(it.baseStock || 0),
+              currentStock: Number(it.currentStock || 0),
+              weekOut: Number(it.weekOut || 0),
+              weekIn: Number(it.weekIn || 0),
+            })),
+          };
+        }
+
+        const list = useFallbackHighest
+          ? buildRankedTop10(
+              rawArts.filter((a) => a.division === cfg.key && !isPromoPriceItem(a)),
+              "top10HighestStock"
+            )
+          : segmentedTop10.normalByDiv[cfg.key] || [];
+        return {
+          divisionKey: cfg.key,
+          divisionLabel: cfg.label,
+          accentRgb: divRgbMap[cfg.key],
+          rows: list.map((it, idx) => ({
+            rank: it.rank || idx + 1,
+            article: it.article,
+            sku: it.sku,
+            barcode: it.barcode || "",
+            description: it.description,
+            imageUrl: it.imageUrl,
+            hargaNormal: Number(it.hargaNormal || 0),
+            baseStock: Number(it.baseStock || 0),
+            currentStock: Number(it.currentStock || 0),
+            weekOut: Number(it.weekOut || 0),
+            weekIn: Number(it.weekIn || 0),
+          })),
+        };
+      });
+
+      const nonEmptySections = sections.filter((s) => s.rows.length > 0);
+      if (nonEmptySections.length === 0) {
+        showToast("Belum ada data Normal Price yang bisa diekspor ke PDF.", "error");
+        return;
+      }
+
+      showToast("Menyiapkan foto produk & merakit laporan PDF Top 10 Normal Price...", "info");
+      const res = await exportSukoTop10NormalPricePdf({
+        levelLabel: top10Level === "SKU" ? "Per SKU (Warna & Size)" : "Per Artikel",
+        tabTitle: top10ModeTitle[effectiveTab],
+        baseDateLabel: formatWibDateTime(kpis?.baseCapturedAt),
+        liveDateLabel: formatWibDateTime(lastLiveTimestamp),
+        scopeLabel: activeDivStats?.label || "Semua 5 Divisi SUKO",
+        sections: nonEmptySections,
+      });
+
+      showToast(
+        `PDF berhasil diunduh: ${res.fileName} (${res.totalItems} item, ${res.loadedImages} foto produk tersemat)${
+          useFallbackHighest ? " • Menggunakan Stok Live Terbanyak karena Base Data masih 0 keluar" : ""
+        }`,
+        "success"
+      );
+    } catch (err) {
+      console.error("[EXPORT PDF NORMAL PRICE] Error:", err);
+      showToast("Gagal membuat laporan PDF. Coba ulangi beberapa saat lagi.", "error");
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
   const top10ModeTitle: Record<Top10TabKey, string> = {
     top10Out: "Top 10 Paling Laris / Keluar Terbanyak",
     top10HighestStock: "Top 10 Stok Live Terbanyak Saat Ini",
@@ -1446,6 +1565,17 @@ export default function PergerakanStokDashboardPage() {
               title="Refresh data"
             >
               <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
+            </button>
+
+            <button
+              type="button"
+              onClick={handleExportNormalPricePdf}
+              disabled={exportingPdf || !summary}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black shadow-xs transition-colors disabled:opacity-40 cursor-pointer"
+              title="Unduh Laporan PDF Top 10 Normal Price lengkap dengan Foto Produk, SKU, Barcode, Qty & Amount Terjual"
+            >
+              {exportingPdf ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileText className="w-3.5 h-3.5" />}
+              <span>{exportingPdf ? "Membuat PDF..." : "PDF Top 10 Normal"}</span>
             </button>
 
             <button
@@ -1945,15 +2075,32 @@ export default function PergerakanStokDashboardPage() {
                               </p>
                             </div>
                           </div>
-                          <span
-                            className={`px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider ${
-                              isPromoSeg
-                                ? "bg-rose-100 text-rose-700 border border-rose-200"
-                                : "bg-blue-100 text-blue-800 border border-blue-200"
-                            }`}
-                          >
-                            {isPromoSeg ? "Khusus Harga Promo" : "Khusus Normal Price"}
-                          </span>
+                          <div className="flex items-center gap-2">
+                            {!isPromoSeg && (
+                              <button
+                                type="button"
+                                onClick={handleExportNormalPricePdf}
+                                disabled={exportingPdf}
+                                className="px-3 py-1.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-[11px] font-black inline-flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer disabled:opacity-50"
+                              >
+                                {exportingPdf ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <FileText className="w-3.5 h-3.5" />
+                                )}
+                                <span>{exportingPdf ? "Merakit PDF..." : "Tarik PDF Normal Price"}</span>
+                              </button>
+                            )}
+                            <span
+                              className={`px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider ${
+                                isPromoSeg
+                                  ? "bg-rose-100 text-rose-700 border border-rose-200"
+                                  : "bg-blue-100 text-blue-800 border border-blue-200"
+                              }`}
+                            >
+                              {isPromoSeg ? "Khusus Harga Promo" : "Khusus Normal Price"}
+                            </span>
+                          </div>
                         </div>
 
                         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -2313,6 +2460,21 @@ export default function PergerakanStokDashboardPage() {
                               </p>
                             </div>
                           </div>
+                          {!isPromoSeg && (
+                            <button
+                              type="button"
+                              onClick={handleExportNormalPricePdf}
+                              disabled={exportingPdf}
+                              className="px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white border border-white/25 text-[11px] font-black inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
+                            >
+                              {exportingPdf ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <FileText className="w-3.5 h-3.5" />
+                              )}
+                              <span>{exportingPdf ? "Merakit PDF..." : "Tarik PDF"}</span>
+                            </button>
+                          )}
                         </div>
 
                         {isEmptyFocus ? (
