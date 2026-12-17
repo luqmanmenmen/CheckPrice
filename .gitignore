@@ -57,5 +57,6 @@ scratch/
 raw_vault/
 wa-cs-bridge/node_modules/
 wa-cs-bridge/auth_info/
+wa-cs-bridge/auth_info_*/
 
 
