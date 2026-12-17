@@ -69,24 +69,39 @@ def run_suko_live_price_sync(workers: int = 40, include_oos: bool = False, max_m
         raise RuntimeError("TURSO_DATABASE_URL / TURSO_AUTH_TOKEN belum dikonfigurasi.")
 
     # 1. Ambil seluruh SKU SUKO aktif (`stok > 0`, atau semua jika include_oos=True)
-    conn = connect_turso(timeout=60)
-    cur = conn.cursor()
-    try:
-        stok_clause = "" if include_oos else "AND COALESCE(stok, 0) > 0"
-        cur.execute(
-            f'''
-            SELECT sku, barcode, article, color, stok,
-                   "hargaNormal", "hargaPromo", diskon, "discountType", acara, "toDate"
-            FROM "Product"
-            WHERE (UPPER(COALESCE(brand, '')) LIKE '%SUKO%' OR UPPER(COALESCE(dept, '')) LIKE '%SUKO%')
-              {stok_clause}
-            ORDER BY article ASC, color ASC, stok DESC
-            '''
-        )
-        rows = cur.fetchall()
-    finally:
-        cur.close()
-        conn.close()
+    #    Hindari ORDER BY di SQL agar tidak full-sort 328rb baris di Turso (sortir di RAM Python < 5ms!)
+    #    + retry 3x otomatis jika Turso cold-start.
+    rows = []
+    stok_clause = "" if include_oos else "AND COALESCE(stok, 0) > 0"
+    last_db_err = None
+    for attempt in range(1, 4):
+        conn = connect_turso(timeout=90)
+        cur = conn.cursor()
+        try:
+            cur.execute(
+                f'''
+                SELECT sku, barcode, article, color, stok,
+                       "hargaNormal", "hargaPromo", diskon, "discountType", acara, "toDate"
+                FROM "Product"
+                WHERE (UPPER(COALESCE(brand, '')) LIKE '%SUKO%' OR UPPER(COALESCE(dept, '')) LIKE '%SUKO%')
+                  {stok_clause}
+                '''
+            )
+            rows = cur.fetchall()
+            last_db_err = None
+            break
+        except Exception as e:
+            last_db_err = e
+            print(f"⚠️ [TURSO RETRY {attempt}/3] Gagal baca daftar SUKO: {e}")
+            time.sleep(3 * attempt)
+        finally:
+            cur.close()
+            conn.close()
+    if last_db_err is not None:
+        raise last_db_err
+
+    # Sortir di memori Python (super cepat, 0 beban DB)
+    rows.sort(key=lambda r: (str(r[2] or ""), str(r[3] or ""), -int(r[4] or 0)))
 
     if not rows:
         print("⚠️ Tidak ada produk SUKO aktif yang perlu disinkronkan.")
