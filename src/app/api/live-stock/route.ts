@@ -8,6 +8,10 @@ import {
   resolvePriceMismatchSku,
   PriceMismatchPayload,
 } from '@/lib/priceMismatchDb';
+import {
+  getActiveExcelPromoMapBySkus,
+  ExcelPromoInfo,
+} from '@/lib/excelPromoDb';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 30;
@@ -26,14 +30,59 @@ async function fetchBeforeProductSnapshot(sku: string) {
   }
 }
 
-async function evaluateAndRecordMismatch(
+async function enrichLiveResultAndEvaluateMismatch(
+  sku: string,
   beforeRow: any,
   result: any
-): Promise<PriceMismatchPayload | null> {
-  if (!beforeRow || !result?.success || result?.storeOffline) return null;
-  // Hanya bandingkan jika live server benar-benar mengecek promo/harga (bukan fallback offline)
+): Promise<void> {
+  if (!result?.success) return;
+
+  // 1. Ambil lapisan promo aktif dari tabel `ExcelPromo` untuk SKU utama & seluruh sibling
+  const candidateSkus = new Set<string>([String(sku || '').trim()]);
+  if (result?.data?.sku) candidateSkus.add(String(result.data.sku).trim());
+  if (Array.isArray(result?.siblings)) {
+    for (const sib of result.siblings) {
+      if (sib?.sku) candidateSkus.add(String(sib.sku).trim());
+    }
+  }
+  const epMap = await getActiveExcelPromoMapBySkus(Array.from(candidateSkus));
+  const mainSkuKey = String(result?.data?.sku || sku || '').trim();
+  const mainExcelPromo: ExcelPromoInfo | null = epMap.get(mainSkuKey) || epMap.get(String(sku || '').trim()) || null;
+
+  result.excelPromo = mainExcelPromo;
+  if (result.data && typeof result.data === 'object') {
+    result.data.excelPromo = mainExcelPromo;
+  }
+  if (Array.isArray(result.siblings)) {
+    result.siblings = result.siblings.map((sib: any) => ({
+      ...sib,
+      excelPromo: epMap.get(String(sib?.sku || '').trim()) || null,
+    }));
+  }
+
+  // 2. Bandingkan ExcelPromo (utama, anti-timpa!) vs harga Live Server Kasir
+  if (result?.storeOffline) return;
   const promoChecked = result.promoChecked !== false;
-  if (!promoChecked) return null;
+  if (!promoChecked) return;
+
+  const excelBaseline = mainExcelPromo
+    ? {
+        sku: mainSkuKey,
+        article: result?.data?.article ?? beforeRow?.article ?? mainExcelPromo.article ?? null,
+        barcode: result?.data?.barcode ?? beforeRow?.barcode ?? null,
+        description: result?.data?.description ?? beforeRow?.description ?? null,
+        color: result?.data?.color ?? beforeRow?.color ?? null,
+        brand: result?.data?.brand ?? beforeRow?.brand ?? null,
+        hargaNormal: mainExcelPromo.hargaNormal || beforeRow?.hargaNormal || result?.data?.hargaNormal || 0,
+        hargaPromo: mainExcelPromo.hargaPromo,
+        diskon: mainExcelPromo.diskon,
+        acara: mainExcelPromo.acara,
+        toDate: mainExcelPromo.toDate,
+        hargaSource: 'EXCEL_PROMO',
+      }
+    : beforeRow;
+
+  if (!excelBaseline) return;
 
   const liveNormal = result?.data?.hargaNormal ?? result?.hargaNormal ?? null;
   const livePromo =
@@ -45,7 +94,7 @@ async function evaluateAndRecordMismatch(
       ? result.livePromo.diskon
       : result?.data?.diskon ?? null;
 
-  const mismatch = detectPriceMismatch(beforeRow, {
+  const mismatch = detectPriceMismatch(excelBaseline, {
     hargaNormal: liveNormal,
     hargaPromo: livePromo,
     diskon: liveDiskon,
@@ -53,10 +102,10 @@ async function evaluateAndRecordMismatch(
 
   if (mismatch) {
     await recordPriceMismatchAlert(mismatch, 'LIVE_SCAN').catch(() => {});
-    return mismatch;
+    result.priceMismatch = mismatch;
+  } else {
+    await resolvePriceMismatchSku(excelBaseline.sku).catch(() => {});
   }
-  await resolvePriceMismatchSku(beforeRow.sku).catch(() => {});
-  return null;
 }
 
 export async function POST(req: NextRequest) {
@@ -111,8 +160,7 @@ export async function POST(req: NextRequest) {
       );
       if (result?.success) {
         invalidateShopProductsCache();
-        const priceMismatch = await evaluateAndRecordMismatch(beforeSnapshot, result);
-        if (priceMismatch) result.priceMismatch = priceMismatch;
+        await enrichLiveResultAndEvaluateMismatch(String(sku), beforeSnapshot, result);
       }
       return NextResponse.json(result);
     }
@@ -129,8 +177,7 @@ export async function POST(req: NextRequest) {
     );
     if (result?.success) {
       invalidateShopProductsCache();
-      const priceMismatch = await evaluateAndRecordMismatch(beforeSnapshot, result);
-      if (priceMismatch) result.priceMismatch = priceMismatch;
+      await enrichLiveResultAndEvaluateMismatch(String(sku), beforeSnapshot, result);
     }
     return NextResponse.json(result);
   } catch (err: any) {
@@ -162,8 +209,7 @@ export async function GET(req: NextRequest) {
     { requestUrl: req.url, timeoutMs: 14000 }
   );
   if (result?.success) {
-    const priceMismatch = await evaluateAndRecordMismatch(beforeSnapshot, result);
-    if (priceMismatch) result.priceMismatch = priceMismatch;
+    await enrichLiveResultAndEvaluateMismatch(String(sku), beforeSnapshot, result);
   }
   return NextResponse.json(result);
 }

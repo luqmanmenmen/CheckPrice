@@ -26,6 +26,7 @@ import {
   buildTaxonomyListPayload,
   getEstimatedProductCount,
 } from "@/lib/productQueryHelpers";
+import { attachExcelPromoToProducts } from "@/lib/excelPromoDb";
 
 export const dynamic = 'force-dynamic';
 
@@ -193,8 +194,12 @@ export async function GET(
 
       if (directProduct) {
         const cleanedProduct = checkAndCleanPromo(directProduct);
-        const siblings = await getProductSiblings(cleanedProduct);
-        const allFamilySkus = Array.from(new Set([directProduct.sku, ...siblings.map(s => s.sku)].filter(Boolean)));
+        const rawSiblings = await getProductSiblings(cleanedProduct);
+        const [enrichedMain, ...enrichedSibs] = await attachExcelPromoToProducts(
+          [cleanedProduct, ...rawSiblings],
+          { fallbackToArticle: false }
+        );
+        const allFamilySkus = Array.from(new Set([directProduct.sku, ...enrichedSibs.map(s => s.sku)].filter(Boolean)));
         const familyAliases: Array<{ barcode: string; barcodeNorm: string; sku: string }> = await db.barcodeAlias.findMany({
           where: { sku: { in: allFamilySkus } },
           select: { barcode: true, barcodeNorm: true, sku: true }
@@ -204,7 +209,7 @@ export async function GET(
             familyAliases.push({ barcode: rawInput, barcodeNorm: normNoSep, sku: directProduct.sku });
           }
         }
-        return NextResponse.json({ data: cleanedProduct, siblings, aliases: familyAliases });
+        return NextResponse.json({ data: enrichedMain, siblings: enrichedSibs, aliases: familyAliases });
       }
     }
 
@@ -232,16 +237,17 @@ export async function GET(
 
       if (numericMatches.length === 1) {
         const top = checkAndCleanPromo(numericMatches[0]);
-        const siblings = await getProductSiblings(top);
-        const allFamilySkus = Array.from(new Set([top.sku, ...siblings.map(s => s.sku)].filter(Boolean)));
+        const rawSibs = await getProductSiblings(top);
+        const [enrichedTop, ...enrichedSibs] = await attachExcelPromoToProducts([top, ...rawSibs]);
+        const allFamilySkus = Array.from(new Set([top.sku, ...enrichedSibs.map(s => s.sku)].filter(Boolean)));
         const familyAliases = await db.barcodeAlias.findMany({
           where: { sku: { in: allFamilySkus } },
           select: { barcode: true, barcodeNorm: true, sku: true }
         }).catch(() => []);
-        return NextResponse.json({ data: top, siblings, aliases: familyAliases });
+        return NextResponse.json({ data: enrichedTop, siblings: enrichedSibs, aliases: familyAliases });
       }
       if (numericMatches.length > 1) {
-        const cleaned = cleanPromoList(numericMatches);
+        const cleaned = await attachExcelPromoToProducts(cleanPromoList(numericMatches), { fallbackToArticle: true });
         return NextResponse.json({
           data: cleaned,
           meta: { page: 1, limit: 20, total: cleaned.length, totalSkus: cleaned.length, totalPages: 1 }
@@ -283,9 +289,11 @@ export async function GET(
               liveOfflineMsg = liveRes.message || "Server toko sedang tutup (malam hari).";
             }
             if (liveRes?.success && liveRes?.data) {
+              const rawLiveSibs = Array.isArray(liveRes.siblings) ? liveRes.siblings : [liveRes.data];
+              const [enrichedLiveMain, ...enrichedLiveSibs] = await attachExcelPromoToProducts([liveRes.data, ...rawLiveSibs]);
               return NextResponse.json({
-                data: liveRes.data,
-                siblings: liveRes.siblings || [liveRes.data],
+                data: enrichedLiveMain,
+                siblings: enrichedLiveSibs,
                 aliases: liveRes.aliases || [],
                 ownerAccount: liveRes.ownerAccount || null,
                 source: liveRes.source || "PYTHON_LIVE_ENGINE",
@@ -303,10 +311,11 @@ export async function GET(
               });
               if (fetched) {
                 fetched = checkAndCleanPromo(fetched);
-                const siblings = await getProductSiblings(fetched);
+                const rawSibs = await getProductSiblings(fetched);
+                const [enrichedFetched, ...enrichedSibs] = await attachExcelPromoToProducts([fetched, ...rawSibs]);
                 return NextResponse.json({
-                  data: fetched,
-                  siblings,
+                  data: enrichedFetched,
+                  siblings: enrichedSibs,
                   ownerAccount: liveRes.ownerAccount || null,
                   source: liveRes.source || "PYTHON_LIVE_ENGINE",
                 });
@@ -350,13 +359,14 @@ export async function GET(
       const total = cachedList.groupedArticles.length;
       if (total === 1 && page === 1 && !hasTaxonomyFilter && !onlyPromo) {
         const topProduct = cachedList.groupedArticles[0];
-        const siblings = await getProductSiblings(topProduct);
-        const allFamilySkus = Array.from(new Set([topProduct.sku, ...siblings.map(s => s.sku)].filter(Boolean)));
+        const rawSibs = await getProductSiblings(topProduct);
+        const [enrichedTop, ...enrichedSibs] = await attachExcelPromoToProducts([topProduct, ...rawSibs]);
+        const allFamilySkus = Array.from(new Set([topProduct.sku, ...enrichedSibs.map(s => s.sku)].filter(Boolean)));
         const familyAliases = await db.barcodeAlias.findMany({
           where: { sku: { in: allFamilySkus } },
           select: { barcode: true, barcodeNorm: true, sku: true }
         }).catch(() => []);
-        return NextResponse.json({ data: topProduct, siblings, aliases: familyAliases, aiAssisted: cachedList.aiAssisted });
+        return NextResponse.json({ data: enrichedTop, siblings: enrichedSibs, aliases: familyAliases, aiAssisted: cachedList.aiAssisted });
       }
       const payload = buildTaxonomyListPayload({
         groupedList: cachedList.groupedArticles,
@@ -377,8 +387,9 @@ export async function GET(
         maxPrice,
         priceSort,
       });
+      const enrichedCachedData = await attachExcelPromoToProducts(payload.data, { fallbackToArticle: true });
       return NextResponse.json({
-        data: payload.data,
+        data: enrichedCachedData,
         aiAssisted: cachedList.aiAssisted,
         meta: {
           ...payload.meta,
@@ -568,13 +579,14 @@ export async function GET(
 
     if (groupedArticles.length === 1 && page === 1 && !hasTaxonomyFilter && !onlyPromo) {
       const topProduct = groupedArticles[0];
-      const siblings = await getProductSiblings(topProduct);
-      const allFamilySkus = Array.from(new Set([topProduct.sku, ...siblings.map(s => s.sku)].filter(Boolean)));
+      const rawSibs = await getProductSiblings(topProduct);
+      const [enrichedTop, ...enrichedSibs] = await attachExcelPromoToProducts([topProduct, ...rawSibs]);
+      const allFamilySkus = Array.from(new Set([topProduct.sku, ...enrichedSibs.map(s => s.sku)].filter(Boolean)));
       const familyAliases = await db.barcodeAlias.findMany({
         where: { sku: { in: allFamilySkus } },
         select: { barcode: true, barcodeNorm: true, sku: true }
       }).catch(() => []);
-      return NextResponse.json({ data: topProduct, siblings, aliases: familyAliases, aiAssisted: aiExpandedTerms.length > 0 });
+      return NextResponse.json({ data: enrichedTop, siblings: enrichedSibs, aliases: familyAliases, aiAssisted: aiExpandedTerms.length > 0 });
     }
 
     const payload = buildTaxonomyListPayload({
@@ -597,8 +609,10 @@ export async function GET(
       priceSort,
     });
 
+    const enrichedListData = await attachExcelPromoToProducts(payload.data, { fallbackToArticle: true });
+
     return NextResponse.json({
-      data: payload.data,
+      data: enrichedListData,
       aiAssisted: aiExpandedTerms.length > 0,
       meta: payload.meta,
     });

@@ -20,6 +20,7 @@ import os
 import sys
 import re
 import uuid
+from typing import Any
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 import httpx
 from datetime import datetime, timedelta, timezone
@@ -37,6 +38,7 @@ sys.path.append(os.path.dirname(__file__))
 from parser import parse_promo_file
 from build_offline_snapshot import _storage_upload, _supabase_credentials
 from turso_db import (
+    connect_turso,
     get_turso_table_client,
     storage_download,
     storage_list,
@@ -44,6 +46,92 @@ from turso_db import (
 )
 
 db = get_turso_table_client(timeout=60)
+_EXCEL_PROMO_TABLE_READY = False
+
+
+def ensure_excel_promo_table():
+    """Pastikan tabel ExcelPromo tersedia di Turso Cloud (lapisan promo File Excel anti-timpa Server Kasir)."""
+    global _EXCEL_PROMO_TABLE_READY
+    if _EXCEL_PROMO_TABLE_READY:
+        return
+    conn = connect_turso(timeout=45)
+    try:
+        conn.execute_batch([
+            (
+                '''CREATE TABLE IF NOT EXISTS ExcelPromo (
+                    sku TEXT PRIMARY KEY,
+                    article TEXT,
+                    hargaNormal INTEGER NOT NULL DEFAULT 0,
+                    hargaPromo INTEGER,
+                    diskon TEXT,
+                    discountType TEXT,
+                    acara TEXT,
+                    fromDate TEXT,
+                    toDate TEXT,
+                    promoFileName TEXT,
+                    updatedAt TEXT NOT NULL
+                )''',
+                (),
+            ),
+            (
+                'CREATE INDEX IF NOT EXISTS idx_excel_promo_article ON ExcelPromo(article)',
+                (),
+            ),
+            (
+                'CREATE INDEX IF NOT EXISTS idx_excel_promo_todate ON ExcelPromo(toDate)',
+                (),
+            ),
+        ], transactional=False)
+        _EXCEL_PROMO_TABLE_READY = True
+    finally:
+        conn.close()
+
+
+def _upsert_excel_promo_batch(active_rows: list, normal_skus: list):
+    """Simpan promo aktif File Excel ke tabel ExcelPromo & hapus SKU yang kini normal di Excel."""
+    if not active_rows and not normal_skus:
+        return
+    ensure_excel_promo_table()
+    conn = connect_turso(timeout=60)
+    try:
+        stmts = []
+        for r in active_rows:
+            stmts.append((
+                '''INSERT INTO ExcelPromo (
+                    sku, article, hargaNormal, hargaPromo, diskon, discountType,
+                    acara, fromDate, toDate, promoFileName, updatedAt
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(sku) DO UPDATE SET
+                    article = COALESCE(excluded.article, ExcelPromo.article),
+                    hargaNormal = CASE WHEN excluded.hargaNormal > 0 THEN excluded.hargaNormal ELSE ExcelPromo.hargaNormal END,
+                    hargaPromo = excluded.hargaPromo,
+                    diskon = excluded.diskon,
+                    discountType = excluded.discountType,
+                    acara = excluded.acara,
+                    fromDate = excluded.fromDate,
+                    toDate = excluded.toDate,
+                    promoFileName = excluded.promoFileName,
+                    updatedAt = excluded.updatedAt''',
+                (
+                    r["sku"],
+                    r.get("article"),
+                    int(round(float(r.get("hargaNormal") or 0))),
+                    int(round(float(r["hargaPromo"]))) if r.get("hargaPromo") else None,
+                    r.get("diskon"),
+                    r.get("discountType"),
+                    r.get("acara"),
+                    r.get("fromDate"),
+                    r.get("toDate"),
+                    r.get("promoFileName"),
+                    r.get("updatedAt"),
+                ),
+            ))
+        for s_norm in normal_skus:
+            stmts.append(('DELETE FROM ExcelPromo WHERE sku = ?', (s_norm,)))
+        for idx in range(0, len(stmts), 250):
+            conn.execute_batch(stmts[idx : idx + 250], transactional=True)
+    finally:
+        conn.close()
 
 
 MONTH_MAP = {
@@ -511,11 +599,12 @@ def process_single_promo_file(
 
             ex_map = {}
             ex_barcode_map = {}
+            ex_cols = "sku, barcode, article, brand, dept, color, size, description, hargaNormal, hargaNormalSource, hargaPromo, diskon, discountType, acara, fromDate, toDate, stok, imageUrl, images, createdAt"
             try:
                 if candidate_skus:
                     ex_res = (
                         db.table("Product")
-                        .select("sku, barcode, article, brand, dept, color, size, description, hargaNormal, stok, imageUrl, images, createdAt")
+                        .select(ex_cols)
                         .in_("sku", list(candidate_skus))
                         .execute()
                     )
@@ -527,7 +616,7 @@ def process_single_promo_file(
                 if candidate_barcodes:
                     bc_res = (
                         db.table("Product")
-                        .select("sku, barcode, article, brand, dept, color, size, description, hargaNormal, stok, imageUrl, images, createdAt")
+                        .select(ex_cols)
                         .in_("barcode", list(candidate_barcodes))
                         .execute()
                     )
@@ -538,7 +627,12 @@ def process_single_promo_file(
             except Exception as ex:
                 print(f"⚠️ Gagal fetch existing chunk {i}: {ex}")
 
+            _, fn_start_iso, fn_end_iso = extract_folder_date_info(file_name or os.path.basename(unquote(file_url or "")))
+            source_file_clean = file_name or os.path.basename(unquote(file_url or ""))
+
             payload_by_sku = {}
+            excel_active_by_sku = {}
+            excel_normal_skus = set()
             for item in chunk:
                 sku_str = str(item["sku"]).strip()
                 ex = ex_map.get(sku_str)
@@ -602,38 +696,109 @@ def process_single_promo_file(
                         raw_acara = f"Harga Spesial satuan langsung {hp_fmt}/pcs — berlaku pembelian 1 pcs tanpa syarat minimal belanja{sheet_note}."
 
                 has_real_promo = bool(promo_price or raw_diskon or raw_tipe_diskon or raw_acara)
+                eff_from_date = _normalize_iso_date(item.get("tgl_mulai")) or fn_start_iso
+                eff_to_date = _normalize_iso_date(item.get("tgl_akhir")) or fn_end_iso
+                final_brand = ex.get("brand") or item.get("brand")
+                final_dept = ex.get("dept") or item_dept or "DEPARTEMEN LAINNYA"
+                final_article = ex.get("article") or item.get("article")
 
-                p_item = {
-                    "sku": sku_str,
-                    "barcode": ex.get("barcode") or item.get("barcode"),
-                    "article": ex.get("article") or item.get("article"),
-                    "description": final_desc,
-                    "brand": ex.get("brand") or item.get("brand"),
-                    "dept": ex.get("dept") or item_dept or "DEPARTEMEN LAINNYA",
-                    "color": ex.get("color") or item.get("color"),
-                    "size": ex.get("size") or item.get("size"),
-                    "imageUrl": ex.get("imageUrl"),
-                    "images": ex.get("images") or [],
-                    "hargaNormal": normal_price,
-                    "hargaNormalSource": "PROMO",
-                    "hargaPromo": promo_price if has_real_promo else None,
-                    "diskon": raw_diskon if has_real_promo else None,
-                    "discountType": raw_tipe_diskon if has_real_promo else None,
-                    "acara": raw_acara if has_real_promo else None,
-                    "fromDate": item.get("tgl_mulai") if has_real_promo else None,
-                    "toDate": item.get("tgl_akhir") if has_real_promo else None,
-                    "promoFileName": file_name or os.path.basename(unquote(file_url)),
-                    "stok": ex.get("stok", 0),
-                    "updatedAt": now_iso,
-                    "createdAt": ex.get("createdAt") or now_iso,
-                }
+                # 1. Selalu simpan lapisan promo File Excel ke tabel permanen `ExcelPromo` (100% anti-timpa Server Kasir!)
+                if has_real_promo:
+                    excel_active_by_sku[sku_str] = {
+                        "sku": sku_str,
+                        "article": final_article,
+                        "hargaNormal": normal_price,
+                        "hargaPromo": promo_price,
+                        "diskon": raw_diskon,
+                        "discountType": raw_tipe_diskon,
+                        "acara": raw_acara,
+                        "fromDate": eff_from_date,
+                        "toDate": eff_to_date,
+                        "promoFileName": source_file_clean,
+                        "updatedAt": now_iso,
+                    }
+                    excel_normal_skus.discard(sku_str)
+                else:
+                    if sku_str not in excel_active_by_sku:
+                        excel_normal_skus.add(sku_str)
+
+                # 2. Untuk tabel `Product` (Tampilan Utama = Harga Server Kasir):
+                #    Jika produk SUKO sudah punya harga resmi di `Product` (hasil sinkron Server Kasir),
+                #    JANGAN timpa `hargaPromo` di `Product` — biarkan `Product` tetap mengikuti harga Server Kasir,
+                #    sementara harga promo File Excel tampil otomatis sebagai Harga Kedua dari tabel `ExcelPromo`!
+                is_suko_existing_live = (
+                    bool(ex)
+                    and float(ex.get("hargaNormal") or 0) > 0
+                    and (
+                        "SUKO" in str(final_brand or "").upper()
+                        or "SUKO" in str(final_dept or "").upper()
+                        or str(ex.get("hargaNormalSource") or "").upper() == "LIVE_SYNC"
+                    )
+                )
+
+                if is_suko_existing_live:
+                    p_item = {
+                        "sku": sku_str,
+                        "barcode": ex.get("barcode") or item.get("barcode"),
+                        "article": final_article,
+                        "description": final_desc,
+                        "brand": final_brand,
+                        "dept": final_dept,
+                        "color": ex.get("color") or item.get("color"),
+                        "size": ex.get("size") or item.get("size"),
+                        "imageUrl": ex.get("imageUrl"),
+                        "images": ex.get("images") or [],
+                        "hargaNormal": float(ex.get("hargaNormal") or normal_price),
+                        "hargaNormalSource": ex.get("hargaNormalSource") or "LIVE_SYNC",
+                        "hargaPromo": ex.get("hargaPromo"),
+                        "diskon": ex.get("diskon"),
+                        "discountType": ex.get("discountType"),
+                        "acara": ex.get("acara"),
+                        "fromDate": ex.get("fromDate"),
+                        "toDate": ex.get("toDate"),
+                        "promoFileName": source_file_clean,
+                        "stok": ex.get("stok", 0),
+                        "updatedAt": now_iso,
+                        "createdAt": ex.get("createdAt") or now_iso,
+                    }
+                else:
+                    p_item = {
+                        "sku": sku_str,
+                        "barcode": ex.get("barcode") or item.get("barcode"),
+                        "article": final_article,
+                        "description": final_desc,
+                        "brand": final_brand,
+                        "dept": final_dept,
+                        "color": ex.get("color") or item.get("color"),
+                        "size": ex.get("size") or item.get("size"),
+                        "imageUrl": ex.get("imageUrl"),
+                        "images": ex.get("images") or [],
+                        "hargaNormal": normal_price,
+                        "hargaNormalSource": "PROMO",
+                        "hargaPromo": promo_price if has_real_promo else None,
+                        "diskon": raw_diskon if has_real_promo else None,
+                        "discountType": raw_tipe_diskon if has_real_promo else None,
+                        "acara": raw_acara if has_real_promo else None,
+                        "fromDate": eff_from_date if has_real_promo else None,
+                        "toDate": eff_to_date if has_real_promo else None,
+                        "promoFileName": source_file_clean,
+                        "stok": ex.get("stok", 0),
+                        "updatedAt": now_iso,
+                        "createdAt": ex.get("createdAt") or now_iso,
+                    }
                 payload_by_sku[sku_str] = p_item
+
+            # Simpan lapisan `ExcelPromo` terlebih dahulu (selalu utuh & cepat!)
+            try:
+                _upsert_excel_promo_batch(list(excel_active_by_sku.values()), list(excel_normal_skus))
+            except Exception as ep_err:
+                print(f"  ⚠️ Gagal simpan lapisan ExcelPromo chunk {i // CHUNK_SIZE + 1}: {ep_err}")
 
             payload = list(payload_by_sku.values())
             try:
                 up_res = db.table("Product").upsert(payload, on_conflict="sku").execute()
                 total_updated += len(payload)
-                print(f"  [Chunk {i // CHUNK_SIZE + 1}] Berhasil memperbarui {len(payload)} produk promo.")
+                print(f"  [Chunk {i // CHUNK_SIZE + 1}] Berhasil memperbarui {len(payload)} produk ({len(excel_active_by_sku)} promo Excel aktif tersimpan).")
             except Exception as up_err:
                 saved_safe = 0
                 for rec in payload:
@@ -1221,6 +1386,19 @@ def _cleanup_expired_promos_wib(today_wib: str):
             print(f"🧹 Membersihkan {cleaned_cnt} produk promo kedaluwarsa (< {today_wib}).")
     except Exception as cln_err:
         print(f"⚠️ Lewati pembersihan promo kedaluwarsa: {cln_err}")
+    # Bersihkan juga lapisan ExcelPromo yang toDate-nya sudah lewat dari hari ini WIB
+    try:
+        ensure_excel_promo_table()
+        conn_c = connect_turso(timeout=45)
+        try:
+            conn_c.execute_batch(
+                [('DELETE FROM ExcelPromo WHERE toDate IS NOT NULL AND toDate != "" AND substr(toDate, 1, 10) < ?', (today_wib,))],
+                transactional=True,
+            )
+        finally:
+            conn_c.close()
+    except Exception as ep_cln_err:
+        print(f"⚠️ Lewati pembersihan ExcelPromo kedaluwarsa: {ep_cln_err}")
 
 
 def run_promo_sync(

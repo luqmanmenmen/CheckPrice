@@ -224,6 +224,20 @@ const CATEGORY_SUBHEADER_THEMES: Record<string, CategorySubheaderTheme> = {
   },
 };
 
+type ExcelPromoInfo = {
+  sku: string;
+  article?: string | null;
+  hargaNormal: number;
+  hargaPromo: number | null;
+  diskon: string | null;
+  discountType?: string | null;
+  acara?: string | null;
+  fromDate?: string | null;
+  toDate?: string | null;
+  promoFileName?: string | null;
+  updatedAt?: string | null;
+};
+
 type ProductData = {
   id: number;
   sku: string;
@@ -254,6 +268,7 @@ type ProductData = {
   brandGroup?: ResolvedBrandGroup;
   categoryKey?: ResolvedCategoryKey;
   genderKey?: ResolvedGenderKey;
+  excelPromo?: ExcelPromoInfo | null;
 };
 
 // Parse product info to get clean product name, color, and size
@@ -681,7 +696,17 @@ export default function Home() {
 
         if (returnedExactMain) {
           const freshMainStok = variantStockMap.get(targetSku) ?? data.stok ?? returnedExactMain.stok ?? 0;
-          const updatedMain: ProductData = { ...returnedExactMain, stok: freshMainStok };
+          const resolvedMainExcelPromo =
+            data.excelPromo !== undefined
+              ? data.excelPromo
+              : returnedExactMain.excelPromo !== undefined
+              ? returnedExactMain.excelPromo
+              : product?.excelPromo ?? null;
+          const updatedMain: ProductData = {
+            ...returnedExactMain,
+            stok: freshMainStok,
+            excelPromo: resolvedMainExcelPromo,
+          };
           const rawSiblings: ProductData[] =
             Array.isArray(data.siblings) && data.siblings.length > 0 ? data.siblings : [updatedMain];
           const nextSiblings: ProductData[] = rawSiblings.map((s) =>
@@ -728,6 +753,7 @@ export default function Home() {
                         diskon: matchedSib.diskon ?? null,
                         discountType: matchedSib.discountType ?? null,
                         acara: matchedSib.acara ?? null,
+                        ...(matchedSib.excelPromo !== undefined ? { excelPromo: matchedSib.excelPromo } : {}),
                       }
                     : {}),
                   articleHasPromo: Boolean(anyPromoSib),
@@ -761,6 +787,7 @@ export default function Home() {
                         acara: data.livePromo?.acara ?? null,
                       }
                     : {}),
+                  ...(data.excelPromo !== undefined ? { excelPromo: data.excelPromo } : {}),
                 }
               : null
           );
@@ -3437,6 +3464,46 @@ export default function Home() {
     ? Math.round(((product.hargaNormal - product.hargaPromo!) / product.hargaNormal) * 100)
     : 0;
 
+  // Harga Kedua: Promo Aktif by File Excel (tetap tampil utuh walau Server Kasir belum update)
+  const activeExcelPromo: ExcelPromoInfo | null = product?.excelPromo || null;
+  const excelPromoPrice =
+    activeExcelPromo &&
+    activeExcelPromo.hargaPromo &&
+    activeExcelPromo.hargaPromo > 0 &&
+    ((activeExcelPromo.hargaNormal || product?.hargaNormal || 0) <= 0 ||
+      activeExcelPromo.hargaPromo < (activeExcelPromo.hargaNormal || product?.hargaNormal || 0))
+      ? activeExcelPromo.hargaPromo
+      : null;
+  const excelNormalBase =
+    activeExcelPromo?.hargaNormal && activeExcelPromo.hargaNormal > 0
+      ? activeExcelPromo.hargaNormal
+      : product?.hargaNormal || 0;
+  const excelDiscountPct =
+    excelPromoPrice && excelNormalBase > excelPromoPrice
+      ? Math.round(((excelNormalBase - excelPromoPrice) / excelNormalBase) * 100)
+      : 0;
+  const serverEffectivePrice =
+    hasHargaPromo && product?.hargaPromo ? product.hargaPromo : product?.hargaNormal || 0;
+  const isExcelPromoDifferentFromServer = Boolean(
+    activeExcelPromo &&
+      ((excelPromoPrice && (!hasHargaPromo || Math.abs(excelPromoPrice - serverEffectivePrice) >= 1000)) ||
+        (!excelPromoPrice && activeExcelPromo.diskon && !isOnPromo))
+  );
+  const formatExcelPromoPeriod = (fromD?: string | null, toD?: string | null) => {
+    const fmt = (iso?: string | null) => {
+      if (!iso || !/^\d{4}-\d{2}-\d{2}/.test(iso)) return "";
+      const dt = new Date(`${iso.slice(0, 10)}T00:00:00+07:00`);
+      if (isNaN(dt.getTime())) return iso.slice(0, 10);
+      return dt.toLocaleDateString("id-ID", { day: "numeric", month: "short", year: "numeric" });
+    };
+    const a = fmt(fromD);
+    const b = fmt(toD);
+    if (a && b) return `${a} – ${b}`;
+    if (b) return `s/d ${b}`;
+    if (a) return `mulai ${a}`;
+    return null;
+  };
+
   const handleRefresh = async () => {
     window.location.reload();
   };
@@ -4563,6 +4630,20 @@ export default function Home() {
                       <p className={`text-xs font-black leading-tight whitespace-normal break-words ${hasLowerPromoPrice ? 'text-rose-600' : 'text-blue-700'}`}>
                         {formatRupiah(displayPrice)}
                       </p>
+                      {p.excelPromo &&
+                        ((p.excelPromo.hargaPromo &&
+                          p.excelPromo.hargaPromo > 0 &&
+                          Math.abs(p.excelPromo.hargaPromo - displayPrice) >= 1000) ||
+                          (!p.excelPromo.hargaPromo && p.excelPromo.diskon && !hasPromo)) && (
+                          <p className="mt-0.5 inline-flex items-center gap-1 rounded bg-amber-50 border border-amber-300 px-1 py-0.5 text-[9px] font-black text-amber-900 leading-none">
+                            <span>Excel:</span>
+                            <span className="text-emerald-700">
+                              {p.excelPromo.hargaPromo
+                                ? formatRupiah(p.excelPromo.hargaPromo)
+                                : p.excelPromo.diskon}
+                            </span>
+                          </p>
+                        )}
                     </div>
 
                     <span
@@ -5325,14 +5406,14 @@ export default function Home() {
                         }`}
                       >
                         {hasHargaPromo
-                          ? "Harga Promo Satuan (Beli 1 pcs Langsung Harga Ini)"
+                          ? "Harga Promo Satuan • Utama (Server)"
                           : isPwpPromo
-                          ? "Harga Satuan Produk Ini (Bukan Harga Tebus Murah)"
+                          ? "Harga Satuan Produk Ini • Utama (Server)"
                           : isBogoPromo || isMultiBuyBundlePromo
-                          ? "Harga Satuan (Jika Beli 1 pcs)"
+                          ? "Harga Satuan (Beli 1 pcs) • Utama (Server)"
                           : isOnPromo
-                          ? "Harga Satuan (+ Promo Bersyarat)"
-                          : "Harga Resmi Satuan"}
+                          ? "Harga Satuan (+ Promo Bersyarat) • Utama (Server)"
+                          : "Harga Resmi Satuan • Utama (Server)"}
                       </p>
                       <div className="flex flex-wrap items-baseline gap-2.5 mt-0.5">
                         <p className={`text-3xl sm:text-4xl font-black tabular-nums leading-none ${hasHargaPromo ? "text-red-600" : "text-slate-900"}`}>
@@ -5359,8 +5440,84 @@ export default function Home() {
                         )}
                       </div>
 
-                      {/* NOTIFIKASI PERINGATAN SELISIH HARGA: FILE PROMO EXCEL ≠ SERVER KASIR */}
-                      {priceMismatchAlert && String(priceMismatchAlert.sku) === String(product.sku) && (
+                      {/* HARGA KEDUA: PROMO AKTIF BY FILE EXCEL (Tetap Tampil Meski Harga Server Belum Update!) */}
+                      {activeExcelPromo && (
+                        isExcelPromoDifferentFromServer ? (
+                          <div className="mt-3 rounded-2xl border-2 border-amber-400 bg-gradient-to-br from-amber-50 via-white to-emerald-50/70 p-3 shadow-xs">
+                            <div className="flex flex-wrap items-center justify-between gap-1.5">
+                              <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-600 text-white px-2.5 py-0.5 text-[10px] font-black uppercase tracking-wider">
+                                <Tag className="w-3 h-3" />
+                                Harga Kedua • Promo Aktif by File Excel
+                              </span>
+                              <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 text-amber-900 border border-amber-300 px-2 py-0.5 text-[10px] font-extrabold">
+                                ⚠️ Beda dengan Harga Server
+                              </span>
+                            </div>
+
+                            <div className="flex flex-wrap items-baseline gap-2 mt-2">
+                              <p className="text-2xl sm:text-3xl font-black tabular-nums leading-none text-emerald-700">
+                                {excelPromoPrice
+                                  ? formatRupiah(excelPromoPrice)
+                                  : activeExcelPromo.diskon || activeExcelPromo.discountType || "PROMO EXCEL"}
+                              </p>
+                              {excelPromoPrice && excelNormalBase > excelPromoPrice && (
+                                <p className="text-xs sm:text-sm text-slate-400 line-through font-semibold tabular-nums">
+                                  {formatRupiah(excelNormalBase)}
+                                </p>
+                              )}
+                              {excelDiscountPct > 0 && (
+                                <span className="bg-emerald-600 text-white text-[10px] font-black px-1.5 py-0.5 rounded">
+                                  -{excelDiscountPct}%
+                                </span>
+                              )}
+                              {activeExcelPromo.diskon && (
+                                <span className="bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-black px-2 py-0.5 rounded">
+                                  {activeExcelPromo.diskon}
+                                </span>
+                              )}
+                              {excelPromoPrice && excelNormalBase > excelPromoPrice && (
+                                <span className="text-[11px] font-extrabold text-emerald-700">
+                                  Hemat {formatRupiah(excelNormalBase - excelPromoPrice)}
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-700">
+                              {formatExcelPromoPeriod(activeExcelPromo.fromDate, activeExcelPromo.toDate) && (
+                                <span className="font-bold text-slate-800">
+                                  📅 Periode: {formatExcelPromoPeriod(activeExcelPromo.fromDate, activeExcelPromo.toDate)}
+                                </span>
+                              )}
+                              {activeExcelPromo.promoFileName && (
+                                <span className="text-slate-500 truncate max-w-full" title={activeExcelPromo.promoFileName}>
+                                  📄 {activeExcelPromo.promoFileName}
+                                </span>
+                              )}
+                            </div>
+                            <p className="mt-1.5 text-[11px] text-amber-950 bg-amber-100/70 border border-amber-200 rounded-lg px-2.5 py-1.5 leading-snug">
+                              Harga utama di atas mengikuti <strong>Server Kasir ({formatRupiah(serverEffectivePrice)})</strong>. Di <strong>File Promo Excel</strong> produk ini sedang aktif promo{" "}
+                              <strong>{excelPromoPrice ? formatRupiah(excelPromoPrice) : activeExcelPromo.diskon}</strong> — konfirmasi SPV/Kasir jika harga server belum terupdate.
+                            </p>
+                          </div>
+                        ) : (
+                          <div className="mt-2.5 inline-flex flex-wrap items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/90 px-3 py-1.5 text-[11px] text-emerald-900">
+                            <span className="font-black text-emerald-700">✓ Terkonfirmasi File Promo Excel</span>
+                            {excelPromoPrice && (
+                              <span className="font-black tabular-nums">{formatRupiah(excelPromoPrice)}</span>
+                            )}
+                            {formatExcelPromoPeriod(activeExcelPromo.fromDate, activeExcelPromo.toDate) && (
+                              <span className="text-emerald-700/90 font-semibold">
+                                • {formatExcelPromoPeriod(activeExcelPromo.fromDate, activeExcelPromo.toDate)}
+                              </span>
+                            )}
+                          </div>
+                        )
+                      )}
+
+                      {/* NOTIFIKASI PERINGATAN SELISIH HARGA TAMBAHAN (khusus bila tidak terwakili kartu Harga Kedua Excel di atas) */}
+                      {priceMismatchAlert &&
+                        String(priceMismatchAlert.sku) === String(product.sku) &&
+                        !(activeExcelPromo && isExcelPromoDifferentFromServer) && (
                         <div className="mt-2.5 rounded-xl border-2 border-amber-400 bg-amber-50 p-3 text-xs text-amber-950 shadow-xs">
                           <div className="flex items-start justify-between gap-2">
                             <p className="font-black text-amber-900">

@@ -139,6 +139,39 @@ def run_suko_live_price_sync(workers: int = 40, include_oos: bool = False, max_m
     group_list = list(groups.items())
     print(f"📦 Total {len(rows):,} SKU SUKO aktif dikelompokkan menjadi {len(group_list):,} grup (Artikel × Warna).")
 
+    today_wib_str = (datetime.now(timezone.utc) + timedelta(hours=7)).strftime("%Y-%m-%d")
+
+    # 1B. Muat seluruh lapisan promo aktif dari tabel `ExcelPromo` agar deteksi selisih selalu akurat
+    excel_promo_map: Dict[str, Dict[str, Any]] = {}
+    try:
+        conn_ep = connect_turso(timeout=45)
+        cur_ep = conn_ep.cursor()
+        try:
+            cur_ep.execute(
+                '''SELECT sku, hargaNormal, hargaPromo, diskon, acara, fromDate, toDate
+                   FROM ExcelPromo
+                   WHERE (toDate IS NULL OR toDate = '' OR substr(toDate, 1, 10) >= ?)
+                     AND (fromDate IS NULL OR fromDate = '' OR substr(fromDate, 1, 10) <= ?)''',
+                (today_wib_str, today_wib_str),
+            )
+            for er in cur_ep.fetchall():
+                esku = str(er[0] or "").strip()
+                if esku:
+                    excel_promo_map[esku] = {
+                        "hargaNormal": _norm_price(er[1]),
+                        "hargaPromo": _norm_price(er[2]) if er[2] else None,
+                        "diskon": str(er[3] or "").strip() or None,
+                        "acara": str(er[4] or "").strip() or None,
+                        "fromDate": str(er[5] or "").strip() or None,
+                        "toDate": str(er[6] or "").strip() or None,
+                    }
+            print(f"📑 Lapisan ExcelPromo aktif terbaca: {len(excel_promo_map):,} SKU.")
+        finally:
+            cur_ep.close()
+            conn_ep.close()
+    except Exception as ep_load_err:
+        print(f"ℹ️ Tabel ExcelPromo belum tersedia / kosong ({ep_load_err}).")
+
     # 2. Ambil cookie sesi SUKO segar
     cookie = get_storehub_cookie("suko", force_refresh=True) or get_storehub_cookie("suko", force_refresh=False)
     if not cookie or "mso_session=" not in cookie:
@@ -166,7 +199,6 @@ def run_suko_live_price_sync(workers: int = 40, include_oos: bool = False, max_m
     checked_groups = 0
     promo_found_groups = 0
     promo_cleared_groups = 0
-    today_wib_str = (datetime.now(timezone.utc) + timedelta(hours=7)).strftime("%Y-%m-%d")
     res_lock = threading.Lock()
 
     def _sync_one_group(g_key: Tuple[str, str], members: List[Dict[str, Any]]) -> None:
@@ -229,13 +261,29 @@ def run_suko_live_price_sync(workers: int = 40, include_oos: bool = False, max_m
         local_resolved: List[str] = []
         had_promo_before = any((m["hargaPromo"] or 0) > 0 for m in members)
 
-        # Deteksi selisih harga antara File Promo Excel vs Server Kasir Live pada perwakilan warna ini
-        rep_to_date = str(rep.get("toDate") or "").strip()[:10]
-        rep_expired = bool(len(rep_to_date) == 10 and rep_to_date < today_wib_str)
-        rep_excel_promo = rep["hargaPromo"] if (not rep_expired and (rep["hargaPromo"] or 0) > 0 and (rep["hargaNormal"] <= 0 or rep["hargaPromo"] < rep["hargaNormal"])) else None
-        rep_excel_diskon = None if rep_expired else (rep.get("diskon") or None)
-        rep_src = str(rep.get("hargaSource") or "").upper()
-        rep_from_excel = (not rep_src) or any(k in rep_src for k in ("EXCEL", "PROMO", "WA", "PQ", "MANUAL"))
+        # Deteksi selisih harga antara File Promo Excel (`ExcelPromo`) vs Server Kasir Live pada perwakilan warna ini
+        ep_row = excel_promo_map.get(rep["sku"])
+        if not ep_row:
+            for m in members:
+                if m["sku"] in excel_promo_map:
+                    ep_row = excel_promo_map[m["sku"]]
+                    break
+        if ep_row:
+            ep_norm = ep_row["hargaNormal"] or rep["hargaNormal"]
+            rep_excel_promo = ep_row["hargaPromo"] if ((ep_row["hargaPromo"] or 0) > 0 and (ep_norm <= 0 or ep_row["hargaPromo"] < ep_norm)) else None
+            rep_excel_diskon = ep_row["diskon"]
+            rep_excel_acara = ep_row["acara"]
+            rep_excel_to_date = ep_row["toDate"]
+            rep_from_excel = True
+        else:
+            rep_to_date = str(rep.get("toDate") or "").strip()[:10]
+            rep_expired = bool(len(rep_to_date) == 10 and rep_to_date < today_wib_str)
+            rep_excel_promo = rep["hargaPromo"] if (not rep_expired and (rep["hargaPromo"] or 0) > 0 and (rep["hargaNormal"] <= 0 or rep["hargaPromo"] < rep["hargaNormal"])) else None
+            rep_excel_diskon = None if rep_expired else (rep.get("diskon") or None)
+            rep_excel_acara = rep.get("acara") or None
+            rep_excel_to_date = rep.get("toDate") or None
+            rep_src = str(rep.get("hargaSource") or "").upper()
+            rep_from_excel = (not rep_src) or any(k in rep_src for k in ("EXCEL", "PROMO", "WA", "PQ", "MANUAL"))
 
         mm_type: Optional[str] = None
         mm_msg: Optional[str] = None
@@ -267,8 +315,8 @@ def run_suko_live_price_sync(workers: int = 40, include_oos: bool = False, max_m
                 int(rep["hargaNormal"] or 0),
                 int(rep_excel_promo) if rep_excel_promo else None,
                 rep_excel_diskon,
-                rep.get("acara") or None,
-                rep.get("toDate") or None,
+                rep_excel_acara,
+                rep_excel_to_date,
                 int(live_normal),
                 int(new_promo_price) if new_promo_price else None,
                 new_diskon,

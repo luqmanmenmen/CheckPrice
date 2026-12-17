@@ -26,6 +26,7 @@ import {
   buildSubBrandPrismaClause,
   buildTaxonomyListPayload,
 } from "@/lib/productQueryHelpers";
+import { attachExcelPromoToProducts } from "@/lib/excelPromoDb";
 
 export const dynamic = "force-dynamic";
 
@@ -490,6 +491,29 @@ export async function GET(request: NextRequest) {
         };
       }
 
+      // Lampirkan info promo aktif by File Excel (`excelPromo`) agar kartu katalog ikut menampilkan Harga Kedua
+      if (Array.isArray(responsePayload?.data) && responsePayload.data.length > 0) {
+        const enrichedFlat = await attachExcelPromoToProducts(responsePayload.data, { fallbackToArticle: true });
+        responsePayload.data = enrichedFlat;
+        const epBySku = new Map<string, any>();
+        for (const row of enrichedFlat) {
+          if (row?.sku) epBySku.set(String(row.sku), row.excelPromo ?? null);
+        }
+        const metaObj = responsePayload.meta;
+        if (metaObj) {
+          for (const secKey of ["brandSections", "categorySections", "categoryShowcaseSections"] as const) {
+            if (Array.isArray(metaObj[secKey])) {
+              metaObj[secKey] = metaObj[secKey].map((sec: any) => ({
+                ...sec,
+                items: Array.isArray(sec.items)
+                  ? sec.items.map((it: any) => ({ ...it, excelPromo: epBySku.get(String(it?.sku || "")) ?? null }))
+                  : sec.items,
+              }));
+            }
+          }
+        }
+      }
+
       cacheCatalogPayload(cacheKey, responsePayload);
       return NextResponse.json(responsePayload);
     }
@@ -545,6 +569,10 @@ export async function GET(request: NextRequest) {
       genderCounts,
       onlyPromo,
     });
+    if (Array.isArray(fallbackPayload?.data) && fallbackPayload.data.length > 0) {
+      const enrichedFb = await attachExcelPromoToProducts(fallbackPayload.data, { fallbackToArticle: true });
+      fallbackPayload.data = enrichedFb;
+    }
     cacheCatalogPayload(cacheKey, fallbackPayload);
 
     return NextResponse.json(fallbackPayload);
