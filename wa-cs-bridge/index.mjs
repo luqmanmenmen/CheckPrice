@@ -57,7 +57,7 @@ const CLI_PAIR_MODE =
 const AUTH_DIR = path.resolve(process.env.WA_AUTH_DIR || "./auth_info");
 const HEALTH_PORT = Number(process.env.PORT || process.env.WA_BRIDGE_HEALTH_PORT || 0);
 const BRIDGE_VERSION = "v2.6-autoshare-onoff-clean";
-const logger = pino({ level: "silent" });
+const logger = pino({ level: "warn" });
 const startUnixSec = Math.floor(Date.now() / 1000);
 
 // Proteksi anti-crash saat koneksi WhatsApp drop sementara (Baileys 428 Connection Closed / Bad MAC)
@@ -67,7 +67,7 @@ process.on("unhandledRejection", (reason) => {
     console.log("⚠️ [AUTO-RECOVER] Abaikan error koneksi transien Baileys:", msg.slice(0, 80));
     return;
   }
-  console.error("⚠️ [UNHANDLED REJECTION]", msg.slice(0, 140));
+  console.error("⚠️ [UNHANDLED REJECTION]", msg.slice(0, 200), "\n", String(reason?.stack || "").slice(0, 400));
 });
 process.on("uncaughtException", (err) => {
   const msg = String(err?.message || err || "");
@@ -278,6 +278,22 @@ function queuePendingPromoDoc(jid, msg, docInfo) {
   return existing.length;
 }
 
+async function safeSendText(sock, jid, text, quoteMsg = null) {
+  try {
+    return await sock.sendMessage(jid, { text }, quoteMsg ? { quoted: quoteMsg } : {});
+  } catch (e1) {
+    console.warn(`⚠️ [SEND RETRY] Gagal kirim quoted ke ${jid}: ${e1?.message || e1}`);
+    const altJid = quoteMsg?.key?.remoteJidAlt;
+    const target = altJid && altJid.includes("@") ? altJid : jid;
+    try {
+      return await sock.sendMessage(target, { text });
+    } catch (e2) {
+      console.error(`❌ [SEND FAIL] Gagal kirim ke ${target}:`, e2?.message || e2);
+      return null;
+    }
+  }
+}
+
 async function executeWaPromoBatch(sock, jid, cmd, docEntries, quoteMsg = null) {
   const validEntries = (docEntries || []).filter((e) => e?.msg && e?.docInfo);
   if (validEntries.length === 0) return;
@@ -290,20 +306,16 @@ async function executeWaPromoBatch(sock, jid, cmd, docEntries, quoteMsg = null) 
     `🏷️ [WA PROMO AUTO-UPDATE] Mode=${cmd.mode.toUpperCase()} | Folder=${folder} | Files=${validEntries.length}`
   );
 
-  const startReply = await sock
-    .sendMessage(
-      jid,
-      {
-        text:
-          `⏳ *Kode rahasia terverifikasi!*\n` +
-          `• Mode: *${cmd.modeLabel}*\n` +
-          `• Jumlah File: *${validEntries.length} file Excel*\n` +
-          `${fileNamesPreview}\n\n` +
-          `Sedang mengunduh & mengunggah ke server Turso + menyalakan mesin Python...`,
-      },
-      quoteMsg ? { quoted: quoteMsg } : {}
-    )
-    .catch(() => null);
+  const startReply = await safeSendText(
+    sock,
+    jid,
+    `⏳ *Kode rahasia terverifikasi!*\n` +
+      `• Mode: *${cmd.modeLabel}*\n` +
+      `• Jumlah File: *${validEntries.length} file Excel*\n` +
+      `${fileNamesPreview}\n\n` +
+      `Sedang mengunduh & mengunggah ke server Turso + menyalakan mesin Python...`,
+    quoteMsg
+  );
   trackBotSent(startReply);
 
   const uploaded = [];
@@ -424,9 +436,7 @@ async function executeWaPromoBatch(sock, jid, cmd, docEntries, quoteMsg = null) 
       `• Error: ${dispatchErr}\n` +
       `Bisa klik manual di ${targetPageUrl}`;
 
-  const doneSent = await sock
-    .sendMessage(jid, { text: finalText }, quoteMsg ? { quoted: quoteMsg } : {})
-    .catch(() => null);
+  const doneSent = await safeSendText(sock, jid, finalText, quoteMsg);
   trackBotSent(doneSent);
   console.log(
     `   ${dispatchOk ? "✅" : "⚠️"} [WA PROMO] Selesai (${uploaded.length} file, dispatch=${dispatchOk ? "OK" : dispatchErr})`
@@ -533,8 +543,9 @@ async function handleWaPromoExcelFlow(sock, msg, jid, text, isGroup) {
       lastMsg: msg,
       timer: null,
     });
-    const armedSent = await sock
-      .sendMessage(
+    let armedSent = null;
+    try {
+      armedSent = await sock.sendMessage(
         jid,
         {
           text:
@@ -543,8 +554,22 @@ async function handleWaPromoExcelFlow(sock, msg, jid, text, isGroup) {
             `Silakan teruskan/kirim file Excel promonya sekarang (bisa 1 atau beberapa file sekaligus), nanti saya proses otomatis begitu masuk 🚀`,
         },
         { quoted: msg }
-      )
-      .catch(() => null);
+      );
+    } catch (e1) {
+      console.warn(`⚠️ [WA PROMO ARMED] Gagal kirim quoted ke ${jid}: ${e1?.message || e1} — retry tanpa quoted...`);
+      const fallbackJid = altRemote && altRemote.includes("@") ? altRemote : jid;
+      armedSent = await sock
+        .sendMessage(fallbackJid, {
+          text:
+            `🔐 *Kode rahasia aktif (berlaku 5 menit)!*\n` +
+            `• Mode: *${cmd.modeLabel}*\n\n` +
+            `Silakan teruskan/kirim file Excel promonya sekarang (bisa 1 atau beberapa file sekaligus), nanti saya proses otomatis begitu masuk 🚀`,
+        })
+        .catch((e2) => {
+          console.error(`❌ [WA PROMO ARMED] Gagal kirim fallback ke ${fallbackJid}:`, e2?.message || e2);
+          return null;
+        });
+    }
     trackBotSent(armedSent);
     console.log(`🔐 [WA PROMO ARMED] Menunggu file Excel dari ${sessionKey} (Mode: ${cmd.mode.toUpperCase()})`);
     return true;
@@ -1105,6 +1130,7 @@ async function startSocket() {
   });
 
   sock.ev.on("messages.upsert", async ({ messages, type }) => {
+    console.log(`📥 [UPSERT] type=${type} count=${messages?.length || 0}`);
     if (type !== "notify") return;
 
     for (const msg of messages) {
@@ -1124,6 +1150,14 @@ async function startSocket() {
         const quotedText = extractQuotedText(msg);
         const fromMe = Boolean(msg.key?.fromMe);
         const isGroup = jid.endsWith("@g.us");
+
+        if (!isGroup) {
+          const stub = msg.messageStubType ? ` stub=${msg.messageStubType}` : "";
+          const hasDoc = Boolean(extractExcelDocument(msg));
+          console.log(
+            `📩 [PC IN] jid=${jid} alt=${msg.key?.remoteJidAlt || "-"} fromMe=${fromMe} hasDoc=${hasDoc}${stub} text=${JSON.stringify(text.slice(0, 80))}`
+          );
+        }
 
         // 0. JALUR KHUSUS AUTO-UPDATE PROMO EXCEL VIA KODE RAHASIA ("update promo 719" / "update promo 719 h-")
         //    Berjalan di Private Chat 085771123000 (baik dari nomor lain maupun fromMe) SEBELUM blokir PC & AI CS!
@@ -1585,7 +1619,29 @@ function startUpcomingPromoAutoLauncher() {
 }
 
 if (HEALTH_PORT > 0) {
-  const srv = http.createServer((req, res) => {
+  const srv = http.createServer(async (req, res) => {
+    if (req.url === "/sync-admin-session" && currentSock && isConnected) {
+      try {
+        const adminPn = `${DEFAULT_ADMIN_PHONE}@s.whatsapp.net`;
+        if (typeof currentSock.assertSessions === "function") {
+          await currentSock.assertSessions([adminPn, "35716998373597@lid"], true).catch(() => {});
+        }
+        const sent = await currentSock.sendMessage(adminPn, {
+          text:
+            `✅ *WA Bot SUKO (+6285771123000) sudah AKTIF & sesi enkripsi baru tersinkron!*\n\n` +
+            `Silakan ketik *update promo 719* (langsung hari ini) atau *update promo 719 h-* lalu kirim/forward file Excel promonya sekarang 🚀`,
+        });
+        trackBotSent(sent);
+        await backupAuthBundleNow(8000);
+        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ ok: true, sentTo: adminPn, msgId: sent?.key?.id || null }));
+        return;
+      } catch (err) {
+        res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ ok: false, error: err?.message || String(err) }));
+        return;
+      }
+    }
     const body = JSON.stringify({
       ok: true,
       service: "suko-wa-cs-bridge",

@@ -9,7 +9,7 @@
     "pair": "node index.mjs --pair"
   },
   "dependencies": {
-    "@whiskeysockets/baileys": "^6.7.16",
+    "@whiskeysockets/baileys": "^7.2.3",
     "pino": "^9.6.0",
     "qrcode-terminal": "^0.12.0"
   }
