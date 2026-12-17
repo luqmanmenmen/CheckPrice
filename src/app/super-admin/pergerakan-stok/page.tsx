@@ -385,16 +385,35 @@ function normalizeThumbUrl(raw?: string | null): string | null {
   return s;
 }
 
+function toHighResPhotoUrl(rawUrl: string): string {
+  try {
+    const u = new URL(rawUrl);
+    if (u.searchParams.has("width")) {
+      u.searchParams.set("width", "1400");
+      return u.toString();
+    }
+    if (u.searchParams.has("w")) {
+      u.searchParams.set("w", "1400");
+      return u.toString();
+    }
+  } catch {
+    // non-absolute or relative URL
+  }
+  return rawUrl;
+}
+
 function SafeProductThumb({
   src,
   alt,
   sizeClass,
   iconClass = "w-4 h-4 text-slate-300",
+  onPreview,
 }: {
   src?: string | null;
   alt: string;
   sizeClass: string;
   iconClass?: string;
+  onPreview?: (cleanSrc: string) => void;
 }) {
   const cleanSrc = useMemo(() => normalizeThumbUrl(src), [src]);
   const [failed, setFailed] = useState(false);
@@ -402,19 +421,55 @@ function SafeProductThumb({
     setFailed(false);
   }, [cleanSrc]);
 
+  const canZoom = Boolean(cleanSrc && !failed && onPreview);
+
   return (
     <div
-      className={`${sizeClass} rounded-xl bg-slate-100 border border-slate-200/80 overflow-hidden shrink-0 flex items-center justify-center`}
+      role={canZoom ? "button" : undefined}
+      tabIndex={canZoom ? 0 : undefined}
+      title={canZoom ? "Klik untuk lihat foto penuh" : undefined}
+      onClick={
+        canZoom
+          ? (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              onPreview!(cleanSrc!);
+            }
+          : undefined
+      }
+      onKeyDown={
+        canZoom
+          ? (e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                e.stopPropagation();
+                onPreview!(cleanSrc!);
+              }
+            }
+          : undefined
+      }
+      className={`${sizeClass} relative rounded-xl bg-slate-100 border border-slate-200/80 overflow-hidden shrink-0 flex items-center justify-center ${
+        canZoom ? "cursor-zoom-in group/thumb hover:ring-2 hover:ring-[#0E4DA4]/60 transition-all" : ""
+      }`}
     >
       {cleanSrc && !failed ? (
-        <img
-          src={cleanSrc}
-          alt={alt}
-          className="w-full h-full object-cover object-top"
-          loading="lazy"
-          referrerPolicy="no-referrer"
-          onError={() => setFailed(true)}
-        />
+        <>
+          <img
+            src={cleanSrc}
+            alt={alt}
+            className={`w-full h-full object-cover object-top ${
+              canZoom ? "transition-transform duration-200 group-hover/thumb:scale-105" : ""
+            }`}
+            loading="lazy"
+            referrerPolicy="no-referrer"
+            onError={() => setFailed(true)}
+          />
+          {canZoom && (
+            <span className="pointer-events-none absolute bottom-0.5 right-0.5 w-4 h-4 rounded-md bg-slate-900/70 text-white flex items-center justify-center opacity-0 group-hover/thumb:opacity-100 transition-opacity">
+              <Maximize2 className="w-2.5 h-2.5" />
+            </span>
+          )}
+        </>
       ) : (
         <Package className={iconClass} />
       )}
@@ -433,7 +488,24 @@ export default function PergerakanStokDashboardPage() {
   const [exportingPdf, setExportingPdf] = useState(false);
   const [confirmResetBase, setConfirmResetBase] = useState(false);
   const [inspectedArticle, setInspectedArticle] = useState<ArticleMovementItem | null>(null);
+  const [lightboxPhoto, setLightboxPhoto] = useState<{
+    src: string;
+    title: string;
+    subtitle?: string;
+    sku?: string;
+    barcode?: string | null;
+    priceText?: string;
+  } | null>(null);
   const [toast, setToast] = useState<{ msg: string; type: "success" | "error" | "info" } | null>(null);
+
+  useEffect(() => {
+    if (!lightboxPhoto) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setLightboxPhoto(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [lightboxPhoto]);
 
   // Mode Papan Top 10: "board" menampilkan semua divisi berdampingan (Men, Ladies, Boy, Girl, SUKO GO)
   const [boardLayout, setBoardLayout] = useState<"multi-board" | "single-focus">("multi-board");
@@ -1219,6 +1291,73 @@ export default function PergerakanStokDashboardPage() {
         </div>
       )}
 
+      {/* Fullscreen Photo Lightbox Modal (Klik foto mana saja untuk lihat full HD) */}
+      {lightboxPhoto && (
+        <div
+          className="fixed inset-0 z-[120] bg-slate-950/92 backdrop-blur-md flex flex-col items-center justify-center p-3 sm:p-6 animate-in fade-in duration-150"
+          onClick={() => setLightboxPhoto(null)}
+        >
+          <div
+            className="w-full max-w-4xl flex flex-col items-center gap-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header Info & Tombol Tutup */}
+            <div className="w-full flex items-center justify-between gap-3 bg-white/10 border border-white/15 backdrop-blur-sm rounded-2xl px-4 py-2.5 text-white">
+              <div className="min-w-0">
+                <p className="text-xs sm:text-sm font-black truncate">{lightboxPhoto.title}</p>
+                <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-200 mt-0.5">
+                  {lightboxPhoto.subtitle && (
+                    <span className="font-mono font-bold text-amber-300">{lightboxPhoto.subtitle}</span>
+                  )}
+                  {lightboxPhoto.barcode && (
+                    <span className="font-mono text-slate-300 inline-flex items-center gap-1">
+                      <Barcode className="w-3 h-3" />
+                      {lightboxPhoto.barcode}
+                    </span>
+                  )}
+                  {lightboxPhoto.priceText && (
+                    <span className="font-black text-emerald-300">{lightboxPhoto.priceText}</span>
+                  )}
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {lightboxPhoto.sku && (
+                  <Link
+                    href={`/?q=${encodeURIComponent(lightboxPhoto.sku)}`}
+                    target="_blank"
+                    className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-black inline-flex items-center gap-1.5 transition-colors"
+                  >
+                    <span>App SA</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </Link>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setLightboxPhoto(null)}
+                  title="Tutup (Esc)"
+                  className="w-9 h-9 rounded-xl bg-white/15 hover:bg-white/25 text-white flex items-center justify-center cursor-pointer transition-colors"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Gambar Full HD */}
+            <div className="relative w-full flex items-center justify-center bg-black/40 rounded-2xl border border-white/10 p-2 sm:p-4 max-h-[80vh] overflow-hidden">
+              <img
+                src={toHighResPhotoUrl(lightboxPhoto.src)}
+                alt={lightboxPhoto.title}
+                className="max-h-[76vh] max-w-full w-auto h-auto object-contain rounded-xl shadow-2xl select-none"
+                referrerPolicy="no-referrer"
+              />
+            </div>
+            <p className="text-[11px] text-slate-400 font-medium">
+              Ketuk area gelap di luar foto atau tekan <kbd className="px-1.5 py-0.5 rounded bg-white/10 text-slate-200 font-mono text-[10px]">Esc</kbd> untuk menutup
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* Modal Bukti Validitas Artikel: Matriks Per-Warna & Size Lengkap dengan Kode SKU */}
       {inspectedArticle && (
         <div
@@ -1236,6 +1375,21 @@ export default function PergerakanStokDashboardPage() {
                   alt={inspectedArticle.description}
                   sizeClass="w-16 h-20"
                   iconClass="w-6 h-6 text-slate-400"
+                  onPreview={(src) =>
+                    setLightboxPhoto({
+                      src,
+                      title: inspectedArticle.description,
+                      subtitle: `${inspectedArticle.article} • SKU ${inspectedArticle.sku}`,
+                      sku: inspectedArticle.sku,
+                      barcode: inspectedArticle.barcode,
+                      priceText:
+                        inspectedArticle.hargaPromo && inspectedArticle.hargaPromo < inspectedArticle.hargaNormal
+                          ? `${formatRupiah(inspectedArticle.hargaPromo)} (Normal ${formatRupiah(inspectedArticle.hargaNormal)})`
+                          : inspectedArticle.hargaNormal > 0
+                            ? formatRupiah(inspectedArticle.hargaNormal)
+                            : undefined,
+                    })
+                  }
                 />
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -2233,6 +2387,21 @@ export default function PergerakanStokDashboardPage() {
                                             alt={skuItem.description}
                                             sizeClass="w-10 h-12"
                                             iconClass="w-4 h-4 text-slate-300"
+                                            onPreview={(src) =>
+                                              setLightboxPhoto({
+                                                src,
+                                                title: skuItem.description,
+                                                subtitle: `SKU ${skuItem.sku} • ${skuItem.color} / ${skuItem.size}`,
+                                                sku: skuItem.sku,
+                                                barcode: skuItem.barcode,
+                                                priceText:
+                                                  skuItem.hargaPromo && skuItem.hargaPromo < skuItem.hargaNormal
+                                                    ? `${formatRupiah(skuItem.hargaPromo)} (Normal ${formatRupiah(skuItem.hargaNormal)})`
+                                                    : skuItem.hargaNormal > 0
+                                                      ? formatRupiah(skuItem.hargaNormal)
+                                                      : undefined,
+                                              })
+                                            }
                                           />
                                           <div className="flex-1 min-w-0">
                                             <div className="flex items-center gap-1.5 flex-wrap">
@@ -2322,6 +2491,21 @@ export default function PergerakanStokDashboardPage() {
                                             alt={item.description}
                                             sizeClass="w-10 h-12"
                                             iconClass="w-4 h-4 text-slate-300"
+                                            onPreview={(src) =>
+                                              setLightboxPhoto({
+                                                src,
+                                                title: item.description,
+                                                subtitle: `${item.article} • SKU ${item.sku}`,
+                                                sku: item.sku,
+                                                barcode: item.barcode,
+                                                priceText:
+                                                  item.hargaPromo && item.hargaPromo < item.hargaNormal
+                                                    ? `${formatRupiah(item.hargaPromo)} (Normal ${formatRupiah(item.hargaNormal)})`
+                                                    : item.hargaNormal > 0
+                                                      ? formatRupiah(item.hargaNormal)
+                                                      : undefined,
+                                              })
+                                            }
                                           />
 
                                           <div className="flex-1 min-w-0">
@@ -2557,6 +2741,21 @@ export default function PergerakanStokDashboardPage() {
                                     alt={skuItem.description}
                                     sizeClass="w-11 h-14"
                                     iconClass="w-5 h-5 text-slate-400"
+                                    onPreview={(src) =>
+                                      setLightboxPhoto({
+                                        src,
+                                        title: skuItem.description,
+                                        subtitle: `SKU ${skuItem.sku} • ${skuItem.color} / Size ${skuItem.size}`,
+                                        sku: skuItem.sku,
+                                        barcode: skuItem.barcode,
+                                        priceText:
+                                          skuItem.hargaPromo && skuItem.hargaPromo < skuItem.hargaNormal
+                                            ? `${formatRupiah(skuItem.hargaPromo)} (Normal ${formatRupiah(skuItem.hargaNormal)})`
+                                            : skuItem.hargaNormal > 0
+                                              ? formatRupiah(skuItem.hargaNormal)
+                                              : undefined,
+                                      })
+                                    }
                                   />
                                   <div className="flex-1 min-w-0">
                                     <div className="flex flex-wrap items-center gap-1.5">
@@ -2647,6 +2846,21 @@ export default function PergerakanStokDashboardPage() {
                                     alt={item.description}
                                     sizeClass="w-11 h-14"
                                     iconClass="w-5 h-5 text-slate-400"
+                                    onPreview={(src) =>
+                                      setLightboxPhoto({
+                                        src,
+                                        title: item.description,
+                                        subtitle: `${item.article} • SKU ${item.sku}`,
+                                        sku: item.sku,
+                                        barcode: item.barcode,
+                                        priceText:
+                                          item.hargaPromo && item.hargaPromo < item.hargaNormal
+                                            ? `${formatRupiah(item.hargaPromo)} (Normal ${formatRupiah(item.hargaNormal)})`
+                                            : item.hargaNormal > 0
+                                              ? formatRupiah(item.hargaNormal)
+                                              : undefined,
+                                      })
+                                    }
                                   />
 
                                   <div className="flex-1 min-w-0">
@@ -2862,6 +3076,21 @@ export default function PergerakanStokDashboardPage() {
                                     alt={row.description}
                                     sizeClass="w-9 h-11"
                                     iconClass="w-4 h-4 text-slate-300"
+                                    onPreview={(src) =>
+                                      setLightboxPhoto({
+                                        src,
+                                        title: row.description,
+                                        subtitle: `${row.article} • SKU ${row.sku}`,
+                                        sku: row.sku,
+                                        barcode: row.barcode,
+                                        priceText:
+                                          row.hargaPromo && row.hargaPromo < row.hargaNormal
+                                            ? `${formatRupiah(row.hargaPromo)} (Normal ${formatRupiah(row.hargaNormal)})`
+                                            : row.hargaNormal > 0
+                                              ? formatRupiah(row.hargaNormal)
+                                              : undefined,
+                                      })
+                                    }
                                   />
                                   <div className="min-w-0">
                                     <div className="flex flex-wrap items-center gap-1.5">
