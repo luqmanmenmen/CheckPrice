@@ -1,10 +1,8 @@
 "use client";
 
-import React, { useMemo, useState, useRef } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import "leaflet/dist/leaflet.css";
 import {
-  ZoomIn,
-  ZoomOut,
-  RotateCcw,
   Crosshair,
   Flame,
   Radar,
@@ -16,6 +14,9 @@ import {
   ShoppingBag,
   MapPin,
   X,
+  Layers,
+  ExternalLink,
+  Maximize2,
 } from "lucide-react";
 
 export interface MapVisitorPoint {
@@ -68,234 +69,49 @@ interface OfflineIndonesiaMapProps {
   focusCoord?: { lat: number; lng: number; label?: string } | null;
 }
 
-const VIEW_W = 1000;
-const VIEW_H = 620;
+type TileLayerStyle = "GOOGLE_ROAD" | "GOOGLE_HYBRID" | "OSM";
 
-const BOUNDS = {
-  SURABAYA: { minLat: -7.45, maxLat: -7.14, minLng: 112.52, maxLng: 112.92 },
-  INDONESIA: { minLat: -11.4, maxLat: 6.4, minLng: 94.6, maxLng: 141.4 },
+const PAKUWON_COORD = { lat: -7.2896, lng: 112.6747, name: "SUKO 719 Pakuwon Mall" };
+const TP_COORD = { lat: -7.2624, lng: 112.7393, name: "SUKO 720 Tunjungan Plaza" };
+const SURABAYA_CENTER: [number, number] = [-7.275, 112.725];
+const INDONESIA_CENTER: [number, number] = [-2.5, 118.0];
+
+const TILE_CONFIGS: Record<
+  TileLayerStyle,
+  { label: string; url: string; subdomains?: string[]; maxZoom: number; attribution: string }
+> = {
+  GOOGLE_ROAD: {
+    label: "Google Maps",
+    url: "https://mt{s}.google.com/vt/lyrs=m&hl=id&x={x}&y={y}&z={z}",
+    subdomains: ["0", "1", "2", "3"],
+    maxZoom: 20,
+    attribution: "&copy; Google Maps",
+  },
+  GOOGLE_HYBRID: {
+    label: "Satelit",
+    url: "https://mt{s}.google.com/vt/lyrs=y&hl=id&x={x}&y={y}&z={z}",
+    subdomains: ["0", "1", "2", "3"],
+    maxZoom: 20,
+    attribution: "&copy; Google Satellite",
+  },
+  OSM: {
+    label: "OpenStreetMap",
+    url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+    maxZoom: 19,
+    attribution: "&copy; OpenStreetMap contributors",
+  },
 };
-
-const PAKUWON_COORD = { lat: -7.2896, lng: 112.6747, name: "SUKO Pakuwon Mall" };
-const TP_COORD = { lat: -7.2624, lng: 112.7393, name: "SUKO Tunjungan Plaza" };
-
-// Poligon geografis offline akurat (lat, lng) — Surabaya, Gresik, Sidoarjo & Madura
-const SURABAYA_LAND_MAIN: [number, number][] = [
-  [-7.46, 112.50],
-  [-7.13, 112.50],
-  [-7.14, 112.62],
-  [-7.16, 112.655],
-  [-7.195, 112.662],
-  [-7.205, 112.685],
-  [-7.212, 112.725], // Tanjung Perak
-  [-7.202, 112.742],
-  [-7.212, 112.782], // Kaki Suramadu Sby
-  [-7.232, 112.796], // Pantai Kenjeran
-  [-7.272, 112.805], // Pamurbaya / Mulyorejo
-  [-7.318, 112.815], // Wonorejo / Rungkut Timur
-  [-7.352, 112.812], // Muara Tambak Oso / Juanda
-  [-7.400, 112.808], // Sidoarjo Timur
-  [-7.46, 112.800],
-];
-
-const MADURA_SOUTH_LAND: [number, number][] = [
-  [-7.13, 112.695],
-  [-7.152, 112.712], // Kamal
-  [-7.165, 112.745],
-  [-7.164, 112.782], // Kaki Suramadu Madura
-  [-7.168, 112.835],
-  [-7.160, 112.93],
-  [-7.13, 112.93],
-];
-
-// Garis jalan arteri & tol utama Surabaya Raya (lat, lng)
-const SURABAYA_ROADS: { name: string; dashed?: boolean; pts: [number, number][] }[] = [
-  {
-    name: "Tol Surabaya-Gempol",
-    pts: [
-      [-7.218, 112.722],
-      [-7.258, 112.705],
-      [-7.295, 112.702],
-      [-7.345, 112.720],
-      [-7.415, 112.715],
-      [-7.45, 112.712],
-    ],
-  },
-  {
-    name: "Tol Surabaya-Gresik",
-    pts: [
-      [-7.245, 112.710],
-      [-7.238, 112.668],
-      [-7.215, 112.630],
-      [-7.175, 112.605],
-    ],
-  },
-  {
-    name: "Poros Barat HR Muhammad - Pakuwon",
-    pts: [
-      [-7.2896, 112.6747],
-      [-7.284, 112.702],
-      [-7.282, 112.732],
-      [-7.2624, 112.7393],
-    ],
-  },
-  {
-    name: "MERR (Surabaya Timur)",
-    pts: [
-      [-7.222, 112.782],
-      [-7.265, 112.782],
-      [-7.310, 112.780],
-      [-7.348, 112.780],
-    ],
-  },
-  {
-    name: "Jl. Ahmad Yani - Tunjungan",
-    pts: [
-      [-7.348, 112.728],
-      [-7.305, 112.735],
-      [-7.2624, 112.7393],
-      [-7.228, 112.738],
-    ],
-  },
-  {
-    name: "Jembatan Suramadu",
-    dashed: true,
-    pts: [
-      [-7.212, 112.780],
-      [-7.164, 112.780],
-    ],
-  },
-];
-
-// Label Kecamatan Surabaya & Kota Penyangga
-const SURABAYA_LABELS: { name: string; lat: number; lng: number; major?: boolean }[] = [
-  { name: "Wiyung", lat: -7.312, lng: 112.685 },
-  { name: "Lakarsantri", lat: -7.308, lng: 112.642 },
-  { name: "Sambikerep", lat: -7.274, lng: 112.650 },
-  { name: "Benowo", lat: -7.235, lng: 112.635 },
-  { name: "Dukuh Pakis", lat: -7.291, lng: 112.704 },
-  { name: "Tandes", lat: -7.256, lng: 112.680 },
-  { name: "Wonokromo", lat: -7.302, lng: 112.736 },
-  { name: "Tegalsari", lat: -7.273, lng: 112.738 },
-  { name: "Gubeng", lat: -7.278, lng: 112.758 },
-  { name: "Tambaksari", lat: -7.252, lng: 112.762 },
-  { name: "Kenjeran", lat: -7.228, lng: 112.776 },
-  { name: "Mulyorejo", lat: -7.267, lng: 112.790 },
-  { name: "Sukolilo", lat: -7.295, lng: 112.788 },
-  { name: "Rungkut", lat: -7.326, lng: 112.784 },
-  { name: "Gayungan", lat: -7.334, lng: 112.725 },
-  { name: "GRESIK", lat: -7.166, lng: 112.638, major: true },
-  { name: "SIDOARJO", lat: -7.425, lng: 112.718, major: true },
-  { name: "BANGKALAN (MADURA)", lat: -7.148, lng: 112.765, major: true },
-];
-
-// Poligon kepulauan Indonesia offline (lat, lng)
-const INDONESIA_ISLANDS: { name: string; pts: [number, number][] }[] = [
-  {
-    name: "Sumatra",
-    pts: [
-      [5.55, 95.32], [4.2, 96.2], [1.8, 98.5], [-0.9, 100.3], [-3.8, 102.2],
-      [-5.9, 105.7], [-5.2, 105.9], [-3.1, 106.0], [-1.0, 104.3], [1.2, 102.4],
-      [3.7, 98.9], [5.2, 97.5],
-    ],
-  },
-  {
-    name: "Jawa",
-    pts: [
-      [-6.1, 105.8], [-6.1, 106.9], [-6.7, 108.6], [-6.8, 111.0], [-7.2, 112.7],
-      [-7.7, 114.4], [-8.5, 114.4], [-8.3, 112.4], [-7.9, 110.3], [-7.7, 108.5],
-      [-7.0, 106.4], [-6.6, 105.6],
-    ],
-  },
-  {
-    name: "Bali",
-    pts: [[-8.1, 114.5], [-8.3, 115.6], [-8.8, 115.2], [-8.4, 114.5]],
-  },
-  {
-    name: "Nusa Tenggara",
-    pts: [
-      [-8.3, 116.1], [-8.4, 117.5], [-8.4, 119.0], [-8.5, 121.0],
-      [-8.4, 123.5], [-9.2, 124.8], [-10.3, 123.6], [-9.6, 119.8], [-8.9, 116.2],
-    ],
-  },
-  {
-    name: "Kalimantan",
-    pts: [
-      [1.9, 109.0], [4.2, 115.5], [4.3, 117.8], [1.0, 118.9], [-1.2, 116.9],
-      [-3.8, 116.1], [-3.5, 114.5], [-3.1, 111.6], [-1.5, 110.0], [0.2, 109.0],
-    ],
-  },
-  {
-    name: "Sulawesi",
-    pts: [
-      [1.5, 125.1], [0.4, 123.2], [0.6, 120.2], [-1.0, 119.3], [-3.5, 118.9],
-      [-5.5, 119.5], [-5.2, 120.4], [-3.2, 120.5], [-4.8, 122.4], [-3.2, 122.5],
-      [-1.8, 121.6], [-0.4, 122.8], [1.0, 124.5],
-    ],
-  },
-  {
-    name: "Maluku",
-    pts: [[1.6, 127.8], [0.2, 128.6], [-3.3, 130.5], [-3.7, 128.1], [-1.5, 127.5]],
-  },
-  {
-    name: "Papua",
-    pts: [
-      [-0.8, 131.0], [-1.4, 134.1], [-2.5, 136.5], [-2.5, 141.0], [-8.5, 141.0],
-      [-8.2, 138.0], [-5.2, 137.0], [-4.1, 134.0], [-2.5, 132.2],
-    ],
-  },
-];
-
-const INDONESIA_CITIES: { name: string; lat: number; lng: number; highlight?: boolean }[] = [
-  { name: "Medan", lat: 3.595, lng: 98.672 },
-  { name: "Palembang", lat: -2.976, lng: 104.775 },
-  { name: "Jakarta", lat: -6.208, lng: 106.845 },
-  { name: "Bandung", lat: -6.917, lng: 107.619 },
-  { name: "Semarang", lat: -6.966, lng: 110.419 },
-  { name: "Yogyakarta", lat: -7.795, lng: 110.369 },
-  { name: "SURABAYA", lat: -7.2896, lng: 112.6747, highlight: true },
-  { name: "Denpasar", lat: -8.670, lng: 115.212 },
-  { name: "Balikpapan", lat: -1.237, lng: 116.852 },
-  { name: "Makassar", lat: -5.147, lng: 119.432 },
-  { name: "Manado", lat: 1.474, lng: 124.842 },
-  { name: "Jayapura", lat: -2.591, lng: 140.669 },
-];
-
-function projectCoord(lat: number, lng: number, mode: "SURABAYA" | "INDONESIA"): { x: number; y: number } {
-  const b = BOUNDS[mode];
-  const x = ((lng - b.minLng) / (b.maxLng - b.minLng)) * VIEW_W;
-  const y = ((b.maxLat - lat) / (b.maxLat - b.minLat)) * VIEW_H;
-  return { x, y };
-}
-
-function kmToSvgRadius(km: number, mode: "SURABAYA" | "INDONESIA"): number {
-  const b = BOUNDS[mode];
-  const degLat = km / 111.0;
-  return (degLat / (b.maxLat - b.minLat)) * VIEW_H;
-}
-
-function ptsToPath(pts: [number, number][], mode: "SURABAYA" | "INDONESIA", close = true): string {
-  if (pts.length === 0) return "";
-  return (
-    pts
-      .map(([lat, lng], i) => {
-        const { x, y } = projectCoord(lat, lng, mode);
-        return `${i === 0 ? "M" : "L"} ${x.toFixed(1)} ${y.toFixed(1)}`;
-      })
-      .join(" ") + (close ? " Z" : "")
-  );
-}
 
 function formatRupiah(n: number) {
   return "Rp" + Number(n || 0).toLocaleString("id-ID");
 }
 
-function hashJitter(seed: string): { dx: number; dy: number } {
+function hashOffsetDeg(seed: string): { dLat: number; dLng: number } {
   let h = 0;
   for (let i = 0; i < seed.length; i++) h = (h * 31 + seed.charCodeAt(i)) | 0;
   const angle = ((h & 0xff) / 255) * Math.PI * 2;
-  const rad = (((h >> 8) & 0x0f) / 15) * 6;
-  return { dx: Math.cos(angle) * rad, dy: Math.sin(angle) * rad };
+  const dist = 0.00035 + (((h >> 8) & 0x0f) / 15) * 0.00045; // ~40-90 meter jitter hanya jika koordinat persis sama
+  return { dLat: Math.cos(angle) * dist, dLng: Math.sin(angle) * dist };
 }
 
 export default function OfflineIndonesiaMap({
@@ -307,120 +123,228 @@ export default function OfflineIndonesiaMap({
   onSelectVisitor,
   focusCoord,
 }: OfflineIndonesiaMapProps) {
-  const [zoom, setZoom] = useState(1);
-  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const mapContainerRef = useRef<HTMLDivElement | null>(null);
+  const mapRef = useRef<any>(null);
+  const leafletRef = useRef<any>(null);
+  const tileLayerRef = useRef<any>(null);
+  const overlayGroupRef = useRef<any>(null);
+
+  const [mapReady, setMapReady] = useState(false);
+  const [tileStyle, setTileStyle] = useState<TileLayerStyle>("GOOGLE_ROAD");
   const [showRadiusRings, setShowRadiusRings] = useState(true);
   const [showHotspots, setShowHotspots] = useState(true);
   const [copiedCoord, setCopiedCoord] = useState(false);
 
-  const draggingRef = useRef(false);
-  const lastPtrRef = useRef({ x: 0, y: 0 });
+  const validVisitors = useMemo(
+    () => visitors.filter((v) => v.lat !== null && v.lng !== null),
+    [visitors]
+  );
 
   const selectedVisitor = useMemo(
     () => visitors.find((v) => v.visitorId === selectedVisitorId) || null,
     [visitors, selectedVisitorId]
   );
 
-  // Hitung titik pengunjung yang masuk bounding box mode peta saat ini
-  const plottedVisitors = useMemo(() => {
-    const b = BOUNDS[mode];
-    const padLat = mode === "SURABAYA" ? 0.04 : 1.0;
-    const padLng = mode === "SURABAYA" ? 0.04 : 1.0;
-    const coordCountMap = new Map<string, number>();
+  // 1. Inisialisasi Leaflet Map sekali di client-side
+  useEffect(() => {
+    let mounted = true;
+    (async () => {
+      if (!mapContainerRef.current || mapRef.current) return;
+      const L = (await import("leaflet")).default;
+      if (!mounted || !mapContainerRef.current) return;
+      leafletRef.current = L;
 
-    return visitors
-      .filter((v) => v.lat !== null && v.lng !== null)
-      .filter(
-        (v) =>
-          (v.lat as number) >= b.minLat - padLat &&
-          (v.lat as number) <= b.maxLat + padLat &&
-          (v.lng as number) >= b.minLng - padLng &&
-          (v.lng as number) <= b.maxLng + padLng
-      )
-      .map((v) => {
-        const base = projectCoord(v.lat as number, v.lng as number, mode);
-        const key = `${Math.round(base.x / 4)}:${Math.round(base.y / 4)}`;
-        const dupIdx = coordCountMap.get(key) || 0;
-        coordCountMap.set(key, dupIdx + 1);
-        const jitter = dupIdx > 0 ? hashJitter(v.visitorId) : { dx: 0, dy: 0 };
-        return {
-          ...v,
-          x: base.x + jitter.dx,
-          y: base.y + jitter.dy,
-        };
+      const map = L.map(mapContainerRef.current, {
+        center: mode === "SURABAYA" ? SURABAYA_CENTER : INDONESIA_CENTER,
+        zoom: mode === "SURABAYA" ? 12 : 5,
+        zoomControl: true,
+        attributionControl: true,
       });
-  }, [visitors, mode]);
 
-  const plottedHotspots = useMemo(() => {
-    const b = BOUNDS[mode];
-    return hotspots
-      .filter((h) => h.lat !== null && h.lng !== null)
-      .filter(
-        (h) =>
-          (h.lat as number) >= b.minLat &&
-          (h.lat as number) <= b.maxLat &&
-          (h.lng as number) >= b.minLng &&
-          (h.lng as number) <= b.maxLng
-      )
-      .map((h) => ({
-        ...h,
-        ...projectCoord(h.lat as number, h.lng as number, mode),
-        radiusPx: Math.min(95, Math.max(22, kmToSvgRadius(h.recommendedRadiusKm, mode) * 0.45)),
-      }));
-  }, [hotspots, mode]);
+      const cfg = TILE_CONFIGS[tileStyle];
+      const tl = L.tileLayer(cfg.url, {
+        maxZoom: cfg.maxZoom,
+        ...(cfg.subdomains ? { subdomains: cfg.subdomains } : {}),
+        attribution: cfg.attribution,
+      }).addTo(map);
 
-  const resetView = () => {
-    setZoom(1);
-    setPan({ x: 0, y: 0 });
-  };
+      const overlay = L.layerGroup().addTo(map);
 
-  const focusOnCoord = (lat: number, lng: number, targetZoom = 2.1) => {
-    const { x, y } = projectCoord(lat, lng, mode);
-    setZoom(targetZoom);
-    setPan({
-      x: VIEW_W / 2 - x * targetZoom,
-      y: VIEW_H / 2 - y * targetZoom,
-    });
-  };
+      mapRef.current = map;
+      tileLayerRef.current = tl;
+      overlayGroupRef.current = overlay;
+      setMapReady(true);
 
-  React.useEffect(() => {
-    if (!focusCoord) return;
-    focusOnCoord(focusCoord.lat, focusCoord.lng, mode === "SURABAYA" ? 2.0 : 2.8);
+      // Pastikan ukuran peta rapi setelah layout selesai
+      setTimeout(() => map.invalidateSize(), 250);
+    })();
+
+    return () => {
+      mounted = false;
+      if (mapRef.current) {
+        mapRef.current.remove();
+        mapRef.current = null;
+        tileLayerRef.current = null;
+        overlayGroupRef.current = null;
+      }
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [focusCoord, mode]);
+  }, []);
 
-  const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
-    if ((e.target as HTMLElement)?.dataset?.pin === "1") return;
-    draggingRef.current = true;
-    lastPtrRef.current = { x: e.clientX, y: e.clientY };
-    e.currentTarget.setPointerCapture(e.pointerId);
-  };
+  // 2. Ganti Tile Layer (Google Maps Jalan / Satelit Hybrid / OpenStreetMap)
+  useEffect(() => {
+    if (!mapReady || !mapRef.current || !leafletRef.current) return;
+    const L = leafletRef.current;
+    const map = mapRef.current;
+    if (tileLayerRef.current) {
+      map.removeLayer(tileLayerRef.current);
+    }
+    const cfg = TILE_CONFIGS[tileStyle];
+    tileLayerRef.current = L.tileLayer(cfg.url, {
+      maxZoom: cfg.maxZoom,
+      ...(cfg.subdomains ? { subdomains: cfg.subdomains } : {}),
+      attribution: cfg.attribution,
+    }).addTo(map);
+  }, [tileStyle, mapReady]);
 
-  const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (!draggingRef.current) return;
-    const dx = e.clientX - lastPtrRef.current.x;
-    const dy = e.clientY - lastPtrRef.current.y;
-    lastPtrRef.current = { x: e.clientX, y: e.clientY };
-    setPan((prev) => ({ x: prev.x + dx, y: prev.y + dy }));
-  };
+  // 3. Pindah View saat Mode berubah (Surabaya Raya <-> Seluruh Indonesia)
+  useEffect(() => {
+    if (!mapReady || !mapRef.current) return;
+    if (mode === "SURABAYA") {
+      mapRef.current.flyTo(SURABAYA_CENTER, 12, { duration: 0.7 });
+    } else {
+      mapRef.current.flyTo(INDONESIA_CENTER, 5, { duration: 0.7 });
+    }
+  }, [mode, mapReady]);
 
-  const handlePointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
-    draggingRef.current = false;
-    try {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    } catch {}
-  };
+  // 4. Fokus saat klik baris Hotspot atau Tabel Pengunjung
+  useEffect(() => {
+    if (!mapReady || !mapRef.current || !focusCoord) return;
+    mapRef.current.flyTo([focusCoord.lat, focusCoord.lng], 14, { duration: 0.7 });
+  }, [focusCoord, mapReady]);
 
-  const handleZoomStep = (factor: number) => {
-    setZoom((prev) => {
-      const next = Math.min(5, Math.max(0.85, Math.round(prev * factor * 100) / 100));
-      const ratio = next / prev;
-      setPan((p) => ({
-        x: VIEW_W / 2 - (VIEW_W / 2 - p.x) * ratio,
-        y: VIEW_H / 2 - (VIEW_H / 2 - p.y) * ratio,
-      }));
-      return next;
+  // 5. Render Ulang Seluruh Pin Toko, Ring Radius, Zona Hotspot Iklan & Titik Pengunjung
+  useEffect(() => {
+    if (!mapReady || !overlayGroupRef.current || !leafletRef.current) return;
+    const L = leafletRef.current;
+    const group = overlayGroupRef.current;
+    group.clearLayers();
+
+    // A. Ring Radius Jarak Nyata dari SUKO Pakuwon Mall (3 km, 5 km, 10 km)
+    if (showRadiusRings) {
+      [
+        { km: 3, color: "#0E4DA4", opacity: 0.55 },
+        { km: 5, color: "#2563EB", opacity: 0.4 },
+        { km: 10, color: "#64748B", opacity: 0.3 },
+      ].forEach((r) => {
+        L.circle([PAKUWON_COORD.lat, PAKUWON_COORD.lng], {
+          radius: r.km * 1000,
+          color: r.color,
+          weight: 1.5,
+          opacity: r.opacity,
+          dashArray: "6 6",
+          fill: false,
+          interactive: false,
+        }).addTo(group);
+      });
+    }
+
+    // B. Zona Hotspot Iklan (Lingkaran Radius Rekomendasi Iklan)
+    if (showHotspots) {
+      hotspots.forEach((h) => {
+        if (h.lat === null || h.lng === null) return;
+        const isOrderZone = h.orderedVisitors > 0;
+        L.circle([h.lat, h.lng], {
+          radius: Math.max(800, Math.min(4000, h.recommendedRadiusKm * 380)),
+          color: isOrderZone ? "#EA580C" : "#2563EB",
+          weight: 1.2,
+          opacity: 0.5,
+          fillColor: isOrderZone ? "#F59E0B" : "#3B82F6",
+          fillOpacity: isOrderZone ? 0.24 : 0.16,
+          interactive: false,
+        }).addTo(group);
+      });
+    }
+
+    // C. Pin Toko Resmi SUKO Pakuwon Mall & Tunjungan Plaza
+    const createStoreIcon = (title: string, primary: boolean) =>
+      L.divIcon({
+        className: "suko-store-pin",
+        html: `<div style="display:inline-flex;align-items:center;gap:4px;background:${
+          primary ? "#0B3B8C" : "#1D4ED8"
+        };color:#fff;font-weight:900;font-size:10px;padding:3px 7px;border-radius:999px;border:2px solid #fff;box-shadow:0 3px 10px rgba(11,59,140,0.45);white-space:nowrap;">★ ${title}</div>`,
+        iconSize: [110, 24],
+        iconAnchor: [55, 12],
+      });
+
+    L.marker([PAKUWON_COORD.lat, PAKUWON_COORD.lng], {
+      icon: createStoreIcon("SUKO Pakuwon", true),
+      zIndexOffset: 500,
+    }).addTo(group);
+
+    L.marker([TP_COORD.lat, TP_COORD.lng], {
+      icon: createStoreIcon("SUKO TP", false),
+      zIndexOffset: 450,
+    }).addTo(group);
+
+    // D. Pin Titik Pengunjung & Pemesan (dengan jitter halus jika ada pin bertumpuk persis sama)
+    const dupTracker = new Map<string, number>();
+    validVisitors.forEach((v) => {
+      const baseLat = v.lat as number;
+      const baseLng = v.lng as number;
+      const key = `${baseLat.toFixed(4)},${baseLng.toFixed(4)}`;
+      const dupIdx = dupTracker.get(key) || 0;
+      dupTracker.set(key, dupIdx + 1);
+      const off = dupIdx > 0 ? hashOffsetDeg(v.visitorId) : { dLat: 0, dLng: 0 };
+      const lat = baseLat + off.dLat;
+      const lng = baseLng + off.dLng;
+
+      const isSelected = selectedVisitorId === v.visitorId;
+      const bg = v.hasOrdered
+        ? "#10B981" // Hijau-Emas = Sudah Pesan
+        : v.locationSource === "GPS"
+          ? "#2563EB" // Biru = GPS Akurat
+          : "#8B5CF6"; // Ungu = Estimasi IP
+      const border = v.hasOrdered ? "#FEF08A" : "#FFFFFF";
+      const size = isSelected ? 22 : v.hasOrdered ? 18 : 14;
+      const ringShadow = isSelected
+        ? `0 0 0 6px ${bg}55, 0 3px 10px rgba(0,0,0,0.35)`
+        : v.hasOrdered
+          ? `0 0 0 4px rgba(16,185,129,0.35), 0 2px 6px rgba(0,0,0,0.3)`
+          : `0 2px 6px rgba(0,0,0,0.3)`;
+
+      const icon = L.divIcon({
+        className: "suko-visitor-pin",
+        html: `<div style="width:${size}px;height:${size}px;border-radius:999px;background:${bg};border:2.5px solid ${border};box-shadow:${ringShadow};cursor:pointer;transition:transform 0.15s;"></div>`,
+        iconSize: [size, size],
+        iconAnchor: [size / 2, size / 2],
+      });
+
+      const marker = L.marker([lat, lng], {
+        icon,
+        zIndexOffset: isSelected ? 900 : v.hasOrdered ? 700 : 600,
+      }).addTo(group);
+
+      marker.bindTooltip(
+        `<div style="font-size:11px;font-weight:800;">${
+          v.lastCustomerName || (v.hasOrdered ? "Pemesan SUKO" : "Pengunjung /shop")
+        }</div><div style="font-size:10px;color:#475569;">${v.areaLabel} • ${v.deviceBrandModel}</div>`,
+        { direction: "top", offset: [0, -8] }
+      );
+
+      marker.on("click", () => {
+        onSelectVisitor?.(v);
+      });
     });
+  }, [mapReady, validVisitors, hotspots, showRadiusRings, showHotspots, selectedVisitorId, onSelectVisitor]);
+
+  const handleFitAllVisitors = () => {
+    if (!mapRef.current || !leafletRef.current || validVisitors.length === 0) return;
+    const L = leafletRef.current;
+    const pts: [number, number][] = validVisitors.map((v) => [v.lat as number, v.lng as number]);
+    pts.push([PAKUWON_COORD.lat, PAKUWON_COORD.lng]);
+    const bounds = L.latLngBounds(pts);
+    mapRef.current.fitBounds(bounds, { padding: [50, 50], maxZoom: 15 });
   };
 
   const copyCoordText = (lat: number, lng: number) => {
@@ -429,42 +353,52 @@ export default function OfflineIndonesiaMap({
     setTimeout(() => setCopiedCoord(false), 1800);
   };
 
-  const pakuwonPt = projectCoord(PAKUWON_COORD.lat, PAKUWON_COORD.lng, mode);
-  const tpPt = projectCoord(TP_COORD.lat, TP_COORD.lng, mode);
-
   return (
     <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-      {/* Toolbar Peta Offline */}
+      {/* Toolbar Peta Interaktif */}
       <div className="px-3.5 py-2.5 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 flex-wrap">
           <button
             type="button"
-            onClick={() => {
-              onModeChange("SURABAYA");
-              resetView();
-            }}
+            onClick={() => onModeChange("SURABAYA")}
             className={`px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
               mode === "SURABAYA"
                 ? "bg-[#0E4DA4] text-white shadow-xs"
                 : "bg-white/10 text-slate-300 hover:bg-white/20"
             }`}
           >
-            Peta Surabaya Raya (Detail)
+            Surabaya Raya
           </button>
           <button
             type="button"
-            onClick={() => {
-              onModeChange("INDONESIA");
-              resetView();
-            }}
+            onClick={() => onModeChange("INDONESIA")}
             className={`px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
               mode === "INDONESIA"
                 ? "bg-[#0E4DA4] text-white shadow-xs"
                 : "bg-white/10 text-slate-300 hover:bg-white/20"
             }`}
           >
-            Peta Seluruh Indonesia
+            Seluruh Indonesia
           </button>
+
+          {/* Switcher Gaya Peta Asli: Google Maps / Satelit / OpenStreetMap */}
+          <div className="flex items-center bg-white/10 rounded-lg p-0.5 ml-0.5">
+            {(["GOOGLE_ROAD", "GOOGLE_HYBRID", "OSM"] as TileLayerStyle[]).map((st) => (
+              <button
+                key={st}
+                type="button"
+                onClick={() => setTileStyle(st)}
+                className={`px-2 py-1 rounded-md text-[10px] font-black transition-all cursor-pointer inline-flex items-center gap-1 ${
+                  tileStyle === st
+                    ? "bg-white text-slate-900"
+                    : "text-slate-300 hover:text-white"
+                }`}
+              >
+                {st === "GOOGLE_ROAD" && <Layers className="w-3 h-3" />}
+                {TILE_CONFIGS[st].label}
+              </button>
+            ))}
+          </div>
         </div>
 
         <div className="flex items-center gap-1.5 flex-wrap">
@@ -476,361 +410,60 @@ export default function OfflineIndonesiaMap({
             }`}
           >
             <Flame className="w-3.5 h-3.5" />
-            Hotspot Iklan
+            Hotspot
           </button>
-          {mode === "SURABAYA" && (
+          <button
+            type="button"
+            onClick={() => setShowRadiusRings((v) => !v)}
+            className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors ${
+              showRadiusRings ? "bg-sky-500/20 text-sky-300 border border-sky-400/40" : "bg-white/10 text-slate-300"
+            }`}
+          >
+            <Radar className="w-3.5 h-3.5" />
+            Radius km
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              mapRef.current?.flyTo([PAKUWON_COORD.lat, PAKUWON_COORD.lng], 13, { duration: 0.6 })
+            }
+            className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+            title="Fokus ke SUKO Pakuwon Mall"
+          >
+            <Crosshair className="w-3.5 h-3.5" />
+            Pakuwon
+          </button>
+          {validVisitors.length > 0 && (
             <button
               type="button"
-              onClick={() => setShowRadiusRings((v) => !v)}
-              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors ${
-                showRadiusRings ? "bg-sky-500/20 text-sky-300 border border-sky-400/40" : "bg-white/10 text-slate-300"
-              }`}
+              onClick={handleFitAllVisitors}
+              className="px-2.5 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border border-emerald-400/30 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+              title="Sesuaikan peta ke semua titik pengunjung"
             >
-              <Radar className="w-3.5 h-3.5" />
-              Radius km
+              <Maximize2 className="w-3 h-3" />
+              Semua Titik ({validVisitors.length})
             </button>
           )}
-          <div className="flex items-center bg-white/10 rounded-lg p-0.5">
-            <button
-              type="button"
-              onClick={() => handleZoomStep(1.3)}
-              className="p-1.5 hover:bg-white/15 rounded-md cursor-pointer"
-              title="Perbesar Peta"
-            >
-              <ZoomIn className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => handleZoomStep(0.76)}
-              className="p-1.5 hover:bg-white/15 rounded-md cursor-pointer"
-              title="Perkecil Peta"
-            >
-              <ZoomOut className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => focusOnCoord(PAKUWON_COORD.lat, PAKUWON_COORD.lng, mode === "SURABAYA" ? 1.5 : 3.2)}
-              className="p-1.5 hover:bg-white/15 rounded-md cursor-pointer"
-              title="Fokus ke SUKO Pakuwon Mall"
-            >
-              <Crosshair className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={resetView}
-              className="p-1.5 hover:bg-white/15 rounded-md cursor-pointer"
-              title="Reset Posisi Peta"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-            </button>
-          </div>
         </div>
       </div>
 
-      {/* Kanvas SVG Peta Offline */}
-      <div className="relative w-full h-[400px] sm:h-[490px] bg-[#DCEAF8] select-none overflow-hidden">
-        <svg
-          viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}
-          className="w-full h-full touch-none cursor-grab active:cursor-grabbing"
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerUp}
-        >
-          <defs>
-            <pattern id="offlineMapGrid" width="40" height="40" patternUnits="userSpaceOnUse">
-              <path d="M 40 0 L 0 0 0 40" fill="none" stroke="rgba(14,77,164,0.08)" strokeWidth="1" />
-            </pattern>
-            <radialGradient id="hotspotOrderGrad">
-              <stop offset="0%" stopColor="rgba(245, 158, 11, 0.55)" />
-              <stop offset="65%" stopColor="rgba(239, 68, 68, 0.22)" />
-              <stop offset="100%" stopColor="rgba(239, 68, 68, 0)" />
-            </radialGradient>
-            <radialGradient id="hotspotVisitGrad">
-              <stop offset="0%" stopColor="rgba(14, 77, 164, 0.40)" />
-              <stop offset="65%" stopColor="rgba(59, 130, 246, 0.16)" />
-              <stop offset="100%" stopColor="rgba(59, 130, 246, 0)" />
-            </radialGradient>
-          </defs>
-
-          {/* Latar Laut + Grid Koordinat */}
-          <rect x="0" y="0" width={VIEW_W} height={VIEW_H} fill="#CFE4F7" />
-          <rect x="0" y="0" width={VIEW_W} height={VIEW_H} fill="url(#offlineMapGrid)" />
-
-          <g transform={`translate(${pan.x}, ${pan.y}) scale(${zoom})`}>
-            {mode === "SURABAYA" ? (
-              <>
-                {/* Daratan Utama Surabaya - Gresik - Sidoarjo */}
-                <path
-                  d={ptsToPath(SURABAYA_LAND_MAIN, "SURABAYA", true)}
-                  fill="#F6F8FB"
-                  stroke="#94B4D8"
-                  strokeWidth={1.6 / zoom}
-                />
-                {/* Pulau Madura (Bangkalan) */}
-                <path
-                  d={ptsToPath(MADURA_SOUTH_LAND, "SURABAYA", true)}
-                  fill="#EFF3F8"
-                  stroke="#94B4D8"
-                  strokeWidth={1.4 / zoom}
-                />
-
-                {/* Label Perairan Selat Madura */}
-                <text
-                  x={projectCoord(-7.185, 112.835, "SURABAYA").x}
-                  y={projectCoord(-7.185, 112.835, "SURABAYA").y}
-                  fill="#4B7BB0"
-                  fontSize={11 / Math.sqrt(zoom)}
-                  fontWeight="700"
-                  fontStyle="italic"
-                  textAnchor="middle"
-                  opacity="0.7"
-                >
-                  SELAT MADURA
-                </text>
-
-                {/* Jaringan Jalan Utama & Tol */}
-                {SURABAYA_ROADS.map((rd) => (
-                  <path
-                    key={rd.name}
-                    d={ptsToPath(rd.pts, "SURABAYA", false)}
-                    fill="none"
-                    stroke={rd.dashed ? "#0E4DA4" : "#CBD5E1"}
-                    strokeWidth={(rd.dashed ? 2.4 : 2.2) / zoom}
-                    strokeDasharray={rd.dashed ? `${4 / zoom} ${3 / zoom}` : undefined}
-                    strokeLinecap="round"
-                  />
-                ))}
-
-                {/* Ring Radius Iklan dari SUKO Pakuwon Mall (3km, 5km, 10km, 15km) */}
-                {showRadiusRings &&
-                  [3, 5, 10, 15].map((km) => {
-                    const r = kmToSvgRadius(km, "SURABAYA");
-                    return (
-                      <g key={km}>
-                        <circle
-                          cx={pakuwonPt.x}
-                          cy={pakuwonPt.y}
-                          r={r}
-                          fill="none"
-                          stroke="#0E4DA4"
-                          strokeOpacity={km <= 5 ? 0.35 : 0.2}
-                          strokeWidth={1.2 / zoom}
-                          strokeDasharray={`${5 / zoom} ${4 / zoom}`}
-                        />
-                        <text
-                          x={pakuwonPt.x + r * 0.72}
-                          y={pakuwonPt.y - r * 0.72}
-                          fill="#0B3B8C"
-                          fontSize={9.5 / Math.sqrt(zoom)}
-                          fontWeight="800"
-                          opacity="0.75"
-                        >
-                          {km} km
-                        </text>
-                      </g>
-                    );
-                  })}
-
-                {/* Label Kecamatan Surabaya & Sekitarnya */}
-                {SURABAYA_LABELS.map((lb) => {
-                  const pt = projectCoord(lb.lat, lb.lng, "SURABAYA");
-                  return (
-                    <text
-                      key={lb.name}
-                      x={pt.x}
-                      y={pt.y}
-                      fill={lb.major ? "#475569" : "#64748B"}
-                      fontSize={(lb.major ? 11.5 : 9.5) / Math.sqrt(zoom)}
-                      fontWeight={lb.major ? "900" : "700"}
-                      textAnchor="middle"
-                      pointerEvents="none"
-                      opacity={lb.major ? 0.85 : 0.78}
-                    >
-                      {lb.name}
-                    </text>
-                  );
-                })}
-              </>
-            ) : (
-              <>
-                {/* Poligon Kepulauan Indonesia */}
-                {INDONESIA_ISLANDS.map((isl) => (
-                  <path
-                    key={isl.name}
-                    d={ptsToPath(isl.pts, "INDONESIA", true)}
-                    fill="#F6F8FB"
-                    stroke="#8FB0D6"
-                    strokeWidth={1.3 / zoom}
-                  />
-                ))}
-                {/* Label Kota Besar Indonesia */}
-                {INDONESIA_CITIES.map((ct) => {
-                  const pt = projectCoord(ct.lat, ct.lng, "INDONESIA");
-                  return (
-                    <g key={ct.name} pointerEvents="none">
-                      <circle
-                        cx={pt.x}
-                        cy={pt.y}
-                        r={(ct.highlight ? 3.5 : 2.2) / Math.sqrt(zoom)}
-                        fill={ct.highlight ? "#0B3B8C" : "#64748B"}
-                      />
-                      <text
-                        x={pt.x + 5 / Math.sqrt(zoom)}
-                        y={pt.y + 3 / Math.sqrt(zoom)}
-                        fill={ct.highlight ? "#0B3B8C" : "#475569"}
-                        fontSize={(ct.highlight ? 10.5 : 9) / Math.sqrt(zoom)}
-                        fontWeight={ct.highlight ? "900" : "700"}
-                      >
-                        {ct.name}
-                      </text>
-                    </g>
-                  );
-                })}
-              </>
-            )}
-
-            {/* Layer Zona Hotspot Iklan (Heatmap) */}
-            {showHotspots &&
-              plottedHotspots.map((h) => (
-                <g key={`hs-${h.areaLabel}`} pointerEvents="none">
-                  <circle
-                    cx={h.x}
-                    cy={h.y}
-                    r={h.radiusPx / Math.sqrt(zoom)}
-                    fill={h.orderedVisitors > 0 ? "url(#hotspotOrderGrad)" : "url(#hotspotVisitGrad)"}
-                  />
-                </g>
-              ))}
-
-            {/* Pin Toko Resmi SUKO Pakuwon Mall & Tunjungan Plaza */}
-            <g pointerEvents="none">
-              <circle
-                cx={pakuwonPt.x}
-                cy={pakuwonPt.y}
-                r={9 / Math.sqrt(zoom)}
-                fill="#0B3B8C"
-                stroke="#FFFFFF"
-                strokeWidth={2.5 / Math.sqrt(zoom)}
-              />
-              <text
-                x={pakuwonPt.x}
-                y={pakuwonPt.y + 3 / Math.sqrt(zoom)}
-                textAnchor="middle"
-                fill="#FFFFFF"
-                fontSize={8 / Math.sqrt(zoom)}
-                fontWeight="900"
-              >
-                ★
-              </text>
-              <rect
-                x={pakuwonPt.x + 11 / Math.sqrt(zoom)}
-                y={pakuwonPt.y - 9 / Math.sqrt(zoom)}
-                width={106 / Math.sqrt(zoom)}
-                height={18 / Math.sqrt(zoom)}
-                rx={5 / Math.sqrt(zoom)}
-                fill="#0B3B8C"
-              />
-              <text
-                x={pakuwonPt.x + 16 / Math.sqrt(zoom)}
-                y={pakuwonPt.y + 3 / Math.sqrt(zoom)}
-                fill="#FFFFFF"
-                fontSize={8.5 / Math.sqrt(zoom)}
-                fontWeight="900"
-              >
-                SUKO Pakuwon
-              </text>
-
-              {mode === "SURABAYA" && (
-                <>
-                  <circle
-                    cx={tpPt.x}
-                    cy={tpPt.y}
-                    r={6 / Math.sqrt(zoom)}
-                    fill="#1E6CE0"
-                    stroke="#FFFFFF"
-                    strokeWidth={2 / Math.sqrt(zoom)}
-                  />
-                  <text
-                    x={tpPt.x + 9 / Math.sqrt(zoom)}
-                    y={tpPt.y + 3 / Math.sqrt(zoom)}
-                    fill="#0B3B8C"
-                    fontSize={8.5 / Math.sqrt(zoom)}
-                    fontWeight="800"
-                  >
-                    SUKO TP
-                  </text>
-                </>
-              )}
-            </g>
-
-            {/* Pin Titik Pengunjung & Pemesan */}
-            {plottedVisitors.map((v) => {
-              const isSelected = selectedVisitorId === v.visitorId;
-              const fill = v.hasOrdered
-                ? "#10B981" // Hijau-Emas = Sudah Pesan!
-                : v.locationSource === "GPS"
-                  ? "#2563EB" // Biru = GPS Akurat
-                  : "#8B5CF6"; // Ungu = Estimasi IP
-              const stroke = v.hasOrdered ? "#FEF08A" : "#FFFFFF";
-              const baseR = v.hasOrdered ? 7.5 : v.locationSource === "GPS" ? 6 : 5;
-              const r = (isSelected ? baseR + 3 : baseR) / Math.sqrt(zoom);
-
-              return (
-                <g
-                  key={v.visitorId}
-                  data-pin="1"
-                  className="cursor-pointer"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onSelectVisitor?.(v);
-                  }}
-                >
-                  {(v.hasOrdered || isSelected) && (
-                    <circle
-                      data-pin="1"
-                      cx={v.x}
-                      cy={v.y}
-                      r={r * 1.9}
-                      fill={fill}
-                      opacity={isSelected ? 0.35 : 0.22}
-                    />
-                  )}
-                  <circle
-                    data-pin="1"
-                    cx={v.x}
-                    cy={v.y}
-                    r={r}
-                    fill={fill}
-                    stroke={stroke}
-                    strokeWidth={(isSelected ? 3 : 2) / Math.sqrt(zoom)}
-                  />
-                </g>
-              );
-            })}
-          </g>
-        </svg>
-
-        {/* Badge Mode Offline + Statistik Titik Terpetakan */}
-        <div className="absolute top-3 left-3 flex flex-wrap items-center gap-1.5 pointer-events-none">
-          <span className="px-2.5 py-1 rounded-full bg-slate-900/85 backdrop-blur-xs text-white text-[10px] font-black shadow-sm">
-            MAP OFFLINE • {plottedVisitors.length} Titik Terpetakan
-          </span>
-        </div>
+      {/* Area Peta Leaflet Asli */}
+      <div className="relative w-full h-[430px] sm:h-[520px] bg-slate-100">
+        <div ref={mapContainerRef} className="w-full h-full z-0" />
 
         {/* Legenda Peta */}
-        <div className="absolute bottom-3 left-3 bg-white/95 backdrop-blur-xs border border-slate-200 rounded-xl px-3 py-2 shadow-md flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] font-bold text-slate-700">
+        <div className="absolute bottom-3 left-3 z-[400] bg-white/95 backdrop-blur-xs border border-slate-200 rounded-xl px-3 py-2 shadow-md flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] font-bold text-slate-700 pointer-events-auto">
           <span className="inline-flex items-center gap-1.5">
             <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-amber-200" />
             Sudah Pesan / Order
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span className="w-2.5 h-2.5 rounded-full bg-blue-600" />
-            Pengunjung GPS Akurat
+            GPS Akurat
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span className="w-2.5 h-2.5 rounded-full bg-violet-500" />
-            Estimasi IP (Tanpa GPS)
+            Estimasi IP
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span className="w-2.5 h-2.5 rounded-full bg-[#0B3B8C]" />
@@ -838,9 +471,9 @@ export default function OfflineIndonesiaMap({
           </span>
         </div>
 
-        {/* Kartu Inspector saat Titik Diklik */}
+        {/* Kartu Inspector saat Pin Pengunjung Diklik */}
         {selectedVisitor && (
-          <div className="absolute top-3 right-3 z-20 w-[290px] max-w-[calc(100%-24px)] bg-white/98 backdrop-blur-xs rounded-2xl border border-blue-200 shadow-xl p-3.5 text-xs">
+          <div className="absolute top-3 right-3 z-[450] w-[295px] max-w-[calc(100%-24px)] bg-white/98 backdrop-blur-xs rounded-2xl border border-blue-200 shadow-2xl p-3.5 text-xs">
             <div className="flex items-start justify-between gap-2 pb-2 border-b border-slate-100">
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5 flex-wrap">
@@ -943,16 +576,24 @@ export default function OfflineIndonesiaMap({
               )}
 
               {selectedVisitor.lat !== null && selectedVisitor.lng !== null && (
-                <button
-                  type="button"
-                  onClick={() => copyCoordText(selectedVisitor.lat as number, selectedVisitor.lng as number)}
-                  className="mt-1 w-full h-8 rounded-lg bg-[#0E4DA4] hover:bg-[#0B3B8C] text-white font-black text-[11px] inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  {copiedCoord ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                  {copiedCoord
-                    ? "Koordinat Disalin!"
-                    : `Salin Titik Iklan (${selectedVisitor.lat.toFixed(4)}, ${selectedVisitor.lng.toFixed(4)})`}
-                </button>
+                <div className="grid grid-cols-2 gap-1.5 mt-1">
+                  <button
+                    type="button"
+                    onClick={() => copyCoordText(selectedVisitor.lat as number, selectedVisitor.lng as number)}
+                    className="h-8 rounded-lg bg-[#0E4DA4] hover:bg-[#0B3B8C] text-white font-black text-[10px] inline-flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    {copiedCoord ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                    {copiedCoord ? "Disalin!" : "Salin Pin Iklan"}
+                  </button>
+                  <a
+                    href={`https://www.google.com/maps?q=${selectedVisitor.lat},${selectedVisitor.lng}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="h-8 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-black text-[10px] inline-flex items-center justify-center gap-1"
+                  >
+                    Google Maps <ExternalLink className="w-3 h-3" />
+                  </a>
+                </div>
               )}
             </div>
           </div>

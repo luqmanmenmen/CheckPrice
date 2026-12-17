@@ -265,7 +265,7 @@ export default function ShopVisitorAnalyticsPage() {
                   Analitik Pengunjung, Device &amp; Peta Iklan /shop
                 </h1>
                 <span className="px-2 py-0.5 rounded-full bg-emerald-400/20 text-emerald-200 border border-emerald-300/30 text-[9px] font-black uppercase">
-                  Map Offline • Live
+                  Google Maps • Satelit • Live
                 </span>
               </div>
               <p className="text-[11px] text-blue-100 truncate">

@@ -417,7 +417,7 @@ export default function SuperAdminDashboard() {
                 <div className="flex flex-wrap items-center gap-1.5">
                   <p className="font-black text-white text-sm">Analitik Pengunjung &amp; Peta Iklan /shop</p>
                   <span className="px-1.5 py-0.5 text-[9px] font-black bg-emerald-400/20 text-emerald-200 border border-emerald-300/30 rounded-md uppercase tracking-wider">
-                    Map Offline • Targeting Ads
+                    Google Maps • Targeting Ads
                   </span>
                 </div>
                 <p className="text-[11px] text-blue-100 mt-0.5">
