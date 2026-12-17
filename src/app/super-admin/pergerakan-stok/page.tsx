@@ -207,6 +207,7 @@ interface SkuMovementItem {
   weekIn: number;
   netChange: number;
   isNewArrival?: boolean;
+  isPromo?: boolean;
   hargaNormal: number;
   hargaPromo?: number | null;
   diskon?: string | null;
@@ -730,9 +731,20 @@ export default function PergerakanStokDashboardPage() {
         weekIn: wIn,
         netChange: typeof rawItem.netChange === "number" ? rawItem.netChange : cur - base,
         isNewArrival: Boolean(rawItem.isNewArrival),
-        hargaNormal: typeof rawItem.hargaNormal === "number" ? rawItem.hargaNormal : parentArt?.hargaNormal || 0,
-        hargaPromo: rawItem.hargaPromo !== undefined ? rawItem.hargaPromo : parentArt?.hargaPromo ?? null,
-        diskon: rawItem.diskon !== undefined ? rawItem.diskon : parentArt?.diskon ?? null,
+        isPromo: typeof rawItem.isPromo === "boolean" ? rawItem.isPromo : undefined,
+        hargaNormal: typeof rawItem.hargaNormal === "number" && rawItem.hargaNormal > 0 ? rawItem.hargaNormal : parentArt?.hargaNormal || 0,
+        hargaPromo:
+          rawItem.isPromo === false
+            ? null
+            : rawItem.hargaPromo !== undefined
+              ? rawItem.hargaPromo
+              : parentArt?.hargaPromo ?? null,
+        diskon:
+          rawItem.isPromo === false
+            ? null
+            : rawItem.diskon !== undefined
+              ? rawItem.diskon
+              : parentArt?.diskon ?? null,
         imageUrl: rawItem.imageUrl || parentArt?.imageUrl || null,
       };
     });
@@ -2100,6 +2112,17 @@ export default function PergerakanStokDashboardPage() {
                             >
                               {isPromoSeg ? "Khusus Harga Promo" : "Khusus Normal Price"}
                             </span>
+                            {(summary as any)?.kpis?.promoClassificationSource === "EXCEL_PROMO" && (
+                              <span
+                                title={`Klasifikasi Normal vs Promo mengacu 100% pada File Promo Excel (${(summary as any)?.kpis?.excelPromoPeriod || "Minggu Aktif"})`}
+                                className="px-2.5 py-1 rounded-full text-[10px] font-black bg-emerald-50 text-emerald-700 border border-emerald-200"
+                              >
+                                Acuan File Promo Excel
+                                {(summary as any)?.kpis?.excelPromoPeriod
+                                  ? ` • ${(summary as any).kpis.excelPromoPeriod}`
+                                  : ""}
+                              </span>
+                            )}
                           </div>
                         </div>
 

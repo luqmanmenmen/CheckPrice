@@ -859,12 +859,18 @@ def _publish_live_status(payload: Dict[str, Any]) -> None:
 
 def load_suko_inventory_from_turso() -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     """
-    Muat 100% khusus SKU SUKO valid dari Turso Cloud + BarcodeAlias + Konsolidasi Divisi Kanonik Per-Artikel
-    sehingga 1 artikel TIDAK PERNAH terbelah ke 2 divisi berbeda!
+    Muat 100% khusus SKU SUKO valid dari Turso Cloud + BarcodeAlias + Lapisan `ExcelPromo` Aktif
+    + Konsolidasi Divisi Kanonik Per-Artikel sehingga 1 artikel TIDAK PERNAH terbelah ke 2 divisi berbeda!
+
+    Klasifikasi Normal Price vs Produk Promo MENGACU PADA FILE PROMO EXCEL (`ExcelPromo` aktif WIB):
+    - Jika SKU terdaftar di `ExcelPromo` aktif -> wajib masuk kategori PROMO (tidak boleh masuk Top 10 Normal Price!)
+    - Jika `ExcelPromo` aktif tersedia dan SKU tidak ada di dalamnya -> murni NORMAL PRICE!
     """
     conn = connect_turso(timeout=60)
     cur = conn.cursor()
     alias_by_sku: Dict[str, List[str]] = defaultdict(list)
+    excel_promo_by_sku: Dict[str, Dict[str, Any]] = {}
+    today_wib = _today_wib_str()
     try:
         cur.execute(
             '''
@@ -878,6 +884,41 @@ def load_suko_inventory_from_turso() -> Tuple[List[Dict[str, Any]], Dict[str, An
             '''
         )
         rows_raw = cur.fetchall()
+        try:
+            cur.execute(
+                '''
+                SELECT sku, article, hargaNormal, hargaPromo, diskon, discountType,
+                       acara, fromDate, toDate, promoFileName
+                FROM ExcelPromo
+                WHERE (toDate IS NULL OR toDate = '' OR substr(toDate, 1, 10) >= ?)
+                  AND (fromDate IS NULL OR fromDate = '' OR substr(fromDate, 1, 10) <= ?)
+                ''',
+                (today_wib, today_wib),
+            )
+            for er in cur.fetchall():
+                esku = _clean_text(er[0])
+                if not esku:
+                    continue
+                e_norm = _sanitize_price(er[2])
+                e_promo_raw = _sanitize_price(er[3]) if er[3] is not None else 0
+                e_promo = e_promo_raw if (e_promo_raw > 0 and (e_norm <= 0 or e_promo_raw < e_norm)) else None
+                e_diskon = _clean_text(er[4]) or None
+                e_dtype = _clean_text(er[5]) or None
+                if not e_promo and not e_diskon and not e_dtype:
+                    continue
+                excel_promo_by_sku[esku] = {
+                    "article": _clean_text(er[1]).upper(),
+                    "hargaNormal": e_norm,
+                    "hargaPromo": e_promo,
+                    "diskon": e_diskon,
+                    "discountType": e_dtype,
+                    "acara": _clean_text(er[6]) or None,
+                    "fromDate": _clean_text(er[7])[:10] or None,
+                    "toDate": _clean_text(er[8])[:10] or None,
+                    "promoFileName": _clean_text(er[9]) or None,
+                }
+        except Exception as ep_err:
+            print(f"ℹ️ Tabel ExcelPromo tidak tersedia/kosong ({ep_err}), fallback ke kolom Product.")
         try:
             cur.execute(
                 '''
@@ -899,6 +940,15 @@ def load_suko_inventory_from_turso() -> Tuple[List[Dict[str, Any]], Dict[str, An
         cur.close()
         conn.close()
 
+    use_excel_truth = len(excel_promo_by_sku) > 0
+    excel_from_dates = [v["fromDate"] for v in excel_promo_by_sku.values() if v.get("fromDate")]
+    excel_to_dates = [v["toDate"] for v in excel_promo_by_sku.values() if v.get("toDate")]
+    excel_period_label = (
+        f"{min(excel_from_dates)} s/d {max(excel_to_dates)}"
+        if (excel_from_dates and excel_to_dates)
+        else None
+    )
+
     raw_items: List[Dict[str, Any]] = []
     ignored_junk_count = 0
     article_votes: Dict[str, Counter] = defaultdict(Counter)
@@ -909,6 +959,41 @@ def load_suko_inventory_from_turso() -> Tuple[List[Dict[str, Any]], Dict[str, An
             continue
         art_raw = _clean_text(r[2]).upper()
         art = art_raw if art_raw not in INVALID_ARTICLES else ""
+        base_normal = _sanitize_price(r[9])
+        ep = excel_promo_by_sku.get(sku)
+        if use_excel_truth:
+            if ep:
+                eff_normal = ep["hargaNormal"] or base_normal
+                eff_promo = ep["hargaPromo"]
+                eff_diskon = ep["diskon"]
+                eff_dtype = ep["discountType"]
+                eff_acara = ep["acara"]
+                eff_to_date = ep["toDate"]
+                eff_is_promo = True
+                eff_promo_src = "EXCEL_PROMO"
+            else:
+                eff_normal = base_normal
+                eff_promo = None
+                eff_diskon = None
+                eff_dtype = None
+                eff_acara = None
+                eff_to_date = None
+                eff_is_promo = False
+                eff_promo_src = "EXCEL_NORMAL"
+        else:
+            eff_normal = base_normal
+            raw_hp = _sanitize_price(r[10]) if r[10] is not None else 0
+            eff_promo = raw_hp if (raw_hp > 0 and (eff_normal <= 0 or raw_hp < eff_normal)) else None
+            eff_diskon = _clean_text(r[11]) or None
+            eff_dtype = _clean_text(r[12]) or None
+            eff_acara = _clean_text(r[13]) or None
+            eff_to_date = _clean_text(r[14]) or None
+            d_low = str(eff_diskon or "").strip().lower()
+            eff_is_promo = bool(
+                eff_promo or (d_low and d_low not in ("-", "0", "0%", "normal", "none", "null", "n/a"))
+            )
+            eff_promo_src = "SERVER_PRODUCT"
+
         item = {
             "sku": sku,
             "barcode": _clean_text(r[1]),
@@ -920,12 +1005,14 @@ def load_suko_inventory_from_turso() -> Tuple[List[Dict[str, Any]], Dict[str, An
             "color": _clean_text(r[6]),
             "size": _clean_text(r[7]),
             "stok": int(r[8] or 0),
-            "hargaNormal": _sanitize_price(r[9]),
-            "hargaPromo": _sanitize_price(r[10]) if r[10] is not None else None,
-            "diskon": _clean_text(r[11]) or None,
-            "discountType": _clean_text(r[12]) or None,
-            "acara": _clean_text(r[13]) or None,
-            "toDate": _clean_text(r[14]) or None,
+            "hargaNormal": eff_normal,
+            "hargaPromo": eff_promo,
+            "diskon": eff_diskon,
+            "discountType": eff_dtype,
+            "acara": eff_acara,
+            "toDate": eff_to_date,
+            "isPromo": eff_is_promo,
+            "promoSource": eff_promo_src,
             "imageUrl": _extract_primary_image_url(r[15]),
             "updatedAt": _clean_text(r[16]) or None,
         }
@@ -964,8 +1051,13 @@ def load_suko_inventory_from_turso() -> Tuple[List[Dict[str, Any]], Dict[str, An
         div_skus[final_div] += 1
         div_arts[final_div].add(key_art)
 
+    excel_matched_suko_skus = sum(1 for p in products if p.get("promoSource") == "EXCEL_PROMO")
     db_analysis = {
         "brandScope": "SUKO_ONLY",
+        "promoClassificationSource": "EXCEL_PROMO" if use_excel_truth else "SERVER_PRODUCT",
+        "excelPromoActiveSkus": len(excel_promo_by_sku),
+        "excelPromoMatchedSukoSkus": excel_matched_suko_skus,
+        "excelPromoPeriod": excel_period_label,
         "ignoredDummySkus": ignored_junk_count,
         "totalSukoSkus": len(products),
         "totalSukoArticles": len(article_set),
@@ -1150,6 +1242,7 @@ def build_weekly_summary_payload(
         clean_name = p["description"].split(":")[0].strip() or p["description"]
 
         if div in target_div_set:
+            sku_is_promo = bool(p.get("isPromo"))
             sku_entry: Dict[str, Any] = {
                 "sku": sku,
                 "barcode": p.get("barcode") or "",
@@ -1161,7 +1254,14 @@ def build_weekly_summary_payload(
                 "currentStock": eff_cur,
                 "weekOut": week_out,
                 "weekIn": week_in,
+                "hargaNormal": p["hargaNormal"],
+                "isPromo": sku_is_promo,
             }
+            if sku_is_promo:
+                if p.get("hargaPromo"):
+                    sku_entry["hargaPromo"] = p["hargaPromo"]
+                if p.get("diskon"):
+                    sku_entry["diskon"] = p["diskon"]
             if raw_cur < 0:
                 sku_entry["rawCurrentStock"] = raw_cur
             if is_new_midweek_sku:
@@ -1181,8 +1281,10 @@ def build_weekly_summary_payload(
                 "dept": p["dept"],
                 "imageUrl": p["imageUrl"],
                 "hargaNormal": p["hargaNormal"],
-                "hargaPromo": p["hargaPromo"],
-                "diskon": p["diskon"],
+                "hargaPromo": p["hargaPromo"] if p.get("isPromo") else None,
+                "diskon": p["diskon"] if p.get("isPromo") else None,
+                "promoVariantCount": 0,
+                "normalVariantCount": 0,
                 "variantCount": 0,
                 "zeroVariantCount": 0,
                 "minusVariantCount": 0,
@@ -1212,9 +1314,15 @@ def build_weekly_summary_payload(
             agg["imageUrl"] = p["imageUrl"]
         if not agg.get("repBarcode") and p.get("barcode"):
             agg["repBarcode"] = p["barcode"]
-        if p["hargaPromo"] and (not agg["hargaPromo"] or p["hargaPromo"] < agg["hargaPromo"]):
-            agg["hargaPromo"] = p["hargaPromo"]
-            agg["diskon"] = p["diskon"]
+        if p.get("isPromo"):
+            agg["promoVariantCount"] += 1
+            if p["hargaPromo"] and (not agg["hargaPromo"] or p["hargaPromo"] < agg["hargaPromo"]):
+                agg["hargaPromo"] = p["hargaPromo"]
+                agg["diskon"] = p["diskon"]
+            elif not agg["diskon"] and p.get("diskon"):
+                agg["diskon"] = p["diskon"]
+        else:
+            agg["normalVariantCount"] += 1
         if p["hargaNormal"] > 0 and agg["hargaNormal"] <= 0:
             agg["hargaNormal"] = p["hargaNormal"]
 
@@ -1249,6 +1357,8 @@ def build_weekly_summary_payload(
             "hargaNormal": agg["hargaNormal"],
             "hargaPromo": agg["hargaPromo"],
             "diskon": agg["diskon"],
+            "promoVariantCount": agg["promoVariantCount"],
+            "normalVariantCount": agg["normalVariantCount"],
             "variantCount": agg["variantCount"],
             "minusVariantCount": agg["minusVariantCount"],
             "isNewArrival": agg["newArrivalVariantCount"] > 0,
@@ -1296,6 +1406,8 @@ def build_weekly_summary_payload(
         }
 
     def _is_promo_article(art: Dict[str, Any]) -> bool:
+        if int(art.get("promoVariantCount") or 0) > 0:
+            return True
         hp = int(art.get("hargaPromo") or 0)
         hn = int(art.get("hargaNormal") or 0)
         if hp > 0 and (hn <= 0 or hp < hn):
@@ -1362,6 +1474,9 @@ def build_weekly_summary_payload(
 
     kpis = {
         "brandScope": "SUKO",
+        "promoClassificationSource": db_analysis.get("promoClassificationSource", "SERVER_PRODUCT"),
+        "excelPromoActiveSkus": db_analysis.get("excelPromoActiveSkus", 0),
+        "excelPromoPeriod": db_analysis.get("excelPromoPeriod"),
         "dateWib": today_wib,
         "baseDateWib": base_date_wib,
         "baseCapturedAt": base_captured_at,
