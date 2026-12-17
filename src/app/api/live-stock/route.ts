@@ -1,9 +1,63 @@
 import { NextRequest, NextResponse } from 'next/server';
+import prisma from '@/lib/prisma';
 import { invokePythonLiveEngine, FastLiveVariantInput } from '@/lib/pyLiveBridge';
 import { invalidateShopProductsCache } from '@/lib/shopCacheControl';
+import {
+  detectPriceMismatch,
+  recordPriceMismatchAlert,
+  resolvePriceMismatchSku,
+  PriceMismatchPayload,
+} from '@/lib/priceMismatchDb';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 30;
+
+async function fetchBeforeProductSnapshot(sku: string) {
+  try {
+    const rows = (await prisma.$queryRawUnsafe(
+      `SELECT sku, article, barcode, description, color, brand,
+              "hargaNormal", "hargaPromo", diskon, acara, "toDate", "hargaNormalSource" AS "hargaSource"
+       FROM "Product" WHERE sku = ? LIMIT 1`,
+      String(sku || '').trim()
+    )) as any[];
+    return rows?.[0] || null;
+  } catch {
+    return null;
+  }
+}
+
+async function evaluateAndRecordMismatch(
+  beforeRow: any,
+  result: any
+): Promise<PriceMismatchPayload | null> {
+  if (!beforeRow || !result?.success || result?.storeOffline) return null;
+  // Hanya bandingkan jika live server benar-benar mengecek promo/harga (bukan fallback offline)
+  const promoChecked = result.promoChecked !== false;
+  if (!promoChecked) return null;
+
+  const liveNormal = result?.data?.hargaNormal ?? result?.hargaNormal ?? null;
+  const livePromo =
+    result?.livePromo?.hargaPromo !== undefined
+      ? result.livePromo.hargaPromo
+      : result?.data?.hargaPromo ?? result?.hargaPromo ?? null;
+  const liveDiskon =
+    result?.livePromo?.diskon !== undefined
+      ? result.livePromo.diskon
+      : result?.data?.diskon ?? null;
+
+  const mismatch = detectPriceMismatch(beforeRow, {
+    hargaNormal: liveNormal,
+    hargaPromo: livePromo,
+    diskon: liveDiskon,
+  });
+
+  if (mismatch) {
+    await recordPriceMismatchAlert(mismatch, 'LIVE_SCAN').catch(() => {});
+    return mismatch;
+  }
+  await resolvePriceMismatchSku(beforeRow.sku).catch(() => {});
+  return null;
+}
 
 export async function POST(req: NextRequest) {
   try {
@@ -41,6 +95,9 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(result);
     }
 
+    // Ambil snapshot harga File Promo Excel di DB SEBELUM ditimpa oleh hasil live server kasir
+    const beforeSnapshot = await fetchBeforeProductSnapshot(String(sku));
+
     if (body.fastMode === true) {
       const result: any = await invokePythonLiveEngine(
         {
@@ -52,7 +109,11 @@ export async function POST(req: NextRequest) {
         },
         { requestUrl: req.url, timeoutMs: 14000 }
       );
-      if (result?.success) invalidateShopProductsCache();
+      if (result?.success) {
+        invalidateShopProductsCache();
+        const priceMismatch = await evaluateAndRecordMismatch(beforeSnapshot, result);
+        if (priceMismatch) result.priceMismatch = priceMismatch;
+      }
       return NextResponse.json(result);
     }
 
@@ -66,7 +127,11 @@ export async function POST(req: NextRequest) {
       },
       { requestUrl: req.url, timeoutMs: 14000 }
     );
-    if (result?.success) invalidateShopProductsCache();
+    if (result?.success) {
+      invalidateShopProductsCache();
+      const priceMismatch = await evaluateAndRecordMismatch(beforeSnapshot, result);
+      if (priceMismatch) result.priceMismatch = priceMismatch;
+    }
     return NextResponse.json(result);
   } catch (err: any) {
     return NextResponse.json(
@@ -86,7 +151,8 @@ export async function GET(req: NextRequest) {
   }
 
   const withImages = req.nextUrl.searchParams.get('withImages') !== '0';
-  const result = await invokePythonLiveEngine(
+  const beforeSnapshot = await fetchBeforeProductSnapshot(String(sku));
+  const result: any = await invokePythonLiveEngine(
     {
       action: 'scan',
       sku: String(sku),
@@ -95,5 +161,9 @@ export async function GET(req: NextRequest) {
     },
     { requestUrl: req.url, timeoutMs: 14000 }
   );
+  if (result?.success) {
+    const priceMismatch = await evaluateAndRecordMismatch(beforeSnapshot, result);
+    if (priceMismatch) result.priceMismatch = priceMismatch;
+  }
   return NextResponse.json(result);
 }

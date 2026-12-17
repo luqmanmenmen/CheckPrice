@@ -505,6 +505,17 @@ export default function Home() {
   const [checkingLiveStock, setCheckingLiveStock] = useState(false);
   const [expandingFamilyArticle, setExpandingFamilyArticle] = useState<string | null>(null);
   const [liveStockVerified, setLiveStockVerified] = useState<string | null>(null);
+  const [priceMismatchAlert, setPriceMismatchAlert] = useState<{
+    type: string;
+    sku: string;
+    excelNormal: number;
+    excelPromo: number | null;
+    excelDiskon: string | null;
+    serverNormal: number;
+    serverPromo: number | null;
+    serverDiskon: string | null;
+    message: string;
+  } | null>(null);
   const [imageRefreshVersion, setImageRefreshVersion] = useState(0);
   const liveStockEpochRef = useRef(0);
   const autoSyncedColorAtRef = useRef<Map<string, number>>(new Map());
@@ -818,6 +829,12 @@ export default function Home() {
             ? `Harga Rp ${Number(liveHargaNormal).toLocaleString("id-ID")}`
             : "";
           setLiveStockVerified(`Sinkron${accLabel}: ${resolvedStok} pcs${countText}${promoText ? ` • ${promoText}` : ""}`);
+          if (data.priceMismatch?.detected) {
+            setPriceMismatchAlert(data.priceMismatch);
+            showToast(`⚠️ SELISIH HARGA (File Promo Excel ≠ Server Kasir): ${data.priceMismatch.message}`, "error");
+          } else {
+            setPriceMismatchAlert(null);
+          }
           const priceChanged =
             (data.data?.hargaPromo ?? null) !== (product.hargaPromo ?? null) ||
             (data.data?.hargaNormal ?? product.hargaNormal) !== product.hargaNormal;
@@ -5341,6 +5358,53 @@ export default function Home() {
                           </span>
                         )}
                       </div>
+
+                      {/* NOTIFIKASI PERINGATAN SELISIH HARGA: FILE PROMO EXCEL ≠ SERVER KASIR */}
+                      {priceMismatchAlert && String(priceMismatchAlert.sku) === String(product.sku) && (
+                        <div className="mt-2.5 rounded-xl border-2 border-amber-400 bg-amber-50 p-3 text-xs text-amber-950 shadow-xs">
+                          <div className="flex items-start justify-between gap-2">
+                            <p className="font-black text-amber-900">
+                              ⚠️ PERINGATAN: FILE PROMO EXCEL ≠ HARGA SERVER KASIR
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => setPriceMismatchAlert(null)}
+                              className="text-amber-700 hover:text-amber-950 text-[11px] font-black px-1.5 py-0.5 rounded cursor-pointer shrink-0"
+                            >
+                              Tutup
+                            </button>
+                          </div>
+                          <div className="grid grid-cols-2 gap-2 mt-2">
+                            <div className="rounded-lg bg-white border border-amber-200 px-2.5 py-1.5">
+                              <p className="text-[10px] font-extrabold text-amber-700 uppercase">File Promo Excel</p>
+                              <p className="text-xs font-black text-slate-900 mt-0.5">
+                                {priceMismatchAlert.excelPromo
+                                  ? formatRupiah(priceMismatchAlert.excelPromo)
+                                  : `Normal ${formatRupiah(priceMismatchAlert.excelNormal)}`}
+                              </p>
+                              {priceMismatchAlert.excelDiskon && (
+                                <p className="text-[10px] font-bold text-rose-600 truncate">
+                                  {priceMismatchAlert.excelDiskon}
+                                </p>
+                              )}
+                            </div>
+                            <div className="rounded-lg bg-white border border-amber-200 px-2.5 py-1.5">
+                              <p className="text-[10px] font-extrabold text-blue-700 uppercase">Server Kasir (Live)</p>
+                              <p className="text-xs font-black text-slate-900 mt-0.5">
+                                {priceMismatchAlert.serverPromo
+                                  ? formatRupiah(priceMismatchAlert.serverPromo)
+                                  : `Normal ${formatRupiah(priceMismatchAlert.serverNormal)}`}
+                              </p>
+                              <p className="text-[10px] font-bold text-slate-500 truncate">
+                                {priceMismatchAlert.serverDiskon || "Normal Price"}
+                              </p>
+                            </div>
+                          </div>
+                          <p className="text-[11px] text-amber-900 mt-2 leading-snug">
+                            {priceMismatchAlert.message}
+                          </p>
+                        </div>
+                      )}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">

@@ -23,7 +23,7 @@ import threading
 import time
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 from dotenv import load_dotenv
@@ -81,7 +81,8 @@ def run_suko_live_price_sync(workers: int = 40, include_oos: bool = False, max_m
             cur.execute(
                 f'''
                 SELECT sku, barcode, article, color, stok,
-                       "hargaNormal", "hargaPromo", diskon, "discountType", acara, "toDate"
+                       "hargaNormal", "hargaPromo", diskon, "discountType", acara, "toDate",
+                       description, brand, "hargaNormalSource"
                 FROM "Product"
                 WHERE (UPPER(COALESCE(brand, '')) LIKE '%SUKO%' OR UPPER(COALESCE(dept, '')) LIKE '%SUKO%')
                   {stok_clause}
@@ -130,6 +131,9 @@ def run_suko_live_price_sync(workers: int = 40, include_oos: bool = False, max_m
             "discountType": str(r[8] or "").strip() or None,
             "acara": str(r[9] or "").strip() or None,
             "toDate": str(r[10] or "").strip() or None,
+            "description": str(r[11] or "").strip() or "",
+            "brand": str(r[12] or "SUKO").strip() or "SUKO",
+            "hargaSource": str(r[13] or "").strip() or "",
         })
 
     group_list = list(groups.items())
@@ -156,10 +160,13 @@ def run_suko_live_price_sync(workers: int = 40, include_oos: bool = False, max_m
     stop_ev = threading.Event()
 
     sku_updates: List[Tuple[Any, ...]] = []
+    mismatch_records: List[Tuple[Any, ...]] = []
+    resolved_skus: List[str] = []
     changed_articles: set = set()
     checked_groups = 0
     promo_found_groups = 0
     promo_cleared_groups = 0
+    today_wib_str = (datetime.now(timezone.utc) + timedelta(hours=7)).strftime("%Y-%m-%d")
     res_lock = threading.Lock()
 
     def _sync_one_group(g_key: Tuple[str, str], members: List[Dict[str, Any]]) -> None:
@@ -181,7 +188,7 @@ def run_suko_live_price_sync(workers: int = 40, include_oos: bool = False, max_m
         if det.get("offline"):
             with res_lock:
                 offline_hits[0] += 1
-                if offline_hits[0] >= 25:
+                if offline_hits[0] >= 80:
                     stop_ev.set()
             return
 
@@ -218,7 +225,59 @@ def run_suko_live_price_sync(workers: int = 40, include_oos: bool = False, max_m
 
         now_iso = utc_iso_now()
         local_updates: List[Tuple[Any, ...]] = []
+        local_mismatches: List[Tuple[Any, ...]] = []
+        local_resolved: List[str] = []
         had_promo_before = any((m["hargaPromo"] or 0) > 0 for m in members)
+
+        # Deteksi selisih harga antara File Promo Excel vs Server Kasir Live pada perwakilan warna ini
+        rep_to_date = str(rep.get("toDate") or "").strip()[:10]
+        rep_expired = bool(len(rep_to_date) == 10 and rep_to_date < today_wib_str)
+        rep_excel_promo = rep["hargaPromo"] if (not rep_expired and (rep["hargaPromo"] or 0) > 0 and (rep["hargaNormal"] <= 0 or rep["hargaPromo"] < rep["hargaNormal"])) else None
+        rep_excel_diskon = None if rep_expired else (rep.get("diskon") or None)
+        rep_src = str(rep.get("hargaSource") or "").upper()
+        rep_from_excel = (not rep_src) or any(k in rep_src for k in ("EXCEL", "PROMO", "WA", "PQ", "MANUAL"))
+
+        mm_type: Optional[str] = None
+        mm_msg: Optional[str] = None
+        if (rep_excel_promo or rep_excel_diskon) and not new_promo_price:
+            mm_type = "EXCEL_PROMO_SERVER_NORMAL"
+            ex_lbl = f"Rp {rep_excel_promo:,}".replace(",", ".") if rep_excel_promo else str(rep_excel_diskon)
+            sv_lbl = f"Rp {live_normal:,}".replace(",", ".")
+            mm_msg = f"File Promo Excel: {ex_lbl}, tetapi di Server Kasir Live masih Normal ({sv_lbl}). Cek kecocokan harga kasir!"
+        elif not (rep_excel_promo or rep_excel_diskon) and new_promo_price and rep_from_excel and rep["hargaNormal"] > 0:
+            mm_type = "EXCEL_NORMAL_SERVER_PROMO"
+            ex_lbl = f"Rp {rep['hargaNormal']:,}".replace(",", ".")
+            sv_lbl = f"Rp {new_promo_price:,}".replace(",", ".")
+            mm_msg = f"File Promo Excel masih Normal ({ex_lbl}), tetapi di Server Kasir Live aktif promo {sv_lbl} ({new_diskon or 'PROMO'})."
+        elif rep_excel_promo and new_promo_price and abs(int(rep_excel_promo) - int(new_promo_price)) >= 1000:
+            mm_type = "PROMO_PRICE_DIFFERENT"
+            ex_lbl = f"Rp {rep_excel_promo:,}".replace(",", ".")
+            sv_lbl = f"Rp {new_promo_price:,}".replace(",", ".")
+            mm_msg = f"Nominal promo berbeda! File Promo Excel: {ex_lbl} vs Server Kasir Live: {sv_lbl}."
+
+        if mm_type and mm_msg:
+            local_mismatches.append((
+                rep["sku"],
+                rep.get("article") or None,
+                rep.get("barcode") or None,
+                rep.get("description") or None,
+                rep.get("color") or None,
+                rep.get("brand") or "SUKO",
+                mm_type,
+                int(rep["hargaNormal"] or 0),
+                int(rep_excel_promo) if rep_excel_promo else None,
+                rep_excel_diskon,
+                rep.get("acara") or None,
+                rep.get("toDate") or None,
+                int(live_normal),
+                int(new_promo_price) if new_promo_price else None,
+                new_diskon,
+                mm_msg,
+                "BATCH_SYNC",
+                now_iso,
+            ))
+        else:
+            local_resolved.append(rep["sku"])
 
         for m in members:
             old_norm = m["hargaNormal"]
@@ -246,6 +305,10 @@ def run_suko_live_price_sync(workers: int = 40, include_oos: bool = False, max_m
                 promo_found_groups += 1
             elif had_promo_before:
                 promo_cleared_groups += 1
+            if local_mismatches:
+                mismatch_records.extend(local_mismatches)
+            if local_resolved:
+                resolved_skus.extend(local_resolved)
             if local_updates:
                 sku_updates.extend(local_updates)
                 if rep["article"]:
@@ -320,12 +383,85 @@ def run_suko_live_price_sync(workers: int = 40, include_oos: bool = False, max_m
         finally:
             conn_w.close()
 
+    # 4. Simpan log notifikasi Selisih Harga (File Promo Excel ≠ Server Kasir) ke `PriceMismatchAlert`
+    saved_mismatches = 0
+    if mismatch_records or resolved_skus:
+        conn_m = connect_turso(timeout=60)
+        try:
+            conn_m.execute_batch([(
+                '''CREATE TABLE IF NOT EXISTS PriceMismatchAlert (
+                    sku TEXT PRIMARY KEY,
+                    article TEXT,
+                    barcode TEXT,
+                    description TEXT,
+                    color TEXT,
+                    brand TEXT,
+                    mismatchType TEXT NOT NULL,
+                    excelNormal INTEGER NOT NULL DEFAULT 0,
+                    excelPromo INTEGER,
+                    excelDiskon TEXT,
+                    excelAcara TEXT,
+                    excelToDate TEXT,
+                    serverNormal INTEGER NOT NULL DEFAULT 0,
+                    serverPromo INTEGER,
+                    serverDiskon TEXT,
+                    message TEXT,
+                    source TEXT NOT NULL DEFAULT 'BATCH_SYNC',
+                    detectedAt TEXT NOT NULL,
+                    resolved INTEGER NOT NULL DEFAULT 0
+                )''',
+                (),
+            )], transactional=False)
+            for i in range(0, len(mismatch_records), 150):
+                chunk = mismatch_records[i : i + 150]
+                stmts = [
+                    (
+                        '''INSERT INTO PriceMismatchAlert (
+                            sku, article, barcode, description, color, brand, mismatchType,
+                            excelNormal, excelPromo, excelDiskon, excelAcara, excelToDate,
+                            serverNormal, serverPromo, serverDiskon, message, source, detectedAt, resolved
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+                        ON CONFLICT(sku) DO UPDATE SET
+                            article=COALESCE(excluded.article, PriceMismatchAlert.article),
+                            barcode=COALESCE(excluded.barcode, PriceMismatchAlert.barcode),
+                            description=COALESCE(excluded.description, PriceMismatchAlert.description),
+                            color=COALESCE(excluded.color, PriceMismatchAlert.color),
+                            brand=COALESCE(excluded.brand, PriceMismatchAlert.brand),
+                            mismatchType=excluded.mismatchType,
+                            excelNormal=excluded.excelNormal,
+                            excelPromo=excluded.excelPromo,
+                            excelDiskon=excluded.excelDiskon,
+                            excelAcara=excluded.excelAcara,
+                            excelToDate=excluded.excelToDate,
+                            serverNormal=excluded.serverNormal,
+                            serverPromo=excluded.serverPromo,
+                            serverDiskon=excluded.serverDiskon,
+                            message=excluded.message,
+                            source=excluded.source,
+                            detectedAt=excluded.detectedAt,
+                            resolved=0''',
+                        rec,
+                    )
+                    for rec in chunk
+                ]
+                conn_m.execute_batch(stmts, transactional=True)
+                saved_mismatches += len(chunk)
+            if resolved_skus:
+                for i in range(0, len(resolved_skus), 200):
+                    rchunk = resolved_skus[i : i + 200]
+                    rstmts = [('UPDATE PriceMismatchAlert SET resolved = 1 WHERE sku = ? AND resolved = 0', (s,)) for s in rchunk]
+                    conn_m.execute_batch(rstmts, transactional=True)
+        except Exception as em:
+            print(f"⚠️ Gagal menyimpan PriceMismatchAlert: {em}")
+        finally:
+            conn_m.close()
+
     elapsed = round(time.time() - t0, 1)
     print("=" * 80)
     print(
         f"✅ SELESAI SINKRON HARGA & PROMO LIVE SUKO ({elapsed}s) | "
         f"Grup Dicek: {checked_groups:,}/{len(group_list):,} | Promo Aktif: {promo_found_groups:,} | "
-        f"Promo Kadaluarsa Dibersihkan: {promo_cleared_groups:,} | "
+        f"Selisih Excel≠Server: {saved_mismatches:,} | "
         f"DB Update: {saved_skus:,} SKU & {saved_arts:,} CatalogArticle"
     )
     print("=" * 80)

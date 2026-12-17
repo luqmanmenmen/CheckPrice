@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { ArrowLeft, UserCircle2, LogOut, Search, Activity, PauseCircle, Database, PackagePlus, DollarSign, FileSpreadsheet, ChevronRight, Boxes, TrendingUp, Tag, PackageSearch, Sparkles, RefreshCw, Bot, Trophy, ShieldCheck, ShoppingBag, MapPin } from "lucide-react";
+import { ArrowLeft, UserCircle2, LogOut, Search, Activity, PauseCircle, Database, PackagePlus, DollarSign, FileSpreadsheet, ChevronRight, Boxes, TrendingUp, Tag, PackageSearch, Sparkles, RefreshCw, Bot, Trophy, ShieldCheck, ShoppingBag, MapPin, AlertTriangle, ExternalLink, CheckCircle2 } from "lucide-react";
 import AnimatedLogoutButton from "@/components/AnimatedLogoutButton";
 import Link from "next/link";
 
@@ -55,6 +55,29 @@ export default function SuperAdminDashboard() {
   const [searchQuery, setSearchQuery] = useState("");
   const [currentUserNik, setCurrentUserNik] = useState<string | null>(null);
   const [sukoSnap, setSukoSnap] = useState<any>(null);
+  const [mismatchItems, setMismatchItems] = useState<any[]>([]);
+  const [mismatchOpen, setMismatchOpen] = useState(false);
+
+  const fetchPriceMismatches = async () => {
+    try {
+      const res = await fetch("/api/admin/price-mismatch", { cache: "no-store" });
+      const data = await res.json();
+      if (data?.success && Array.isArray(data.items)) {
+        setMismatchItems(data.items);
+      }
+    } catch {}
+  };
+
+  const handleResolveMismatch = async (sku?: string) => {
+    try {
+      await fetch("/api/admin/price-mismatch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(sku ? { sku } : { resolveAll: true }),
+      });
+      fetchPriceMismatches();
+    } catch {}
+  };
 
   const fetchUsers = async () => {
     try {
@@ -85,6 +108,9 @@ export default function SuperAdminDashboard() {
         if (data?.success && data?.summary) setSukoSnap(data.summary);
       })
       .catch(() => {});
+
+    // Ambil notifikasi selisih harga (File Promo Excel ≠ Server Kasir)
+    fetchPriceMismatches();
 
     // Poll every 10 seconds
     const interval = setInterval(fetchUsers, 10000);
@@ -148,6 +174,105 @@ export default function SuperAdminDashboard() {
           <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Sedang Rehat</span>
         </div>
       </div>
+
+      {/* Widget Notifikasi Selisih Harga: File Promo Excel ≠ Server Kasir */}
+      {mismatchItems.length > 0 && (
+        <div className="bg-amber-50 border-2 border-amber-300 rounded-2xl p-4 shadow-sm flex flex-col gap-3">
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-start gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div>
+                <p className="text-sm font-black text-amber-950">
+                  ⚠️ Peringatan Selisih Harga ({mismatchItems.length} SKU)
+                </p>
+                <p className="text-[11px] text-amber-800 mt-0.5">
+                  Ditemukan perbedaan antara <strong>File Promo Excel</strong> dan <strong>Harga Server Kasir Live</strong>. Harap cek agar POP &amp; kasir sinkron.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setMismatchOpen((v) => !v)}
+                className="px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-black cursor-pointer"
+              >
+                {mismatchOpen ? "Tutup" : "Lihat Daftar"}
+              </button>
+              <button
+                type="button"
+                onClick={() => handleResolveMismatch()}
+                className="px-2.5 py-1.5 rounded-lg bg-white border border-amber-300 hover:bg-amber-100 text-amber-900 text-[11px] font-bold cursor-pointer"
+                title="Tandai semua sudah dicek"
+              >
+                Bersihkan
+              </button>
+            </div>
+          </div>
+
+          {mismatchOpen && (
+            <div className="flex flex-col gap-2 max-h-80 overflow-y-auto pr-1">
+              {mismatchItems.map((it) => (
+                <div
+                  key={it.sku}
+                  className="rounded-xl bg-white border border-amber-200 p-2.5 flex items-center justify-between gap-2 text-xs"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="font-mono text-[10px] font-black bg-slate-900 text-white px-1.5 py-0.5 rounded">
+                        {it.article || it.sku}
+                      </span>
+                      <span className="font-mono text-[10px] text-slate-500">SKU: {it.sku}</span>
+                      <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-rose-100 text-rose-700">
+                        {it.mismatchType === "EXCEL_PROMO_SERVER_NORMAL"
+                          ? "Excel Promo ≠ Kasir Normal"
+                          : it.mismatchType === "EXCEL_NORMAL_SERVER_PROMO"
+                            ? "Excel Normal ≠ Kasir Promo"
+                            : "Nominal Promo Beda"}
+                      </span>
+                    </div>
+                    <p className="font-bold text-slate-900 truncate mt-0.5">
+                      {it.description || it.sku} {it.color ? `(${it.color})` : ""}
+                    </p>
+                    <p className="text-[10px] text-slate-600 mt-0.5">
+                      Excel:{" "}
+                      <strong className="text-amber-800">
+                        {it.excelPromo
+                          ? `Rp ${Number(it.excelPromo).toLocaleString("id-ID")}`
+                          : `Normal Rp ${Number(it.excelNormal || 0).toLocaleString("id-ID")}`}
+                      </strong>{" "}
+                      vs Kasir:{" "}
+                      <strong className="text-blue-800">
+                        {it.serverPromo
+                          ? `Rp ${Number(it.serverPromo).toLocaleString("id-ID")}`
+                          : `Normal Rp ${Number(it.serverNormal || 0).toLocaleString("id-ID")}`}
+                      </strong>
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <Link
+                      href={`/?q=${encodeURIComponent(it.sku)}`}
+                      target="_blank"
+                      className="px-2 py-1 rounded-lg bg-blue-50 hover:bg-blue-600 text-blue-800 hover:text-white text-[10px] font-black inline-flex items-center gap-1 transition-colors"
+                    >
+                      Cek <ExternalLink className="w-3 h-3" />
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={() => handleResolveMismatch(it.sku)}
+                      className="p-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 cursor-pointer"
+                      title="Tandai sudah dicek"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Manajemen Data Section */}
       <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4">
