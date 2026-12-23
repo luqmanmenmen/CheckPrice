@@ -1240,9 +1240,16 @@ def build_weekly_summary_payload(
             week_in = eff_diff if eff_diff > 0 else 0
 
         clean_name = p["description"].split(":")[0].strip() or p["description"]
+        sku_is_promo = bool(p.get("isPromo"))
+        sku_norm_p = int(round(float(p.get("hargaNormal") or 0)))
+        sku_promo_p = int(round(float(p.get("hargaPromo") or 0))) if sku_is_promo else 0
+        sku_eff_price = sku_promo_p if (sku_is_promo and 0 < sku_promo_p < sku_norm_p or (sku_is_promo and sku_promo_p > 0 and sku_norm_p <= 0)) else sku_norm_p
+        sku_base_amt = eff_base * sku_eff_price
+        sku_cur_amt = eff_cur * sku_eff_price
+        sku_out_amt = week_out * sku_eff_price
+        sku_in_amt = week_in * sku_eff_price
 
         if div in target_div_set:
-            sku_is_promo = bool(p.get("isPromo"))
             sku_entry: Dict[str, Any] = {
                 "sku": sku,
                 "barcode": p.get("barcode") or "",
@@ -1255,6 +1262,11 @@ def build_weekly_summary_payload(
                 "weekOut": week_out,
                 "weekIn": week_in,
                 "hargaNormal": p["hargaNormal"],
+                "effectivePrice": sku_eff_price,
+                "baseStockAmount": sku_base_amt,
+                "currentStockAmount": sku_cur_amt,
+                "weekOutAmount": sku_out_amt,
+                "weekInAmount": sku_in_amt,
                 "isPromo": sku_is_promo,
             }
             if sku_is_promo:
@@ -1295,6 +1307,10 @@ def build_weekly_summary_payload(
                 "currentStock": 0,
                 "weekOut": 0,
                 "weekIn": 0,
+                "baseStockAmount": 0,
+                "currentStockAmount": 0,
+                "weekOutAmount": 0,
+                "weekInAmount": 0,
                 "movedVariantCount": 0,
             }
             articles_agg[a_key] = agg
@@ -1330,6 +1346,10 @@ def build_weekly_summary_payload(
         agg["currentStock"] += eff_cur
         agg["weekOut"] += week_out
         agg["weekIn"] += week_in
+        agg["baseStockAmount"] += sku_base_amt
+        agg["currentStockAmount"] += sku_cur_amt
+        agg["weekOutAmount"] += sku_out_amt
+        agg["weekInAmount"] += sku_in_amt
         if week_out > 0 or week_in > 0:
             agg["movedVariantCount"] += 1
 
@@ -1369,34 +1389,73 @@ def build_weekly_summary_payload(
             "currentStock": agg["currentStock"],
             "weekOut": agg["weekOut"],
             "weekIn": agg["weekIn"],
+            "baseStockAmount": agg["baseStockAmount"],
+            "currentStockAmount": agg["currentStockAmount"],
+            "weekOutAmount": agg["weekOutAmount"],
+            "weekInAmount": agg["weekInAmount"],
+            "effectivePrice": (
+                int(agg["hargaPromo"])
+                if (agg["hargaPromo"] and (agg["hargaNormal"] <= 0 or agg["hargaPromo"] < agg["hargaNormal"]))
+                else int(agg["hargaNormal"] or 0)
+            ),
             "netChange": art_net,
             "movedVariantCount": agg["movedVariantCount"],
         })
 
-    def _make_top10(art_list: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
+    def _make_top10(art_list: List[Dict[str, Any]], metric: str = "qty") -> Dict[str, List[Dict[str, Any]]]:
         def _rank(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             return [{"rank": idx + 1, **it} for idx, it in enumerate(items[:10])]
+
+        use_amount = (metric == "amount")
 
         # Utamakan penjualan organik di Top 10 Keluar (item yang terindikasi bulk pullback gudang ditaruh setelah organik)
         moving_out = [a for a in art_list if a["weekOut"] > 0]
         moving_out.sort(
             key=lambda a: (
-                1 if a.get("isBulkPullback") else 0,
-                -a["weekOut"],
-                -a["movedVariantCount"],
-                -a["currentStock"],
-                a["article"],
+                (
+                    1 if a.get("isBulkPullback") else 0,
+                    -int(a.get("weekOutAmount") or 0),
+                    -a["weekOut"],
+                    -int(a.get("currentStockAmount") or 0),
+                    a["article"],
+                )
+                if use_amount
+                else (
+                    1 if a.get("isBulkPullback") else 0,
+                    -a["weekOut"],
+                    -a["movedVariantCount"],
+                    -a["currentStock"],
+                    a["article"],
+                )
             )
         )
 
         moving_in = [a for a in art_list if a["weekIn"] > 0]
-        moving_in.sort(key=lambda a: (-a["weekIn"], -a["currentStock"], a["article"]))
+        moving_in.sort(
+            key=lambda a: (
+                (-int(a.get("weekInAmount") or 0), -a["weekIn"], -int(a.get("currentStockAmount") or 0), a["article"])
+                if use_amount
+                else (-a["weekIn"], -a["currentStock"], a["article"])
+            )
+        )
 
         critical = [a for a in art_list if 1 <= a["currentStock"] <= 10]
-        critical.sort(key=lambda a: (-a["weekOut"], a["currentStock"], -a["variantCount"], a["article"]))
+        critical.sort(
+            key=lambda a: (
+                (-int(a.get("weekOutAmount") or 0), -int(a.get("currentStockAmount") or 0), a["currentStock"], -a["weekOut"], a["article"])
+                if use_amount
+                else (-a["weekOut"], a["currentStock"], -a["variantCount"], a["article"])
+            )
+        )
 
         highest = [a for a in art_list if a["currentStock"] > 0]
-        highest.sort(key=lambda a: (-a["currentStock"], -a["weekOut"], a["article"]))
+        highest.sort(
+            key=lambda a: (
+                (-int(a.get("currentStockAmount") or 0), -int(a.get("weekOutAmount") or 0), -a["currentStock"], a["article"])
+                if use_amount
+                else (-a["currentStock"], -a["weekOut"], a["article"])
+            )
+        )
 
         return {
             "top10Out": _rank(moving_out),
@@ -1425,21 +1484,31 @@ def build_weekly_summary_payload(
     top10_by_division: Dict[str, Dict[str, List[Dict[str, Any]]]] = {}
     top10_normal_by_division: Dict[str, Dict[str, List[Dict[str, Any]]]] = {}
     top10_promo_by_division: Dict[str, Dict[str, List[Dict[str, Any]]]] = {}
+    top10_by_division_amount: Dict[str, Dict[str, List[Dict[str, Any]]]] = {}
+    top10_normal_by_division_amount: Dict[str, Dict[str, List[Dict[str, Any]]]] = {}
+    top10_promo_by_division_amount: Dict[str, Dict[str, List[Dict[str, Any]]]] = {}
 
     for div_key, div_label in [("ALL", "Semua 5 Divisi SUKO")] + list(TARGET_DIVISIONS):
         subset = five_div_articles if div_key == "ALL" else [a for a in five_div_articles if a["division"] == div_key]
         normal_subset = [a for a in subset if not a.get("isPromo")]
         promo_subset = [a for a in subset if a.get("isPromo")]
         div_prods = [p for p in products if (p["division"] in target_div_set if div_key == "ALL" else p["division"] == div_key)]
-        top10_by_division[div_key] = _make_top10(subset)
-        top10_normal_by_division[div_key] = _make_top10(normal_subset)
-        top10_promo_by_division[div_key] = _make_top10(promo_subset)
+        top10_by_division[div_key] = _make_top10(subset, "qty")
+        top10_normal_by_division[div_key] = _make_top10(normal_subset, "qty")
+        top10_promo_by_division[div_key] = _make_top10(promo_subset, "qty")
+        top10_by_division_amount[div_key] = _make_top10(subset, "amount")
+        top10_normal_by_division_amount[div_key] = _make_top10(normal_subset, "amount")
+        top10_promo_by_division_amount[div_key] = _make_top10(promo_subset, "amount")
 
         if div_key != "ALL":
             b_sum = sum(a["baseStock"] for a in subset)
             c_sum = sum(a["currentStock"] for a in subset)
             o_sum = sum(a["weekOut"] for a in subset)
             i_sum = sum(a["weekIn"] for a in subset)
+            b_amt = sum(int(a.get("baseStockAmount") or 0) for a in subset)
+            c_amt = sum(int(a.get("currentStockAmount") or 0) for a in subset)
+            o_amt = sum(int(a.get("weekOutAmount") or 0) for a in subset)
+            i_amt = sum(int(a.get("weekInAmount") or 0) for a in subset)
             division_summaries.append({
                 "division": div_key,
                 "label": div_label,
@@ -1453,6 +1522,10 @@ def build_weekly_summary_payload(
                 "promoCurrentStock": sum(a["currentStock"] for a in promo_subset),
                 "weekOut": o_sum,
                 "weekIn": i_sum,
+                "baseStockAmount": b_amt,
+                "currentStockAmount": c_amt,
+                "weekOutAmount": o_amt,
+                "weekInAmount": i_amt,
                 "netChange": c_sum - b_sum,
                 "isBalanced": (b_sum + i_sum - o_sum) == c_sum,
                 "movedArticles": sum(1 for a in subset if a["weekOut"] > 0 or a["weekIn"] > 0),
@@ -1461,16 +1534,20 @@ def build_weekly_summary_payload(
             })
 
     five_div_articles.sort(
-        key=lambda a: (-(a["weekOut"] + a["weekIn"]), -a["currentStock"], a["article"])
+        key=lambda a: (-(a["weekOutAmount"] + a["weekInAmount"]), -(a["weekOut"] + a["weekIn"]), -a["currentStock"], a["article"])
     )
     sku_movements_detail.sort(
-        key=lambda s: (-(s["weekOut"] + s["weekIn"]), -s["currentStock"], s["sku"])
+        key=lambda s: (-(s["weekOutAmount"] + s["weekInAmount"]), -(s["weekOut"] + s["weekIn"]), -s["currentStock"], s["sku"])
     )
 
     tot_base = sum(d["baseStock"] for d in division_summaries)
     tot_cur = sum(d["currentStock"] for d in division_summaries)
     tot_out = sum(d["weekOut"] for d in division_summaries)
     tot_in = sum(d["weekIn"] for d in division_summaries)
+    tot_base_amt = sum(d["baseStockAmount"] for d in division_summaries)
+    tot_cur_amt = sum(d["currentStockAmount"] for d in division_summaries)
+    tot_out_amt = sum(d["weekOutAmount"] for d in division_summaries)
+    tot_in_amt = sum(d["weekInAmount"] for d in division_summaries)
 
     kpis = {
         "brandScope": "SUKO",
@@ -1491,6 +1568,10 @@ def build_weekly_summary_payload(
         "totalCurrentStock": tot_cur,
         "weekOut": tot_out,
         "weekIn": tot_in,
+        "totalBaseStockAmount": tot_base_amt,
+        "totalCurrentStockAmount": tot_cur_amt,
+        "weekOutAmount": tot_out_amt,
+        "weekInAmount": tot_in_amt,
         "netChange": tot_cur - tot_base,
         "isAccountingBalanced": (tot_base + tot_in - tot_out) == tot_cur,
         "movedArticles": sum(d["movedArticles"] for d in division_summaries),
@@ -1510,6 +1591,9 @@ def build_weekly_summary_payload(
         "top10ByDivision": top10_by_division,
         "top10NormalByDivision": top10_normal_by_division,
         "top10PromoByDivision": top10_promo_by_division,
+        "top10ByDivisionAmount": top10_by_division_amount,
+        "top10NormalByDivisionAmount": top10_normal_by_division_amount,
+        "top10PromoByDivisionAmount": top10_promo_by_division_amount,
         "weeklyArchive": weekly_archive[:12],
         "articles": five_div_articles,
         "skuMovements": sku_movements_detail,

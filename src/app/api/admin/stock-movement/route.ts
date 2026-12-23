@@ -84,6 +84,9 @@ function attachBarcodesToSummary(summary: any, bcMap: Map<string, string>): any 
     top10ByDivision: fillTopMap(summary.top10ByDivision),
     top10NormalByDivision: fillTopMap(summary.top10NormalByDivision),
     top10PromoByDivision: fillTopMap(summary.top10PromoByDivision),
+    top10ByDivisionAmount: fillTopMap(summary.top10ByDivisionAmount),
+    top10NormalByDivisionAmount: fillTopMap(summary.top10NormalByDivisionAmount),
+    top10PromoByDivisionAmount: fillTopMap(summary.top10PromoByDivisionAmount),
   };
 }
 

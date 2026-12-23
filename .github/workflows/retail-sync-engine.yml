@@ -297,3 +297,11 @@ jobs:
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
           GITHUB_RUN_ID: ${{ github.run_id }}
           GITHUB_RUN_NUMBER: ${{ github.run_number }}
+
+      - name: 🌐 [CLOUD WA KEEP-ALIVE] Ping Cloud Bridge WhatsApp Jika Terpasang
+        if: ${{ always() }}
+        run: |
+          python -c "import sys, json, httpx; sys.path.insert(0, 'python-engine'); from turso_db import storage_download; raw=storage_download('secrets/cloud-wa-bridge.json'); meta=json.loads(raw.decode()) if raw else {}; url=str(meta.get('wakeUrl') or '').strip(); tok=str(meta.get('token') or '').strip(); hdrs={'Authorization': f'Bearer {tok}'} if tok else {}; r=httpx.get(url, headers=hdrs, timeout=12) if url else None; print('WA Cloud Bridge Keep-Alive:', r.status_code if r else 'not configured')" || true
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}

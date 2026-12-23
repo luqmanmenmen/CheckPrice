@@ -23,6 +23,7 @@ export interface PdfTop10RowInput {
   currentStock: number;
   weekOut: number;
   weekIn: number;
+  weekOutAmount?: number;
 }
 
 export interface PdfDivisionSectionInput {
@@ -34,6 +35,7 @@ export interface PdfDivisionSectionInput {
 
 export interface ExportTop10NormalPdfOptions {
   levelLabel: string; // "Per Artikel" | "Per SKU (Warna & Size)"
+  metricLabel?: string; // "Urut By Amount (Rp Tertinggi)" | "Urut By Qty (Pcs Terbanyak)"
   tabTitle: string;
   baseDateLabel: string;
   liveDateLabel: string;
@@ -143,7 +145,10 @@ export async function exportSukoTop10NormalPricePdf(
       totalItems += 1;
       grandQtyNow += Number(r.currentStock || 0);
       grandQtySold += Number(r.weekOut || 0);
-      grandAmountSold += Number(r.weekOut || 0) * Number(r.hargaNormal || 0);
+      grandAmountSold +=
+        r.weekOutAmount !== undefined
+          ? Number(r.weekOutAmount || 0)
+          : Number(r.weekOut || 0) * Number(r.hargaNormal || 0);
     }
   }
 
@@ -170,7 +175,7 @@ export async function exportSukoTop10NormalPricePdf(
   doc.setFont("helvetica", "normal");
   doc.setFontSize(8.5);
   doc.text(
-    `SUKO 719 Pakuwon Mall Surabaya  •  Kategori: ${opts.tabTitle}  •  Cakupan: ${opts.scopeLabel}`,
+    `SUKO 719 Pakuwon Mall Surabaya  •  Kategori: ${opts.tabTitle}${opts.metricLabel ? ` (${opts.metricLabel})` : ""}  •  Cakupan: ${opts.scopeLabel}`,
     marginX,
     17.5
   );
@@ -238,7 +243,11 @@ export async function exportSukoTop10NormalPricePdf(
     const secQtyNow = sec.rows.reduce((acc, r) => acc + Number(r.currentStock || 0), 0);
     const secQtySold = sec.rows.reduce((acc, r) => acc + Number(r.weekOut || 0), 0);
     const secAmountSold = sec.rows.reduce(
-      (acc, r) => acc + Number(r.weekOut || 0) * Number(r.hargaNormal || 0),
+      (acc, r) =>
+        acc +
+        (r.weekOutAmount !== undefined
+          ? Number(r.weekOutAmount || 0)
+          : Number(r.weekOut || 0) * Number(r.hargaNormal || 0)),
       0
     );
 
@@ -264,7 +273,10 @@ export async function exportSukoTop10NormalPricePdf(
     });
 
     const bodyRows: any[] = sec.rows.map((r) => {
-      const amountSold = Number(r.weekOut || 0) * Number(r.hargaNormal || 0);
+      const amountSold =
+        r.weekOutAmount !== undefined
+          ? Number(r.weekOutAmount || 0)
+          : Number(r.weekOut || 0) * Number(r.hargaNormal || 0);
       const variantMeta =
         r.color || r.size
           ? `\nVarian: ${r.color || "-"} • Size ${r.size || "-"}`

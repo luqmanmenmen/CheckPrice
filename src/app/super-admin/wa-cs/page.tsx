@@ -44,6 +44,7 @@ type BridgeState = {
   pairingRequestedAt: number;
   groupScanRequestedAt?: number;
   statusMessage: string;
+  bridgeVersion?: string;
   lastHeartbeatAt: number;
   serverNowMs?: number;
 };
@@ -339,6 +340,7 @@ export default function WaCsSuperAdminPage() {
   const [saving, setSaving] = useState(false);
   const [toggling, setToggling] = useState(false);
   const [scanningGroups, setScanningGroups] = useState(false);
+  const [wakingBridge, setWakingBridge] = useState(false);
 
   // Pairing WA state
   const [pairingBusy, setPairingBusy] = useState(false);
@@ -423,6 +425,36 @@ export default function WaCsSuperAdminPage() {
     setTimeout(() => setCopiedKey(null), 1800);
   };
 
+  const handleWakeCloudBridge = async (forceRestart = false) => {
+    if (wakingBridge) return;
+    setWakingBridge(true);
+    try {
+      const res = await fetch("/api/admin/wa-cs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "wake-bridge", forceRestart }),
+      });
+      const data = await res.json();
+      if (data?.bridge) setBridge(data.bridge);
+      if (data?.cloudWake?.attempted) {
+        showToast(
+          "ok",
+          data?.bridge?.connected
+            ? "Cloud Bridge 24/7 aktif & WhatsApp sudah tersambung!"
+            : "Membangunkan server Cloud WA Bridge 24/7... (±5-10 detik otomatis tersambung)."
+        );
+        setTimeout(() => fetchData(true), 4500);
+        setTimeout(() => fetchData(true), 10000);
+      } else {
+        showToast("err", "Server Cloud Bridge belum terdeteksi. Pastikan Cloud Space aktif.");
+      }
+    } catch {
+      showToast("err", "Gagal menghubungi server untuk membangunkan Bridge");
+    } finally {
+      setWakingBridge(false);
+    }
+  };
+
   const handleMasterToggle = async () => {
     if (!config || toggling) return;
     setToggling(true);
@@ -436,12 +468,28 @@ export default function WaCsSuperAdminPage() {
       const data = await res.json();
       if (data?.success && data?.config) {
         setConfig(data.config);
-        showToast(
-          "ok",
-          nextEnabled
-            ? "Auto-CS AKTIF! Pertanyaan di grup aktif akan langsung dijawab ke Private Chat penanya."
-            : "Auto-CS NON-AKTIF."
-        );
+        if (nextEnabled) {
+          if (bridge?.connected) {
+            showToast(
+              "ok",
+              "Auto-CS AKTIF! Pertanyaan di grup aktif akan langsung dijawab ke Private Chat penanya."
+            );
+          } else if (data?.cloudWake?.attempted) {
+            showToast(
+              "ok",
+              "Auto-CS dinyalakan & Cloud Bridge sedang dibangunkan... (±5-10 detik tersambung)."
+            );
+            setTimeout(() => fetchData(true), 4500);
+            setTimeout(() => fetchData(true), 10000);
+          } else {
+            showToast(
+              "err",
+              "Saklar Auto-CS sudah ON, tapi WA Bridge belum aktif di Cloud (masih butuh Bridge PC/Cloud menyala agar WA tersambung)."
+            );
+          }
+        } else {
+          showToast("ok", "Auto-CS NON-AKTIF.");
+        }
       } else {
         showToast("err", data?.error || "Gagal mengubah saklar Auto-CS");
       }
@@ -1002,9 +1050,14 @@ export default function WaCsSuperAdminPage() {
               {bridge?.connected ? (
                 <div className="rounded-xl bg-emerald-50/70 border border-emerald-200 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>
-                    <p className="text-sm font-extrabold text-emerald-950 flex items-center gap-1.5">
+                    <p className="text-sm font-extrabold text-emerald-950 flex items-center gap-1.5 flex-wrap">
                       <CheckCircle2 className="w-4 h-4 text-emerald-600" />
                       Nomor +{bridge.phone || config.adminPhone || "6285771123000"} Aktif Tersambung
+                      {String(bridge.bridgeVersion || bridge.statusMessage || "").toLowerCase().includes("cloud") && (
+                        <span className="px-2 py-0.5 rounded-full bg-indigo-600 text-white text-[10px] font-black">
+                          ☁️ Cloud Server 24/7 (Tanpa PC / Antigravity)
+                        </span>
+                      )}
                     </p>
                     <p className="text-xs text-emerald-800 mt-0.5">
                       Pilih grup mana saja yang ingin diaktifkan di bawah. Grup yang berstatus <strong>AKTIF</strong> otomatis menerima Auto-Share produk terjadwal &amp; layanan balasan PC.
@@ -1022,6 +1075,25 @@ export default function WaCsSuperAdminPage() {
                 </div>
               ) : (
                 <div className="space-y-3">
+                  {!bridge?.bridgeOnline && (
+                    <div className="rounded-xl bg-amber-50 border border-amber-200 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                      <div className="text-xs text-amber-950">
+                        <p className="font-extrabold">WA Bridge Belum Tersambung (PC / Cloud Server Belum Jalan)</p>
+                        <p className="text-amber-800 mt-0.5 leading-relaxed">
+                          Tombol <strong>Nyalakan CS</strong> di web hanya mengatur saklar AI di server, sedangkan koneksi WhatsApp (<code className="font-mono">wa-cs-bridge</code>) butuh proses kontainer yang terus menyala: di <strong>Cloud 24/7</strong> (Vercel Daemons / VPS / Oracle / Koyeb) agar jalan tanpa PC, atau layanan background PC tanpa perlu membuka Antigravity.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleWakeCloudBridge(true)}
+                        disabled={wakingBridge}
+                        className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-60"
+                      >
+                        {wakingBridge ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+                        <span>{wakingBridge ? "Mengecek..." : "Cek / Bangunkan Bridge"}</span>
+                      </button>
+                    </div>
+                  )}
                   <div className="flex flex-col sm:flex-row gap-2.5 items-stretch sm:items-end">
                     <div className="flex-1">
                       <label className="block text-xs font-bold text-slate-600 mb-1">Nomor WhatsApp Bot</label>

@@ -46,6 +46,45 @@ type ConcreteDivisionKey = Exclude<DivisionKey, "ALL">;
 type Top10TabKey = "top10Out" | "top10HighestStock" | "top10Critical" | "top10In";
 type PriceSegmentMode = "SPLIT" | "NORMAL" | "PROMO";
 type Top10LevelMode = "ARTICLE" | "SKU";
+type Top10MetricMode = "AMOUNT" | "QTY";
+
+function resolveEffectiveUnitPrice(item: {
+  isPromo?: boolean;
+  hargaNormal?: number | null;
+  hargaPromo?: number | null;
+  effectivePrice?: number | null;
+}): number {
+  const eff = Number(item.effectivePrice || 0);
+  if (eff > 0) return eff;
+  const hn = Number(item.hargaNormal || 0);
+  const hp = Number(item.hargaPromo || 0);
+  if (isPromoPriceItem(item) && hp > 0 && (hn <= 0 || hp < hn)) return hp;
+  return hn > 0 ? hn : 0;
+}
+
+function getItemAmount(
+  item: {
+    weekOut: number;
+    weekIn: number;
+    currentStock: number;
+    baseStock?: number;
+    hargaNormal?: number | null;
+    hargaPromo?: number | null;
+    effectivePrice?: number | null;
+    isPromo?: boolean;
+    weekOutAmount?: number;
+    weekInAmount?: number;
+    currentStockAmount?: number;
+  },
+  field: "out" | "in" | "stock"
+): number {
+  if (field === "out" && typeof item.weekOutAmount === "number") return item.weekOutAmount;
+  if (field === "in" && typeof item.weekInAmount === "number") return item.weekInAmount;
+  if (field === "stock" && typeof item.currentStockAmount === "number") return item.currentStockAmount;
+  const unitPrice = resolveEffectiveUnitPrice(item);
+  const qty = field === "out" ? item.weekOut : field === "in" ? item.weekIn : item.currentStock;
+  return Math.max(0, Number(qty || 0)) * unitPrice;
+}
 
 function buildSaAppProductUrl(skuOrBarcode?: string | null): string {
   const clean = String(skuOrBarcode || "").trim();
@@ -54,44 +93,54 @@ function buildSaAppProductUrl(skuOrBarcode?: string | null): string {
 
 function buildRankedTop10Skus(
   skuList: SkuMovementItem[],
-  tab: Top10TabKey
+  tab: Top10TabKey,
+  metric: Top10MetricMode = "AMOUNT"
 ): (SkuMovementItem & { rank: number })[] {
+  const useAmount = metric === "AMOUNT";
   let list: SkuMovementItem[] = [];
   if (tab === "top10Out") {
     list = skuList
       .filter((s) => s.weekOut > 0)
-      .sort(
-        (a, b) =>
-          b.weekOut - a.weekOut ||
-          b.currentStock - a.currentStock ||
-          a.sku.localeCompare(b.sku)
+      .sort((a, b) =>
+        useAmount
+          ? getItemAmount(b, "out") - getItemAmount(a, "out") ||
+            b.weekOut - a.weekOut ||
+            getItemAmount(b, "stock") - getItemAmount(a, "stock") ||
+            a.sku.localeCompare(b.sku)
+          : b.weekOut - a.weekOut || b.currentStock - a.currentStock || a.sku.localeCompare(b.sku)
       );
   } else if (tab === "top10In") {
     list = skuList
       .filter((s) => s.weekIn > 0)
-      .sort(
-        (a, b) =>
-          b.weekIn - a.weekIn ||
-          b.currentStock - a.currentStock ||
-          a.sku.localeCompare(b.sku)
+      .sort((a, b) =>
+        useAmount
+          ? getItemAmount(b, "in") - getItemAmount(a, "in") ||
+            b.weekIn - a.weekIn ||
+            getItemAmount(b, "stock") - getItemAmount(a, "stock") ||
+            a.sku.localeCompare(b.sku)
+          : b.weekIn - a.weekIn || b.currentStock - a.currentStock || a.sku.localeCompare(b.sku)
       );
   } else if (tab === "top10Critical") {
     list = skuList
       .filter((s) => s.currentStock >= 1 && s.currentStock <= 5)
-      .sort(
-        (a, b) =>
-          b.weekOut - a.weekOut ||
-          a.currentStock - b.currentStock ||
-          a.sku.localeCompare(b.sku)
+      .sort((a, b) =>
+        useAmount
+          ? getItemAmount(b, "out") - getItemAmount(a, "out") ||
+            getItemAmount(b, "stock") - getItemAmount(a, "stock") ||
+            a.currentStock - b.currentStock ||
+            a.sku.localeCompare(b.sku)
+          : b.weekOut - a.weekOut || a.currentStock - b.currentStock || a.sku.localeCompare(b.sku)
       );
   } else {
     list = skuList
       .filter((s) => s.currentStock > 0)
-      .sort(
-        (a, b) =>
-          b.currentStock - a.currentStock ||
-          b.weekOut - a.weekOut ||
-          a.sku.localeCompare(b.sku)
+      .sort((a, b) =>
+        useAmount
+          ? getItemAmount(b, "stock") - getItemAmount(a, "stock") ||
+            getItemAmount(b, "out") - getItemAmount(a, "out") ||
+            b.currentStock - a.currentStock ||
+            a.sku.localeCompare(b.sku)
+          : b.currentStock - a.currentStock || b.weekOut - a.weekOut || a.sku.localeCompare(b.sku)
       );
   }
   return list.slice(0, 10).map((item, idx) => ({ ...item, rank: idx + 1 }));
@@ -114,8 +163,10 @@ function isPromoPriceItem(item: {
 
 function buildRankedTop10(
   artList: ArticleMovementItem[],
-  tab: Top10TabKey
+  tab: Top10TabKey,
+  metric: Top10MetricMode = "AMOUNT"
 ): ArticleMovementItem[] {
+  const useAmount = metric === "AMOUNT";
   let list: ArticleMovementItem[] = [];
   if (tab === "top10Out") {
     list = artList
@@ -124,6 +175,14 @@ function buildRankedTop10(
         const pa = a.isBulkPullback ? 1 : 0;
         const pb = b.isBulkPullback ? 1 : 0;
         if (pa !== pb) return pa - pb;
+        if (useAmount) {
+          const diffAmt = getItemAmount(b, "out") - getItemAmount(a, "out");
+          if (diffAmt !== 0) return diffAmt;
+          if (b.weekOut !== a.weekOut) return b.weekOut - a.weekOut;
+          const diffCurAmt = getItemAmount(b, "stock") - getItemAmount(a, "stock");
+          if (diffCurAmt !== 0) return diffCurAmt;
+          return a.article.localeCompare(b.article);
+        }
         if (b.weekOut !== a.weekOut) return b.weekOut - a.weekOut;
         if (b.movedVariantCount !== a.movedVariantCount) return b.movedVariantCount - a.movedVariantCount;
         if (b.currentStock !== a.currentStock) return b.currentStock - a.currentStock;
@@ -132,30 +191,38 @@ function buildRankedTop10(
   } else if (tab === "top10In") {
     list = artList
       .filter((a) => a.weekIn > 0)
-      .sort(
-        (a, b) =>
-          b.weekIn - a.weekIn ||
-          b.currentStock - a.currentStock ||
-          a.article.localeCompare(b.article)
+      .sort((a, b) =>
+        useAmount
+          ? getItemAmount(b, "in") - getItemAmount(a, "in") ||
+            b.weekIn - a.weekIn ||
+            getItemAmount(b, "stock") - getItemAmount(a, "stock") ||
+            a.article.localeCompare(b.article)
+          : b.weekIn - a.weekIn || b.currentStock - a.currentStock || a.article.localeCompare(b.article)
       );
   } else if (tab === "top10Critical") {
     list = artList
       .filter((a) => a.currentStock >= 1 && a.currentStock <= 10)
-      .sort(
-        (a, b) =>
-          b.weekOut - a.weekOut ||
-          a.currentStock - b.currentStock ||
-          b.variantCount - a.variantCount ||
-          a.article.localeCompare(b.article)
+      .sort((a, b) =>
+        useAmount
+          ? getItemAmount(b, "out") - getItemAmount(a, "out") ||
+            getItemAmount(b, "stock") - getItemAmount(a, "stock") ||
+            a.currentStock - b.currentStock ||
+            a.article.localeCompare(b.article)
+          : b.weekOut - a.weekOut ||
+            a.currentStock - b.currentStock ||
+            b.variantCount - a.variantCount ||
+            a.article.localeCompare(b.article)
       );
   } else {
     list = artList
       .filter((a) => a.currentStock > 0)
-      .sort(
-        (a, b) =>
-          b.currentStock - a.currentStock ||
-          b.weekOut - a.weekOut ||
-          a.article.localeCompare(b.article)
+      .sort((a, b) =>
+        useAmount
+          ? getItemAmount(b, "stock") - getItemAmount(a, "stock") ||
+            getItemAmount(b, "out") - getItemAmount(a, "out") ||
+            b.currentStock - a.currentStock ||
+            a.article.localeCompare(b.article)
+          : b.currentStock - a.currentStock || b.weekOut - a.weekOut || a.article.localeCompare(b.article)
       );
   }
   return list.slice(0, 10).map((item, idx) => ({ ...item, rank: idx + 1 }));
@@ -185,6 +252,11 @@ interface ArticleMovementItem {
   currentStock: number;
   weekOut: number;
   weekIn: number;
+  baseStockAmount?: number;
+  currentStockAmount?: number;
+  weekOutAmount?: number;
+  weekInAmount?: number;
+  effectivePrice?: number;
   netChange: number;
   movedVariantCount: number;
 }
@@ -205,6 +277,11 @@ interface SkuMovementItem {
   rawCurrentStock?: number;
   weekOut: number;
   weekIn: number;
+  baseStockAmount?: number;
+  currentStockAmount?: number;
+  weekOutAmount?: number;
+  weekInAmount?: number;
+  effectivePrice?: number;
   netChange: number;
   isNewArrival?: boolean;
   isPromo?: boolean;
@@ -512,6 +589,7 @@ export default function PergerakanStokDashboardPage() {
   const [selectedDivision, setSelectedDivision] = useState<DivisionKey>("ALL");
   const [top10Tab, setTop10Tab] = useState<Top10TabKey>("top10Out");
   const [top10Level, setTop10Level] = useState<Top10LevelMode>("ARTICLE");
+  const [top10Metric, setTop10Metric] = useState<Top10MetricMode>("AMOUNT");
   const [priceSegment, setPriceSegment] = useState<PriceSegmentMode>("SPLIT");
   const [tablePriceFilter, setTablePriceFilter] = useState<"all" | "normal" | "promo">("all");
   const [pingMode, setPingMode] = useState<"hybrid" | "per-sku">("hybrid");
@@ -801,6 +879,11 @@ export default function PergerakanStokDashboardPage() {
         rawCurrentStock: rawItem.rawCurrentStock,
         weekOut: wOut,
         weekIn: wIn,
+        baseStockAmount: typeof rawItem.baseStockAmount === "number" ? rawItem.baseStockAmount : undefined,
+        currentStockAmount: typeof rawItem.currentStockAmount === "number" ? rawItem.currentStockAmount : undefined,
+        weekOutAmount: typeof rawItem.weekOutAmount === "number" ? rawItem.weekOutAmount : undefined,
+        weekInAmount: typeof rawItem.weekInAmount === "number" ? rawItem.weekInAmount : undefined,
+        effectivePrice: typeof rawItem.effectivePrice === "number" ? rawItem.effectivePrice : undefined,
         netChange: typeof rawItem.netChange === "number" ? rawItem.netChange : cur - base,
         isNewArrival: Boolean(rawItem.isNewArrival),
         isPromo: typeof rawItem.isPromo === "boolean" ? rawItem.isPromo : undefined,
@@ -879,15 +962,17 @@ export default function PergerakanStokDashboardPage() {
       const sub = dk === "ALL" ? allHydratedSkus : allHydratedSkus.filter((s) => s.division === dk);
       normalByDiv[dk] = buildRankedTop10Skus(
         sub.filter((s) => !isPromoPriceItem(s)),
-        top10Tab
+        top10Tab,
+        top10Metric
       );
       promoByDiv[dk] = buildRankedTop10Skus(
         sub.filter((s) => isPromoPriceItem(s)),
-        top10Tab
+        top10Tab,
+        top10Metric
       );
     }
     return { normalByDiv, promoByDiv };
-  }, [allHydratedSkus, top10Tab]);
+  }, [allHydratedSkus, top10Tab, top10Metric]);
 
   // Pembagian Top 10 Normal Price vs Top 10 Produk Promo per Divisi (pakai hasil Python jika ada, atau hitung identik dari summary.articles)
   const segmentedTop10 = useMemo(() => {
@@ -911,6 +996,10 @@ export default function PergerakanStokDashboardPage() {
         promoStock: number;
         normalOut: number;
         promoOut: number;
+        normalOutAmount: number;
+        promoOutAmount: number;
+        normalStockAmount: number;
+        promoStockAmount: number;
       }
     > = {};
 
@@ -926,16 +1015,26 @@ export default function PergerakanStokDashboardPage() {
         promoStock: promSub.reduce((acc, x) => acc + Number(x.currentStock || 0), 0),
         normalOut: normSub.reduce((acc, x) => acc + Number(x.weekOut || 0), 0),
         promoOut: promSub.reduce((acc, x) => acc + Number(x.weekOut || 0), 0),
+        normalOutAmount: normSub.reduce((acc, x) => acc + getItemAmount(x, "out"), 0),
+        promoOutAmount: promSub.reduce((acc, x) => acc + getItemAmount(x, "out"), 0),
+        normalStockAmount: normSub.reduce((acc, x) => acc + getItemAmount(x, "stock"), 0),
+        promoStockAmount: promSub.reduce((acc, x) => acc + getItemAmount(x, "stock"), 0),
       };
 
-      const pyNormal = summary?.top10NormalByDivision?.[dk]?.[top10Tab];
-      const pyPromo = summary?.top10PromoByDivision?.[dk]?.[top10Tab];
-      normalByDiv[dk] = Array.isArray(pyNormal) ? pyNormal : buildRankedTop10(normSub, top10Tab);
-      promoByDiv[dk] = Array.isArray(pyPromo) ? pyPromo : buildRankedTop10(promSub, top10Tab);
+      const pyNormal =
+        top10Metric === "AMOUNT"
+          ? summary?.top10NormalByDivisionAmount?.[dk]?.[top10Tab]
+          : summary?.top10NormalByDivision?.[dk]?.[top10Tab];
+      const pyPromo =
+        top10Metric === "AMOUNT"
+          ? summary?.top10PromoByDivisionAmount?.[dk]?.[top10Tab]
+          : summary?.top10PromoByDivision?.[dk]?.[top10Tab];
+      normalByDiv[dk] = Array.isArray(pyNormal) ? pyNormal : buildRankedTop10(normSub, top10Tab, top10Metric);
+      promoByDiv[dk] = Array.isArray(pyPromo) ? pyPromo : buildRankedTop10(promSub, top10Tab, top10Metric);
     }
 
     return { normalByDiv, promoByDiv, countsByDiv };
-  }, [summary, top10Tab]);
+  }, [summary, top10Tab, top10Metric]);
 
   const filteredArticles: ArticleMovementItem[] = useMemo(() => {
     const raw: ArticleMovementItem[] = summary?.articles || [];
@@ -1124,7 +1223,8 @@ export default function PergerakanStokDashboardPage() {
           const list = useFallbackHighest
             ? buildRankedTop10Skus(
                 allHydratedSkus.filter((s) => s.division === cfg.key && !isPromoPriceItem(s)),
-                "top10HighestStock"
+                "top10HighestStock",
+                top10Metric
               )
             : segmentedTop10Skus.normalByDiv[cfg.key] || [];
           return {
@@ -1145,6 +1245,7 @@ export default function PergerakanStokDashboardPage() {
               currentStock: Number(it.currentStock || 0),
               weekOut: Number(it.weekOut || 0),
               weekIn: Number(it.weekIn || 0),
+              weekOutAmount: getItemAmount(it, "out"),
             })),
           };
         }
@@ -1152,7 +1253,8 @@ export default function PergerakanStokDashboardPage() {
         const list = useFallbackHighest
           ? buildRankedTop10(
               rawArts.filter((a) => a.division === cfg.key && !isPromoPriceItem(a)),
-              "top10HighestStock"
+              "top10HighestStock",
+              top10Metric
             )
           : segmentedTop10.normalByDiv[cfg.key] || [];
         return {
@@ -1171,6 +1273,7 @@ export default function PergerakanStokDashboardPage() {
             currentStock: Number(it.currentStock || 0),
             weekOut: Number(it.weekOut || 0),
             weekIn: Number(it.weekIn || 0),
+            weekOutAmount: getItemAmount(it, "out"),
           })),
         };
       });
@@ -1184,6 +1287,8 @@ export default function PergerakanStokDashboardPage() {
       showToast("Menyiapkan foto produk & merakit laporan PDF Top 10 Normal Price...", "info");
       const res = await exportSukoTop10NormalPricePdf({
         levelLabel: top10Level === "SKU" ? "Per SKU (Warna & Size)" : "Per Artikel",
+        metricLabel:
+          top10Metric === "AMOUNT" ? "Urut By Amount (Rp Tertinggi)" : "Urut By Qty (Pcs Terbanyak)",
         tabTitle: top10ModeTitle[effectiveTab],
         baseDateLabel: formatWibDateTime(kpis?.baseCapturedAt),
         liveDateLabel: formatWibDateTime(lastLiveTimestamp),
@@ -1212,32 +1317,70 @@ export default function PergerakanStokDashboardPage() {
     top10In: "Top 10 Barang Masuk / Restock Terbanyak",
   };
 
-  const renderMetricBadge = (item: { weekOut: number; weekIn: number; currentStock: number }) => {
+  const renderMetricBadge = (item: {
+    weekOut: number;
+    weekIn: number;
+    currentStock: number;
+    hargaNormal?: number | null;
+    hargaPromo?: number | null;
+    effectivePrice?: number | null;
+    isPromo?: boolean;
+    weekOutAmount?: number;
+    weekInAmount?: number;
+    currentStockAmount?: number;
+  }) => {
+    const outAmt = getItemAmount(item, "out");
+    const inAmt = getItemAmount(item, "in");
+    const stockAmt = getItemAmount(item, "stock");
+    const isAmountFirst = top10Metric === "AMOUNT";
+
     if (top10Tab === "top10Out") {
       return (
-        <span className="px-2.5 py-1 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 font-black text-xs tabular-nums">
-          -{formatNumber(item.weekOut)} pcs
-        </span>
+        <div className="px-2.5 py-1 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-right tabular-nums leading-tight">
+          <p className="font-black text-xs">
+            {isAmountFirst ? `-${formatRupiah(outAmt)}` : `-${formatNumber(item.weekOut)} pcs`}
+          </p>
+          <p className="text-[10px] font-bold text-rose-600/90 mt-0.5">
+            {isAmountFirst ? `Qty: -${formatNumber(item.weekOut)} pcs` : formatRupiah(outAmt)}
+          </p>
+        </div>
       );
     }
     if (top10Tab === "top10In") {
       return (
-        <span className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 font-black text-xs tabular-nums">
-          +{formatNumber(item.weekIn)} pcs
-        </span>
+        <div className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 text-right tabular-nums leading-tight">
+          <p className="font-black text-xs">
+            {isAmountFirst ? `+${formatRupiah(inAmt)}` : `+${formatNumber(item.weekIn)} pcs`}
+          </p>
+          <p className="text-[10px] font-bold text-emerald-600/90 mt-0.5">
+            {isAmountFirst ? `Qty: +${formatNumber(item.weekIn)} pcs` : formatRupiah(inAmt)}
+          </p>
+        </div>
       );
     }
     if (top10Tab === "top10Critical") {
       return (
-        <span className="px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 font-black text-xs tabular-nums">
-          Sisa {formatNumber(item.currentStock)}
-        </span>
+        <div className="px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-right tabular-nums leading-tight">
+          <p className="font-black text-xs">
+            {isAmountFirst ? `-${formatRupiah(outAmt)}` : `Sisa ${formatNumber(item.currentStock)} pcs`}
+          </p>
+          <p className="text-[10px] font-bold text-amber-700/90 mt-0.5">
+            {isAmountFirst
+              ? `Sisa ${formatNumber(item.currentStock)} pcs • -${formatNumber(item.weekOut)}`
+              : formatRupiah(stockAmt)}
+          </p>
+        </div>
       );
     }
     return (
-      <span className="px-2.5 py-1 rounded-lg bg-slate-900 text-white font-black text-xs tabular-nums">
-        {formatNumber(item.currentStock)} pcs
-      </span>
+      <div className="px-2.5 py-1 rounded-lg bg-slate-900 text-white text-right tabular-nums leading-tight">
+        <p className="font-black text-xs">
+          {isAmountFirst ? formatRupiah(stockAmt) : `${formatNumber(item.currentStock)} pcs`}
+        </p>
+        <p className="text-[10px] font-semibold text-slate-300 mt-0.5">
+          {isAmountFirst ? `Stok: ${formatNumber(item.currentStock)} pcs` : formatRupiah(stockAmt)}
+        </p>
+      </div>
     );
   };
 
@@ -2001,15 +2144,43 @@ export default function PergerakanStokDashboardPage() {
                   <div>
                     <h2 className="text-base font-black text-slate-900">
                       Papan Top 10 Divisi SUKO — {top10ModeTitle[top10Tab]}
+                      <span className="ml-2 inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-50 text-emerald-700 border border-emerald-200 align-middle">
+                        {top10Metric === "AMOUNT" ? "Ranking: By Amount (Rp)" : "Ranking: By Qty (Pcs)"}
+                      </span>
                     </h2>
                     <p className="text-xs text-slate-500">
-                      Klik produk mana pun untuk membuka <strong>Bukti Validasi Per-Warna, Size &amp; Kode SKU</strong>
+                      Klik produk mana pun untuk membuka <strong>Bukti Validasi Per-Warna, Size &amp; Kode SKU</strong> • Filter <strong>By Amount / By Qty</strong> tetap menampilkan keduanya
                     </p>
                   </div>
                 </div>
 
                 {/* Pilihan Kategori Top 10 */}
                 <div className="flex flex-wrap items-center gap-1.5">
+                  {/* Switcher Ranking #1-10: By Amount (Rp) vs By Qty (Pcs) */}
+                  <div className="flex items-center bg-slate-100 border border-slate-200 rounded-xl p-0.5 mr-1">
+                    <button
+                      type="button"
+                      onClick={() => setTop10Metric("AMOUNT")}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
+                        top10Metric === "AMOUNT"
+                          ? "bg-emerald-600 text-white shadow-2xs"
+                          : "text-slate-600 hover:bg-white"
+                      }`}
+                    >
+                      💰 By Amount (Rp)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTop10Metric("QTY")}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
+                        top10Metric === "QTY"
+                          ? "bg-slate-900 text-white shadow-2xs"
+                          : "text-slate-600 hover:bg-white"
+                      }`}
+                    >
+                      📦 By Qty (Pcs)
+                    </button>
+                  </div>
                   {(
                     [
                       { k: "top10Out", label: "🔥 Top 10 Keluar" },
@@ -2204,6 +2375,10 @@ export default function PergerakanStokDashboardPage() {
                       promoStock: 0,
                       normalOut: 0,
                       promoOut: 0,
+                      normalOutAmount: 0,
+                      promoOutAmount: 0,
+                      normalStockAmount: 0,
+                      promoStockAmount: 0,
                     };
 
                     return (
@@ -2236,8 +2411,8 @@ export default function PergerakanStokDashboardPage() {
                               </h3>
                               <p className="text-[11px] text-slate-600">
                                 {isPromoSeg
-                                  ? `${formatNumber(segTotals.promoArticles)} Artikel Promo • Stok Live ${formatNumber(segTotals.promoStock)} pcs • Keluar -${formatNumber(segTotals.promoOut)} pcs`
-                                  : `${formatNumber(segTotals.normalArticles)} Artikel Harga Normal • Stok Live ${formatNumber(segTotals.normalStock)} pcs • Keluar -${formatNumber(segTotals.normalOut)} pcs`}
+                                  ? `${formatNumber(segTotals.promoArticles)} Artikel Promo • Keluar -${formatNumber(segTotals.promoOut)} pcs (${formatRupiah(segTotals.promoOutAmount)}) • Stok ${formatNumber(segTotals.promoStock)} pcs`
+                                  : `${formatNumber(segTotals.normalArticles)} Artikel Normal • Keluar -${formatNumber(segTotals.normalOut)} pcs (${formatRupiah(segTotals.normalOutAmount)}) • Stok ${formatNumber(segTotals.normalStock)} pcs`}
                               </p>
                             </div>
                           </div>
@@ -2289,6 +2464,10 @@ export default function PergerakanStokDashboardPage() {
                               promoStock: 0,
                               normalOut: 0,
                               promoOut: 0,
+                              normalOutAmount: 0,
+                              promoOutAmount: 0,
+                              normalStockAmount: 0,
+                              promoStockAmount: 0,
                             };
                             const divList: ArticleMovementItem[] = isPromoSeg
                               ? segmentedTop10.promoByDiv[cfg.key] || []
@@ -2324,8 +2503,8 @@ export default function PergerakanStokDashboardPage() {
                                     </div>
                                     <p className="text-[11px] text-white/85 mt-0.5">
                                       {isPromoSeg
-                                        ? `${formatNumber(divCnt.promoArticles)} Art Promo • Live ${formatNumber(divCnt.promoStock)} pcs • Keluar -${formatNumber(divCnt.promoOut)}`
-                                        : `${formatNumber(divCnt.normalArticles)} Art Normal • Live ${formatNumber(divCnt.normalStock)} pcs • Keluar -${formatNumber(divCnt.normalOut)}`}
+                                        ? `${formatNumber(divCnt.promoArticles)} Art Promo • Keluar -${formatNumber(divCnt.promoOut)} pcs (${formatRupiah(divCnt.promoOutAmount)})`
+                                        : `${formatNumber(divCnt.normalArticles)} Art Normal • Keluar -${formatNumber(divCnt.normalOut)} pcs (${formatRupiah(divCnt.normalOutAmount)})`}
                                     </p>
                                   </div>
                                   <button

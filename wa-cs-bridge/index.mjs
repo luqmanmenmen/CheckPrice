@@ -56,7 +56,16 @@ const CLI_PAIR_MODE =
 
 const AUTH_DIR = path.resolve(process.env.WA_AUTH_DIR || "./auth_info");
 const HEALTH_PORT = Number(process.env.PORT || process.env.WA_BRIDGE_HEALTH_PORT || 0);
-const BRIDGE_VERSION = "v2.6-autoshare-onoff-clean";
+const IS_CLOUD_HOST = Boolean(
+  process.env.SPACE_ID ||
+    process.env.FLY_APP_NAME ||
+    process.env.VERCEL_DEPLOYMENT_ID ||
+    process.env.RENDER ||
+    process.env.KOYEB_APP_NAME
+);
+const BRIDGE_VERSION = IS_CLOUD_HOST
+  ? "v2.7-cloud-24x7"
+  : "v2.7-local-bridge";
 const logger = pino({ level: "warn" });
 const startUnixSec = Math.floor(Date.now() / 1000);
 
@@ -1058,7 +1067,9 @@ async function startSocket() {
         connected: true,
         phone: mePhone,
         clearPairingCode: true,
-        statusMessage: `WhatsApp +${mePhone} aktif tersambung (${BRIDGE_VERSION})!`,
+        statusMessage: IS_CLOUD_HOST
+          ? `Cloud 24/7 aktif — WhatsApp +${mePhone} tersambung tanpa perlu PC!`
+          : `WhatsApp +${mePhone} aktif tersambung (${BRIDGE_VERSION})!`,
       });
       scheduleAuthCloudBackup(true);
 
@@ -1091,6 +1102,22 @@ async function startSocket() {
       isConnected = false;
       const statusCode = lastDisconnect?.error?.output?.statusCode;
       const isLoggedOut = statusCode === DisconnectReason.loggedOut;
+      const isReplaced = statusCode === DisconnectReason.connectionReplaced || statusCode === 440;
+
+      if (isReplaced) {
+        console.log(
+          "ℹ️ [CONNECTION REPLACED 440] Sesi diambil alih oleh instance Cloud lain — instance ini menepi agar tidak perang socket."
+        );
+        if (!IS_CLOUD_HOST) {
+          // Jangan tulis connected=false menimpa status Cloud yang baru saja terhubung
+          return;
+        }
+        setTimeout(() => {
+          if (currentSock === sock) startSocket();
+        }, 45_000);
+        return;
+      }
+
       console.log(
         `⚠️ Koneksi terputus (code ${statusCode || "?"}). ${
           isLoggedOut
@@ -1620,7 +1647,30 @@ function startUpcomingPromoAutoLauncher() {
 
 if (HEALTH_PORT > 0) {
   const srv = http.createServer(async (req, res) => {
-    if (req.url === "/sync-admin-session" && currentSock && isConnected) {
+    const reqUrl = String(req.url || "/").split("?")[0];
+    if (reqUrl === "/wake") {
+      const st = await syncBridgeState().catch(() => null);
+      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+      res.end(
+        JSON.stringify({
+          ok: true,
+          woken: true,
+          cloudHost: IS_CLOUD_HOST,
+          connected: isConnected,
+          bridgeVersion: BRIDGE_VERSION,
+          uptimeSec: Math.floor(Date.now() / 1000) - startUnixSec,
+          bridgeOnline: Boolean(st?.bridgeOnline ?? true),
+        })
+      );
+      return;
+    }
+    if (reqUrl === "/sync-admin-session" && currentSock && isConnected) {
+      const provided = String(req.headers["x-wa-cs-secret"] || "").trim();
+      if (API_SECRET && provided !== API_SECRET) {
+        res.writeHead(401, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ ok: false, error: "Unauthorized" }));
+        return;
+      }
       try {
         const adminPn = `${DEFAULT_ADMIN_PHONE}@s.whatsapp.net`;
         if (typeof currentSock.assertSessions === "function") {
@@ -1645,6 +1695,8 @@ if (HEALTH_PORT > 0) {
     const body = JSON.stringify({
       ok: true,
       service: "suko-wa-cs-bridge",
+      cloudHost: IS_CLOUD_HOST,
+      bridgeVersion: BRIDGE_VERSION,
       connected: isConnected,
       uptimeSec: Math.floor(Date.now() / 1000) - startUnixSec,
     });

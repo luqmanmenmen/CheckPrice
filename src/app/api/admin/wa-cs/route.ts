@@ -1,8 +1,65 @@
 import { NextRequest, NextResponse } from "next/server";
 import { verifyToken } from "@/lib/auth";
+import { readTursoStorageJson } from "@/lib/tursoStorage";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
+
+interface CloudBridgeMeta {
+  wakeUrl?: string;
+  restartUrl?: string;
+  token?: string;
+}
+
+async function wakeCloudWaBridge(forceRestart = false): Promise<{
+  attempted: boolean;
+  woken?: boolean;
+  stage?: string;
+  error?: string;
+}> {
+  try {
+    const meta =
+      (await readTursoStorageJson<CloudBridgeMeta>("secrets/cloud-wa-bridge.json").catch(() => null)) || {};
+    const wakeUrl = String(meta.wakeUrl || process.env.WA_BRIDGE_WAKE_URL || "")
+      .trim()
+      .replace(/\/+$/, "");
+    const restartUrl = String(meta.restartUrl || process.env.WA_BRIDGE_RESTART_URL || "").trim();
+    const token = String(meta.token || process.env.WA_BRIDGE_WAKE_TOKEN || "").trim();
+
+    if (!wakeUrl && !restartUrl) {
+      return { attempted: false };
+    }
+
+    const headers: Record<string, string> = { Accept: "application/json" };
+    if (token) headers.Authorization = `Bearer ${token}`;
+
+    if (wakeUrl) {
+      const target = wakeUrl.endsWith("/wake") || wakeUrl.endsWith("/health") ? wakeUrl : `${wakeUrl}/wake`;
+      const wakeRes = await fetch(target, {
+        headers,
+        cache: "no-store",
+        signal: AbortSignal.timeout(5500),
+      }).catch(() => null);
+      if (wakeRes?.ok) {
+        return { attempted: true, woken: true, stage: "RUNNING" };
+      }
+    }
+
+    if (forceRestart && restartUrl) {
+      const rstRes = await fetch(restartUrl, {
+        method: "POST",
+        headers,
+        cache: "no-store",
+        signal: AbortSignal.timeout(5500),
+      }).catch(() => null);
+      return { attempted: true, woken: Boolean(rstRes?.ok), stage: rstRes?.ok ? "STARTING" : "UNREACHABLE" };
+    }
+
+    return { attempted: true, woken: false, stage: "OFFLINE" };
+  } catch (err: any) {
+    return { attempted: true, woken: false, error: err?.message || "Wake error" };
+  }
+}
 
 function normalizeOrigin(raw: string): string {
   const clean = raw.trim().replace(/\/+$/, "");
@@ -85,6 +142,10 @@ export async function GET(req: NextRequest) {
       action: "get-config",
       includeLogs: true,
     });
+    if (data?.success && !data?.bridge?.bridgeOnline) {
+      const wake = await wakeCloudWaBridge(false);
+      if (wake.attempted) data.cloudWake = wake;
+    }
     return NextResponse.json(data, { status: status >= 200 && status < 600 ? status : 200 });
   } catch (err: any) {
     return NextResponse.json(
@@ -104,6 +165,7 @@ export async function POST(req: NextRequest) {
       "get-config",
       "save-config",
       "toggle",
+      "wake-bridge",
       "upsert-group",
       "remove-group",
       "clear-logs",
@@ -122,6 +184,13 @@ export async function POST(req: NextRequest) {
     if (!allowedActions.has(action)) {
       return NextResponse.json({ success: false, error: "Action tidak dikenali" }, { status: 400 });
     }
+
+    if (action === "wake-bridge") {
+      const wake = await wakeCloudWaBridge(Boolean(body?.forceRestart));
+      const { status, data } = await callPythonWaCs(req, { action: "get-config", includeLogs: false }, 12000);
+      return NextResponse.json({ ...data, cloudWake: wake }, { status: status >= 200 && status < 600 ? status : 200 });
+    }
+
     const timeoutMs =
       action === "auto-share-generate-plan" ||
       action === "auto-share-prepare-tomorrow" ||
@@ -131,6 +200,22 @@ export async function POST(req: NextRequest) {
         ? 22000
         : 12000;
     const { status, data } = await callPythonWaCs(req, body, timeoutMs);
+
+    // Saat user menekan AKTIF / Nyalakan Share / Buat Kode Pairing / Trigger Share di Web Dashboard:
+    // otomatis bangunkan Cloud Bridge 24/7 tanpa perlu buka PC atau Antigravity!
+    const shouldWake =
+      (action === "toggle" && body?.enabled !== false) ||
+      (action === "save-config" && Boolean(body?.config?.enabled || body?.config?.autoShareEnabled)) ||
+      action === "request-pairing" ||
+      action === "auto-share-trigger-now" ||
+      action === "request-group-scan";
+    if (shouldWake) {
+      const wake = await wakeCloudWaBridge(false);
+      if (wake.attempted && data && typeof data === "object") {
+        data.cloudWake = wake;
+      }
+    }
+
     return NextResponse.json(data, { status: status >= 200 && status < 600 ? status : 200 });
   } catch (err: any) {
     return NextResponse.json(
