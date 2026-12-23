@@ -795,6 +795,41 @@ export default function PergerakanStokDashboardPage() {
     }
   };
 
+  const handleSwitchPromoSession = async (targetSession: "prev" | "current") => {
+    if (dispatching) return;
+    setDispatching(true);
+    try {
+      const res = await fetch("/api/admin/stock-movement", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "switch-promo-session",
+          promoSession: targetSession,
+          rebuildOnly: true,
+          mode: pingMode,
+          workers: workerCount,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setLiveStatus(data.liveStatus || null);
+        showToast(
+          data.message ||
+            (targetSession === "prev"
+              ? "Memproses ulang Top 10 menggunakan harga Sesi Week Kemarin..."
+              : "Memproses ulang Top 10 menggunakan harga Promo Hari Ini..."),
+          "success"
+        );
+      } else {
+        showToast(data.error || "Gagal mengganti acuan sesi promo.", "error");
+      }
+    } catch {
+      showToast("Koneksi gagal saat mengganti sesi promo.", "error");
+    } finally {
+      setDispatching(false);
+    }
+  };
+
   const kpis = summary?.kpis;
   const divisions: DivisionSummary[] = summary?.divisions || [];
   const weeklyArchive: any[] = summary?.weeklyArchive || [];
@@ -1285,11 +1320,17 @@ export default function PergerakanStokDashboardPage() {
       }
 
       showToast("Menyiapkan foto produk & merakit laporan PDF Top 10 Normal Price...", "info");
+      const kpiMeta = (summary as any)?.kpis;
+      const promoSessionLabel =
+        kpiMeta?.promoSessionMode === "PREVIOUS_WEEK"
+          ? `Sesi Week Kemarin (${kpiMeta?.excelPromoPeriod || "Minggu Lalu"})`
+          : `Sesi Aktif (${kpiMeta?.excelPromoPeriod || "Terbaru"})`;
       const res = await exportSukoTop10NormalPricePdf({
         levelLabel: top10Level === "SKU" ? "Per SKU (Warna & Size)" : "Per Artikel",
         metricLabel:
           top10Metric === "AMOUNT" ? "Urut By Amount (Rp Tertinggi)" : "Urut By Qty (Pcs Terbanyak)",
         tabTitle: top10ModeTitle[effectiveTab],
+        promoSessionLabel,
         baseDateLabel: formatWibDateTime(kpis?.baseCapturedAt),
         liveDateLabel: formatWibDateTime(lastLiveTimestamp),
         scopeLabel: activeDivStats?.label || "Semua 5 Divisi SUKO",
@@ -2054,7 +2095,49 @@ export default function PergerakanStokDashboardPage() {
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 text-[11px] font-bold text-slate-600 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold text-slate-600 shrink-0">
+                <span
+                  title={`Sumber arsip sesi promo: ${(summary as any)?.kpis?.promoSourceFolder || "File Promo Aktif"}`}
+                  className={`px-2.5 py-1 rounded-lg border font-semibold flex items-center gap-1.5 ${
+                    (summary as any)?.kpis?.promoSessionMode === "PREVIOUS_WEEK"
+                      ? "bg-indigo-50 text-indigo-800 border-indigo-200"
+                      : "bg-emerald-50 text-emerald-800 border-emerald-200"
+                  }`}
+                >
+                  <span>
+                    📅 Acuan Promo:{" "}
+                    {(summary as any)?.kpis?.promoSessionMode === "PREVIOUS_WEEK"
+                      ? "Sesi Week Kemarin"
+                      : "Sesi Aktif"}{" "}
+                    ({(summary as any)?.kpis?.excelPromoPeriod || "Minggu Berjalan"})
+                  </span>
+                </span>
+                {((summary as any)?.kpis?.promoSessionMode === "PREVIOUS_WEEK" ||
+                  ((summary as any)?.kpis?.availablePromoSessions?.length || 0) > 1) && (
+                  <button
+                    type="button"
+                    disabled={dispatching}
+                    onClick={() =>
+                      handleSwitchPromoSession(
+                        (summary as any)?.kpis?.promoSessionMode === "PREVIOUS_WEEK"
+                          ? "current"
+                          : "prev"
+                      )
+                    }
+                    className="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 font-bold transition disabled:opacity-50"
+                    title={
+                      (summary as any)?.kpis?.promoSessionMode === "PREVIOUS_WEEK"
+                        ? "Beralih menghitung Top 10 memakai harga normal & promo file terbaru hari ini"
+                        : "Kembalikan perhitungan Top 10 ke arsip file harga normal & promo Week Kemarin"
+                    }
+                  >
+                    {dispatching
+                      ? "Memproses..."
+                      : (summary as any)?.kpis?.promoSessionMode === "PREVIOUS_WEEK"
+                      ? "Pakai Promo Hari Ini"
+                      : "Ikuti Week Kemarin"}
+                  </button>
+                )}
                 <span className="px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200 font-mono">
                   Cakupan Server: {telemetry?.coveragePct || 100}% ({formatNumber(telemetry?.activeVerifiedSkus || telemetry?.pingedSkus || kpis?.totalSukoSkus)} SKU Aktif)
                 </span>
@@ -2443,10 +2526,16 @@ export default function PergerakanStokDashboardPage() {
                             </span>
                             {(summary as any)?.kpis?.promoClassificationSource === "EXCEL_PROMO" && (
                               <span
-                                title={`Klasifikasi Normal vs Promo mengacu 100% pada File Promo Excel (${(summary as any)?.kpis?.excelPromoPeriod || "Minggu Aktif"})`}
-                                className="px-2.5 py-1 rounded-full text-[10px] font-black bg-emerald-50 text-emerald-700 border border-emerald-200"
+                                title={`Klasifikasi Normal vs Promo mengacu 100% pada arsip File Promo Excel (${(summary as any)?.kpis?.excelPromoPeriod || "Minggu Aktif"})`}
+                                className={`px-2.5 py-1 rounded-full text-[10px] font-black border ${
+                                  (summary as any)?.kpis?.promoSessionMode === "PREVIOUS_WEEK"
+                                    ? "bg-indigo-50 text-indigo-700 border-indigo-200"
+                                    : "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                }`}
                               >
-                                Acuan File Promo Excel
+                                {(summary as any)?.kpis?.promoSessionMode === "PREVIOUS_WEEK"
+                                  ? "Sesi Week Kemarin"
+                                  : "Acuan File Promo Excel"}
                                 {(summary as any)?.kpis?.excelPromoPeriod
                                   ? ` • ${(summary as any).kpis.excelPromoPeriod}`
                                   : ""}

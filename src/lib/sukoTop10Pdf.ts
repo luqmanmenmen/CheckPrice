@@ -36,6 +36,7 @@ export interface PdfDivisionSectionInput {
 export interface ExportTop10NormalPdfOptions {
   levelLabel: string; // "Per Artikel" | "Per SKU (Warna & Size)"
   metricLabel?: string; // "Urut By Amount (Rp Tertinggi)" | "Urut By Qty (Pcs Terbanyak)"
+  promoSessionLabel?: string; // e.g. "Sesi Week Kemarin (2026-12-17 s/d 2026-12-23)"
   tabTitle: string;
   baseDateLabel: string;
   liveDateLabel: string;
@@ -180,7 +181,7 @@ export async function exportSukoTop10NormalPricePdf(
     17.5
   );
   doc.text(
-    `Periode Mingguan: Base ${opts.baseDateLabel}  →  Live ${opts.liveDateLabel}  •  Dicetak: ${new Date().toLocaleString("id-ID")} WIB`,
+    `Periode Mingguan: Base ${opts.baseDateLabel}  →  Live ${opts.liveDateLabel}${opts.promoSessionLabel ? `  •  Acuan Promo: ${opts.promoSessionLabel}` : ""}  •  Dicetak: ${new Date().toLocaleString("id-ID")} WIB`,
     marginX,
     23.5
   );

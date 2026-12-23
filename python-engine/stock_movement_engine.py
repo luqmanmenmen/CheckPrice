@@ -857,19 +857,257 @@ def _publish_live_status(payload: Dict[str, Any]) -> None:
         pass
 
 
-def load_suko_inventory_from_turso() -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+def _compute_mds_sku8_local(sku7: str) -> str:
+    if len(sku7) == 7 and sku7.isdigit():
+        weights = [1, 2, 1, 2, 1, 2, 1]
+        s = sum(int(sku7[idx]) * weights[idx] for idx in range(7))
+        return f"{sku7}{(10 - (s % 10)) % 10}"
+    return sku7
+
+
+def _iso_to_wib_date(iso_str: Optional[str]) -> Optional[str]:
+    raw = str(iso_str or "").strip()
+    if not raw:
+        return None
+    try:
+        if raw.endswith("Z"):
+            raw = raw[:-1] + "+00:00"
+        dt = datetime.fromisoformat(raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return (dt + timedelta(hours=7)).strftime("%Y-%m-%d")
+    except Exception:
+        if len(raw) >= 10 and re.match(r"^\d{4}-\d{2}-\d{2}$", raw[:10]):
+            return raw[:10]
+        return None
+
+
+def _list_promo_session_folders_from_storage() -> List[Dict[str, Any]]:
     """
-    Muat 100% khusus SKU SUKO valid dari Turso Cloud + BarcodeAlias + Lapisan `ExcelPromo` Aktif
+    Memindai seluruh folder `PROMO/<folder>` di Turso Storage dan mengekstrak
+    rentang tanggal resmi dari nama berkas Excel di dalamnya.
+    """
+    from run_promo_sync import extract_folder_date_info
+
+    conn = connect_turso(timeout=45)
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            "SELECT path, updatedAt FROM \"StorageObject\" WHERE path LIKE 'PROMO/%' ORDER BY updatedAt DESC"
+        )
+        rows = cur.fetchall()
+    finally:
+        cur.close()
+        conn.close()
+
+    folders_map: Dict[str, Dict[str, Any]] = {}
+    for p_raw, upd in rows:
+        p = str(p_raw or "").strip()
+        parts = p.split("/")
+        if len(parts) < 3:
+            continue
+        fld = parts[1]
+        fname = "/".join(parts[2:])
+        if not fname.lower().endswith((".xlsx", ".xls", ".csv", ".xlsm", ".xlsb")):
+            continue
+        info = folders_map.get(fld)
+        if not info:
+            info = {
+                "folder": fld,
+                "isUpcoming": any(k in fld.upper() for k in ("UPCOMING", "DRAFT", "NEXT", "POP")),
+                "files": [],
+                "starts": [],
+                "ends": [],
+                "latestUpdated": str(upd or ""),
+            }
+            folders_map[fld] = info
+        info["files"].append({"name": fname, "path": p})
+        _, fs, fe = extract_folder_date_info(fname)
+        if fs:
+            info["starts"].append(fs)
+        if fe:
+            info["ends"].append(fe)
+
+    result: List[Dict[str, Any]] = []
+    for fld, info in folders_map.items():
+        if not info["starts"] or not info["ends"]:
+            _, fs, fe = extract_folder_date_info(fld)
+            if fs and fe:
+                info["starts"].append(fs)
+                info["ends"].append(fe)
+        if not info["starts"] or not info["ends"]:
+            continue
+        s_iso = min(info["starts"])
+        e_iso = max(info["ends"])
+        # Abaikan folder campuran dengan span tidak wajar (> 45 hari) kecuali promo 3 minggu (21 hari)
+        try:
+            span_days = (datetime.strptime(e_iso, "%Y-%m-%d") - datetime.strptime(s_iso, "%Y-%m-%d")).days
+            if span_days > 45:
+                continue
+        except Exception:
+            pass
+        result.append({
+            "folder": fld,
+            "startDate": s_iso,
+            "endDate": e_iso,
+            "fileCount": len(info["files"]),
+            "files": info["files"],
+            "isUpcoming": info["isUpcoming"],
+            "latestUpdated": info["latestUpdated"],
+        })
+
+    result.sort(
+        key=lambda x: (
+            0 if not x["isUpcoming"] else 1,
+            -x["fileCount"],
+            x["latestUpdated"],
+        ),
+        reverse=False,
+    )
+    return result
+
+
+def _load_or_build_folder_promo_snapshot(
+    folder_info: Dict[str, Any],
+    sku_set: set,
+    barcode_to_sku: Dict[str, str],
+) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, int]]:
+    """
+    Memuat snapshot Excel promo & harga normal dari folder `PROMO/<folder>` di Turso Storage.
+    Hasil di-cache ke `analytics/excel-promo-snapshot-<folder>.json` supaya rebuild berikutnya <0.2s.
+    """
+    folder_name = folder_info["folder"]
+    safe_fld = re.sub(r"[^A-Za-z0-9._-]+", "_", folder_name)
+    snap_path = f"analytics/excel-promo-snapshot-{safe_fld}.json"
+
+    cached = storage_download_json(snap_path)
+    if (
+        isinstance(cached, dict)
+        and cached.get("folder") == folder_name
+        and int(cached.get("fileCount") or 0) == int(folder_info.get("fileCount") or 0)
+        and isinstance(cached.get("promoBySku"), dict)
+    ):
+        promo_map = cached["promoBySku"]
+        normal_map = {str(k): int(v) for k, v in (cached.get("normalBySku") or {}).items() if int(v or 0) > 0}
+        print(f"📑 [SNAPSHOT PROMO CACHE] {folder_name} ({cached.get('startDate')} s/d {cached.get('endDate')}): {len(promo_map):,} SKU promo, {len(normal_map):,} SKU normal.")
+        return promo_map, normal_map
+
+    from run_promo_sync import _load_parsed_rows_from_source, _normalize_iso_date
+
+    promo_by_sku: Dict[str, Dict[str, Any]] = {}
+    normal_by_sku: Dict[str, int] = {}
+    f_start_def = folder_info.get("startDate")
+    f_end_def = folder_info.get("endDate")
+
+    print(f"📥 [PARSING ARSIP PROMO EXCEL] Membaca {len(folder_info['files'])} file dari PROMO/{folder_name} ({f_start_def} s/d {f_end_def})...")
+    for fobj in folder_info["files"]:
+        fname = fobj["name"]
+        fpath = fobj["path"]
+        try:
+            parsed_rows = _load_parsed_rows_from_source(f"turso://{fpath}", fname)
+        except Exception as err:
+            print(f"  ⚠️ Lewati {fname}: {err}")
+            continue
+
+        for item in (parsed_rows or []):
+            raw_sku = _clean_text(item.get("sku"))
+            raw_bc = _clean_text(item.get("barcode"))
+            cand_skus = []
+            if raw_sku:
+                if raw_sku in sku_set:
+                    cand_skus.append(raw_sku)
+                if len(raw_sku) == 7 and raw_sku.isdigit():
+                    sku8 = _compute_mds_sku8_local(raw_sku)
+                    if sku8 in sku_set:
+                        cand_skus.append(sku8)
+                if raw_sku in barcode_to_sku:
+                    cand_skus.append(barcode_to_sku[raw_sku])
+                if not cand_skus:
+                    cand_skus.append(raw_sku)
+            elif raw_bc and raw_bc in barcode_to_sku:
+                cand_skus.append(barcode_to_sku[raw_bc])
+            else:
+                continue
+
+            norm_p = _sanitize_price(item.get("harga_normal"))
+            is_row_promo = bool(item.get("is_promo"))
+            raw_promo_p = _sanitize_price(item.get("harga_promo")) if is_row_promo else 0
+            eff_promo_p = raw_promo_p if (raw_promo_p > 0 and (norm_p <= 0 or raw_promo_p < norm_p)) else None
+
+            def _is_norm_lbl(v: Any) -> bool:
+                s = _clean_text(v).upper()
+                return s in ("", "NORMAL", "NORMAL PRICE", "HARGA NORMAL", "REGULAR", "REGULAR PRICE", "-", "0", "0%")
+
+            raw_dsk = None if (not is_row_promo or _is_norm_lbl(item.get("diskon"))) else _clean_text(item.get("diskon"))
+            raw_typ = None if (not is_row_promo or _is_norm_lbl(item.get("tipe_diskon"))) else _clean_text(item.get("tipe_diskon"))
+            raw_acr = None if (not is_row_promo or _is_norm_lbl(item.get("acara"))) else _clean_text(item.get("acara"))
+            if is_row_promo and eff_promo_p and not raw_dsk:
+                hp_fmt = f"Rp {eff_promo_p:,}".replace(",", ".")
+                raw_dsk = f"SP {hp_fmt}"
+
+            has_real_promo = bool(eff_promo_p or raw_dsk or raw_typ)
+            f_dt = _normalize_iso_date(item.get("tgl_mulai")) or f_start_def
+            t_dt = _normalize_iso_date(item.get("tgl_akhir")) or f_end_def
+
+            for s_key in dict.fromkeys(cand_skus):
+                if norm_p > 0:
+                    normal_by_sku[s_key] = norm_p
+                if has_real_promo:
+                    promo_by_sku[s_key] = {
+                        "article": _clean_text(item.get("article")).upper(),
+                        "hargaNormal": norm_p,
+                        "hargaPromo": eff_promo_p,
+                        "diskon": raw_dsk,
+                        "discountType": raw_typ,
+                        "acara": raw_acr,
+                        "fromDate": f_dt,
+                        "toDate": t_dt,
+                        "promoFileName": fname,
+                    }
+                else:
+                    # Jika di sheet NORMAL PRICE file yg sama tanpa promo, hapus status promo jika ada
+                    promo_by_sku.pop(s_key, None)
+
+    snap_payload = {
+        "folder": folder_name,
+        "startDate": f_start_def,
+        "endDate": f_end_def,
+        "fileCount": len(folder_info["files"]),
+        "generatedAt": datetime.now(timezone.utc).isoformat(),
+        "promoBySku": promo_by_sku,
+        "normalBySku": normal_by_sku,
+    }
+    try:
+        storage_upload(
+            snap_path,
+            json.dumps(snap_payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8"),
+            content_type="application/json",
+        )
+    except Exception as save_err:
+        print(f"⚠️ Gagal menyimpan cache snapshot promo {snap_path}: {save_err}")
+    print(f"✅ [SNAPSHOT PROMO SIAP] {folder_name}: {len(promo_by_sku):,} SKU promo, {len(normal_by_sku):,} SKU normal.")
+    return promo_by_sku, normal_by_sku
+
+
+def load_suko_inventory_from_turso(
+    promo_session: str = "auto",
+    promo_ref_date_wib: Optional[str] = None,
+) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """
+    Muat 100% khusus SKU SUKO valid dari Turso Cloud + BarcodeAlias + Lapisan `ExcelPromo` Sesuai Sesi Mingguan
     + Konsolidasi Divisi Kanonik Per-Artikel sehingga 1 artikel TIDAK PERNAH terbelah ke 2 divisi berbeda!
 
-    Klasifikasi Normal Price vs Produk Promo MENGACU PADA FILE PROMO EXCEL (`ExcelPromo` aktif WIB):
-    - Jika SKU terdaftar di `ExcelPromo` aktif -> wajib masuk kategori PROMO (tidak boleh masuk Top 10 Normal Price!)
-    - Jika `ExcelPromo` aktif tersedia dan SKU tidak ada di dalamnya -> murni NORMAL PRICE!
+    Pemilihan Sesi Promo Excel (`promo_session`):
+    - "prev"    : Pakai folder Excel promo minggu sebelumnya (< hari ini WIB) agar pas dengan penjualan minggu kemarin.
+    - "current" : Pakai tabel `ExcelPromo` aktif hari ini WIB.
+    - "auto"    : Jika `promo_ref_date_wib < hari ini WIB` (tarikan data minggu kemarin), otomatis ikuti sesi promo
+                  minggu kemarin yang mencakup `promo_ref_date_wib`; jika sudah masuk tarikan minggu baru, ikuti `current`!
     """
     conn = connect_turso(timeout=60)
     cur = conn.cursor()
     alias_by_sku: Dict[str, List[str]] = defaultdict(list)
     excel_promo_by_sku: Dict[str, Dict[str, Any]] = {}
+    excel_normal_by_sku: Dict[str, int] = {}
     today_wib = _today_wib_str()
     try:
         cur.execute(
@@ -884,41 +1122,6 @@ def load_suko_inventory_from_turso() -> Tuple[List[Dict[str, Any]], Dict[str, An
             '''
         )
         rows_raw = cur.fetchall()
-        try:
-            cur.execute(
-                '''
-                SELECT sku, article, hargaNormal, hargaPromo, diskon, discountType,
-                       acara, fromDate, toDate, promoFileName
-                FROM ExcelPromo
-                WHERE (toDate IS NULL OR toDate = '' OR substr(toDate, 1, 10) >= ?)
-                  AND (fromDate IS NULL OR fromDate = '' OR substr(fromDate, 1, 10) <= ?)
-                ''',
-                (today_wib, today_wib),
-            )
-            for er in cur.fetchall():
-                esku = _clean_text(er[0])
-                if not esku:
-                    continue
-                e_norm = _sanitize_price(er[2])
-                e_promo_raw = _sanitize_price(er[3]) if er[3] is not None else 0
-                e_promo = e_promo_raw if (e_promo_raw > 0 and (e_norm <= 0 or e_promo_raw < e_norm)) else None
-                e_diskon = _clean_text(er[4]) or None
-                e_dtype = _clean_text(er[5]) or None
-                if not e_promo and not e_diskon and not e_dtype:
-                    continue
-                excel_promo_by_sku[esku] = {
-                    "article": _clean_text(er[1]).upper(),
-                    "hargaNormal": e_norm,
-                    "hargaPromo": e_promo,
-                    "diskon": e_diskon,
-                    "discountType": e_dtype,
-                    "acara": _clean_text(er[6]) or None,
-                    "fromDate": _clean_text(er[7])[:10] or None,
-                    "toDate": _clean_text(er[8])[:10] or None,
-                    "promoFileName": _clean_text(er[9]) or None,
-                }
-        except Exception as ep_err:
-            print(f"ℹ️ Tabel ExcelPromo tidak tersedia/kosong ({ep_err}), fallback ke kolom Product.")
         try:
             cur.execute(
                 '''
@@ -940,14 +1143,121 @@ def load_suko_inventory_from_turso() -> Tuple[List[Dict[str, Any]], Dict[str, An
         cur.close()
         conn.close()
 
+    sku_set = set()
+    barcode_to_sku: Dict[str, str] = {}
+    for r in rows_raw:
+        s = _clean_text(r[0])
+        b = _clean_text(r[1])
+        if s:
+            sku_set.add(s)
+        if s and b:
+            barcode_to_sku[b] = s
+        for ab in alias_by_sku.get(s, []):
+            if ab and ab not in barcode_to_sku:
+                barcode_to_sku[ab] = s
+
+    # Tentukan daftar sesi promo dari folder PROMO/* di Storage untuk audit & pemilihan sesi historis
+    try:
+        promo_folders = _list_promo_session_folders_from_storage()
+    except Exception as pf_err:
+        print(f"⚠️ Gagal memindai folder PROMO di Storage: {pf_err}")
+        promo_folders = []
+
+    session_mode_req = str(promo_session or "auto").strip().lower()
+    ref_date = str(promo_ref_date_wib or "").strip()[:10] or today_wib
+
+    selected_folder_info: Optional[Dict[str, Any]] = None
+    resolved_session_mode = "CURRENT_WEEK"
+    resolved_session_source_folder: Optional[str] = None
+
+    def _pick_folder_for_date(target_dt: str, prefer_past_only: bool = False) -> Optional[Dict[str, Any]]:
+        matches = [
+            f for f in promo_folders
+            if f["startDate"] <= target_dt <= f["endDate"]
+            and (not prefer_past_only or f["endDate"] < today_wib)
+        ]
+        if matches:
+            matches.sort(key=lambda x: (1 if x["isUpcoming"] else 0, -x["fileCount"], x["endDate"]))
+            return matches[0]
+        if prefer_past_only:
+            past_only = [f for f in promo_folders if f["endDate"] < today_wib]
+            if past_only:
+                past_only.sort(key=lambda x: (x["endDate"], x["fileCount"]), reverse=True)
+                return past_only[0]
+        return None
+
+    if session_mode_req == "prev":
+        selected_folder_info = _pick_folder_for_date(ref_date, prefer_past_only=True)
+        if not selected_folder_info:
+            prev_day = (datetime.strptime(today_wib, "%Y-%m-%d") - timedelta(days=7)).strftime("%Y-%m-%d")
+            selected_folder_info = _pick_folder_for_date(prev_day, prefer_past_only=True)
+    elif session_mode_req == "auto" and ref_date < today_wib:
+        selected_folder_info = _pick_folder_for_date(ref_date, prefer_past_only=False)
+
+    if selected_folder_info:
+        resolved_session_mode = "PREVIOUS_WEEK" if selected_folder_info["endDate"] < today_wib else "HISTORICAL_WEEK"
+        resolved_session_source_folder = f"PROMO/{selected_folder_info['folder']}"
+        excel_promo_by_sku, excel_normal_by_sku = _load_or_build_folder_promo_snapshot(
+            selected_folder_info,
+            sku_set=sku_set,
+            barcode_to_sku=barcode_to_sku,
+        )
+    else:
+        # Mode CURRENT_WEEK: baca lapisan ExcelPromo aktif hari ini dari Turso SQLite
+        conn_ep = connect_turso(timeout=45)
+        cur_ep = conn_ep.cursor()
+        try:
+            cur_ep.execute(
+                '''
+                SELECT sku, article, hargaNormal, hargaPromo, diskon, discountType,
+                       acara, fromDate, toDate, promoFileName
+                FROM ExcelPromo
+                WHERE (toDate IS NULL OR toDate = '' OR substr(toDate, 1, 10) >= ?)
+                  AND (fromDate IS NULL OR fromDate = '' OR substr(fromDate, 1, 10) <= ?)
+                ''',
+                (today_wib, today_wib),
+            )
+            for er in cur_ep.fetchall():
+                esku = _clean_text(er[0])
+                if not esku:
+                    continue
+                e_norm = _sanitize_price(er[2])
+                e_promo_raw = _sanitize_price(er[3]) if er[3] is not None else 0
+                e_promo = e_promo_raw if (e_promo_raw > 0 and (e_norm <= 0 or e_promo_raw < e_norm)) else None
+                e_diskon = _clean_text(er[4]) or None
+                e_dtype = _clean_text(er[5]) or None
+                if e_norm > 0:
+                    excel_normal_by_sku[esku] = e_norm
+                if not e_promo and not e_diskon and not e_dtype:
+                    continue
+                excel_promo_by_sku[esku] = {
+                    "article": _clean_text(er[1]).upper(),
+                    "hargaNormal": e_norm,
+                    "hargaPromo": e_promo,
+                    "diskon": e_diskon,
+                    "discountType": e_dtype,
+                    "acara": _clean_text(er[6]) or None,
+                    "fromDate": _clean_text(er[7])[:10] or None,
+                    "toDate": _clean_text(er[8])[:10] or None,
+                    "promoFileName": _clean_text(er[9]) or None,
+                }
+        except Exception as ep_err:
+            print(f"ℹ️ Tabel ExcelPromo tidak tersedia/kosong ({ep_err}), fallback ke kolom Product.")
+        finally:
+            cur_ep.close()
+            conn_ep.close()
+
     use_excel_truth = len(excel_promo_by_sku) > 0
-    excel_from_dates = [v["fromDate"] for v in excel_promo_by_sku.values() if v.get("fromDate")]
-    excel_to_dates = [v["toDate"] for v in excel_promo_by_sku.values() if v.get("toDate")]
-    excel_period_label = (
-        f"{min(excel_from_dates)} s/d {max(excel_to_dates)}"
-        if (excel_from_dates and excel_to_dates)
-        else None
-    )
+    if selected_folder_info:
+        excel_period_label = f"{selected_folder_info['startDate']} s/d {selected_folder_info['endDate']}"
+    else:
+        excel_from_dates = [v["fromDate"] for v in excel_promo_by_sku.values() if v.get("fromDate")]
+        excel_to_dates = [v["toDate"] for v in excel_promo_by_sku.values() if v.get("toDate")]
+        excel_period_label = (
+            f"{min(excel_from_dates)} s/d {max(excel_to_dates)}"
+            if (excel_from_dates and excel_to_dates)
+            else None
+        )
 
     raw_items: List[Dict[str, Any]] = []
     ignored_junk_count = 0
@@ -959,7 +1269,7 @@ def load_suko_inventory_from_turso() -> Tuple[List[Dict[str, Any]], Dict[str, An
             continue
         art_raw = _clean_text(r[2]).upper()
         art = art_raw if art_raw not in INVALID_ARTICLES else ""
-        base_normal = _sanitize_price(r[9])
+        base_normal = excel_normal_by_sku.get(sku) or _sanitize_price(r[9])
         ep = excel_promo_by_sku.get(sku)
         if use_excel_truth:
             if ep:
@@ -1052,9 +1362,35 @@ def load_suko_inventory_from_turso() -> Tuple[List[Dict[str, Any]], Dict[str, An
         div_arts[final_div].add(key_art)
 
     excel_matched_suko_skus = sum(1 for p in products if p.get("promoSource") == "EXCEL_PROMO")
+    available_sessions = []
+    seen_periods = set()
+    for pf in promo_folders:
+        if pf["fileCount"] < 3:
+            continue
+        pkey = f"{pf['startDate']}__{pf['endDate']}"
+        if pkey in seen_periods:
+            continue
+        seen_periods.add(pkey)
+        available_sessions.append({
+            "folder": pf["folder"],
+            "startDate": pf["startDate"],
+            "endDate": pf["endDate"],
+            "fileCount": pf["fileCount"],
+            "isCurrent": pf["startDate"] <= today_wib <= pf["endDate"],
+            "isSelected": bool(
+                (resolved_session_source_folder == f"PROMO/{pf['folder']}")
+                or (not resolved_session_source_folder and pf["startDate"] <= today_wib <= pf["endDate"])
+            ),
+        })
+
     db_analysis = {
         "brandScope": "SUKO_ONLY",
         "promoClassificationSource": "EXCEL_PROMO" if use_excel_truth else "SERVER_PRODUCT",
+        "promoSessionMode": resolved_session_mode,
+        "promoSessionRequested": session_mode_req,
+        "promoReferenceDateWib": ref_date,
+        "promoSourceFolder": resolved_session_source_folder,
+        "availablePromoSessions": available_sessions[:6],
         "excelPromoActiveSkus": len(excel_promo_by_sku),
         "excelPromoMatchedSukoSkus": excel_matched_suko_skus,
         "excelPromoPeriod": excel_period_label,
@@ -1552,6 +1888,11 @@ def build_weekly_summary_payload(
     kpis = {
         "brandScope": "SUKO",
         "promoClassificationSource": db_analysis.get("promoClassificationSource", "SERVER_PRODUCT"),
+        "promoSessionMode": db_analysis.get("promoSessionMode", "CURRENT_WEEK"),
+        "promoSessionRequested": db_analysis.get("promoSessionRequested", "auto"),
+        "promoReferenceDateWib": db_analysis.get("promoReferenceDateWib", today_wib),
+        "promoSourceFolder": db_analysis.get("promoSourceFolder"),
+        "availablePromoSessions": db_analysis.get("availablePromoSessions", []),
         "excelPromoActiveSkus": db_analysis.get("excelPromoActiveSkus", 0),
         "excelPromoPeriod": db_analysis.get("excelPromoPeriod"),
         "dateWib": today_wib,
@@ -1609,22 +1950,34 @@ def run_stock_movement_engine(
     set_base: bool = False,
     rebuild_only: bool = False,
     max_minutes: int = 25,
+    promo_session: str = "auto",
 ) -> Dict[str, Any]:
     t0 = time.time()
     today_wib = _today_wib_str()
     workers = max(4, min(64, int(workers)))
     mode = "per-sku" if str(mode).strip().lower() in ("per-sku", "persku", "strict") else "hybrid"
+    promo_session = str(promo_session or "auto").strip().lower()
+    if promo_session not in ("auto", "prev", "current"):
+        promo_session = "auto"
     started_iso = datetime.now(timezone.utc).isoformat()
 
     action_label = "SET BASE DATA QTY MINGGUAN (TITIK NOL)" if set_base else "TARIK DATA MINGGUAN & HITUNG PERGERAKAN"
     print("=" * 80)
-    print(f"🚀 [SUKO WEEKLY STOCK ENGINE v2 — {workers} WORKER | {action_label} | MODE: {mode.upper()}]")
+    print(f"🚀 [SUKO WEEKLY STOCK ENGINE v2 — {workers} WORKER | {action_label} | MODE: {mode.upper()} | PROMO: {promo_session.upper()}]")
     print(f"📅 Tanggal WIB: {today_wib} | Khusus SUKO: Men Casual, Ladies Casual, SUKO GO, Kids Girl, Kids Boy")
     print("=" * 80)
 
     try:
         if not is_turso_configured():
             raise RuntimeError("TURSO_DATABASE_URL / TURSO_AUTH_TOKEN belum dikonfigurasi.")
+
+        existing_baseline, baseline_source = load_baseline_with_self_heal()
+        print(f"🛡️ [BASELINE GUARD] Status sumber Base Data: {baseline_source}")
+
+        last_cmp_wib = _iso_to_wib_date(existing_baseline.get("lastComparedAt"))
+        base_dt_wib = _iso_to_wib_date(existing_baseline.get("baseDateWib"))
+        # Jika mengunci Base Baru hari ini -> pakai promo hari ini; selain itu ikuti tanggal penjualan terakhir
+        promo_ref_date_wib = today_wib if set_base else (last_cmp_wib or base_dt_wib or today_wib)
 
         _publish_live_status({
             "status": "running",
@@ -1636,12 +1989,16 @@ def run_stock_movement_engine(
             "totalSkus": 0,
             "changedSkus": 0,
             "speedPerSec": 0,
-            "stageLabel": "Menganalisis seluruh artikel & SKU SUKO di database...",
+            "stageLabel": "Menganalisis seluruh artikel, SKU SUKO, & sesi promo Excel di database...",
             "startedAt": started_iso,
             "updatedAt": started_iso,
         })
 
-        products, db_analysis = load_suko_inventory_from_turso()
+        products, db_analysis = load_suko_inventory_from_turso(
+            promo_session=promo_session,
+            promo_ref_date_wib=promo_ref_date_wib,
+        )
+        print(f"🏷️ [SESI ACUAN PROMO] Mode={db_analysis.get('promoSessionMode')} | Periode={db_analysis.get('excelPromoPeriod')} | Sumber={db_analysis.get('promoSourceFolder') or 'ExcelPromo Aktif'}")
         print(f"📊 [ANALISIS DB KHUSUS SUKO — 0% ARTIKEL TERBELAH]")
         print(
             f"   • Total SUKO Valid : {db_analysis['totalSukoSkus']:,} SKU | {db_analysis['totalSukoArticles']:,} Artikel "
@@ -1652,9 +2009,6 @@ def run_stock_movement_engine(
             info = db_analysis["byDivision"][dk]
             print(f"     - {dl:15s}: {info['skus']:5,} SKU | {info['articles']:4,} Artikel")
         print(f"     - SUKO Lainnya   : {db_analysis['otherSuko']['skus']:5,} SKU | {db_analysis['otherSuko']['articles']:4,} Artikel")
-
-        existing_baseline, baseline_source = load_baseline_with_self_heal()
-        print(f"🛡️ [BASELINE GUARD] Status sumber Base Data: {baseline_source}")
 
         weekly_archive = storage_download_json(WEEKLY_ARCHIVE_PATH) or []
         if not isinstance(weekly_archive, list):
@@ -2185,6 +2539,7 @@ def main() -> None:
     parser.add_argument("--mode", type=str, default="hybrid", choices=["hybrid", "per-sku"], help="Mode ping: hybrid atau per-sku")
     parser.add_argument("--set-base", action="store_true", help="Kunci hasil tarikan live sebagai Base Data Qty baru (mulai minggu baru dari 0)")
     parser.add_argument("--rebuild-only", action="store_true", help="Susun ulang summary JSON dari DB & baseline tanpa ping server")
+    parser.add_argument("--promo-session", type=str, default="auto", choices=["auto", "prev", "current"], help="Acuan sesi File Promo Excel: auto (sesuai tanggal penjualan), prev (minggu kemarin), atau current (minggu ini)")
     parser.add_argument("--minutes", type=int, default=25, help="Batas durasi maksimal dalam menit")
     args = parser.parse_args()
 
@@ -2194,6 +2549,7 @@ def main() -> None:
         set_base=args.set_base,
         rebuild_only=args.rebuild_only,
         max_minutes=args.minutes,
+        promo_session=args.promo_session,
     )
 
 

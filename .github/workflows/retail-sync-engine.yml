@@ -63,6 +63,16 @@ on:
         required: false
         default: false
         type: boolean
+      promo_session:
+        description: 'Acuan sesi File Promo Excel: auto (sesuai tanggal penjualan), prev (minggu kemarin), atau current (minggu ini)'
+        required: false
+        default: 'auto'
+        type: string
+      rebuild_only:
+        description: 'Hanya susun ulang Top 10 & ganti sesi promo tanpa ping server kasir'
+        required: false
+        default: false
+        type: boolean
 
   repository_dispatch:
     types: [trigger-sync-engine, trigger-scrab, trigger-mds-bisa, trigger-muku-scrab, trigger-stock-only, trigger-suko-stock, trigger-muku-stock, trigger-stock-movement, trigger-photos, trigger-promo, trigger-upcoming-promo, trigger-catalog, trigger-analytics]
@@ -166,11 +176,16 @@ jobs:
         run: |
           MV_MODE="${{ github.event.inputs.movement_mode || 'hybrid' }}"
           MV_WORKERS="${{ github.event.inputs.workers || '50' }}"
+          PROMO_SES="${{ github.event.inputs.promo_session || 'auto' }}"
           BASE_FLAG=""
+          REBUILD_FLAG=""
           if [ "${{ github.event.inputs.set_base }}" = "true" ]; then
             BASE_FLAG="--set-base"
           fi
-          python -u python-engine/runner_guardian.py --step "KATEGORI 2M: Rekap Pergerakan Stok Mingguan SUKO (50-Worker + Top 10)" --action "stock-movement" --max-retries 2 -- python python-engine/stock_movement_engine.py --workers="$MV_WORKERS" --mode="$MV_MODE" $BASE_FLAG --minutes=25
+          if [ "${{ github.event.inputs.rebuild_only }}" = "true" ]; then
+            REBUILD_FLAG="--rebuild-only"
+          fi
+          python -u python-engine/runner_guardian.py --step "KATEGORI 2M: Rekap Pergerakan Stok Mingguan SUKO (50-Worker + Top 10)" --action "stock-movement" --max-retries 2 -- python python-engine/stock_movement_engine.py --workers="$MV_WORKERS" --mode="$MV_MODE" --promo-session="$PROMO_SES" $BASE_FLAG $REBUILD_FLAG --minutes=25
         env:
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}

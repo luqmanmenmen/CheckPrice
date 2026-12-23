@@ -29,11 +29,25 @@ export async function dispatchToGitHubRunner(params: {
   movementMode?: 'hybrid' | 'per-sku';
   workers?: number;
   setBase?: boolean;
+  promoSession?: 'auto' | 'prev' | 'current';
+  rebuildOnly?: boolean;
   userId?: string | null;
 }) {
-  const { action, force = true, promoUrl = '', sessionCookie = '', movementMode = 'hybrid', workers = 50, setBase = false, userId = null } = params;
+  const {
+    action,
+    force = true,
+    promoUrl = '',
+    sessionCookie = '',
+    movementMode = 'hybrid',
+    workers = 50,
+    setBase = false,
+    promoSession = 'auto',
+    rebuildOnly = false,
+    userId = null,
+  } = params;
   const cleanMode = movementMode === 'per-sku' ? 'per-sku' : 'hybrid';
   const cleanWorkers = String(Math.max(4, Math.min(64, Number(workers) || 50)));
+  const cleanPromoSession = ['auto', 'prev', 'current'].includes(promoSession) ? promoSession : 'auto';
 
   let githubToken = process.env.GITHUB_TOKEN || process.env.GH_PAT;
 
@@ -97,6 +111,8 @@ export async function dispatchToGitHubRunner(params: {
         movement_mode: cleanMode,
         workers: cleanWorkers,
         set_base: String(Boolean(setBase)),
+        promo_session: cleanPromoSession,
+        rebuild_only: String(Boolean(rebuildOnly)),
       },
     }),
   });

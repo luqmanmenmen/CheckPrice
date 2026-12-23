@@ -314,6 +314,10 @@ export async function POST(request: Request) {
     const mode = body.mode === 'per-sku' ? 'per-sku' : 'hybrid';
     const workers = Math.max(10, Math.min(60, Number(body.workers) || 50));
     const setBase = Boolean(body.setBase);
+    const rebuildOnly = Boolean(body.rebuildOnly) || reqAction === 'switch-promo-session';
+    const rawPromoSession = String(body.promoSession || 'auto').trim().toLowerCase();
+    const promoSession: 'auto' | 'prev' | 'current' =
+      rawPromoSession === 'prev' || rawPromoSession === 'current' ? rawPromoSession : 'auto';
 
     // Mode 1: Unlock instan antrean yang nyangkut tanpa menyalakan runner baru
     if (reqAction === 'unlock') {
@@ -372,6 +376,8 @@ export async function POST(request: Request) {
         movementMode: mode,
         workers,
         setBase,
+        promoSession,
+        rebuildOnly,
         userId: auth.user.id,
       });
 
@@ -393,19 +399,25 @@ export async function POST(request: Request) {
       );
     }
 
-    // Mode 3: Eksekusi normal 50-Worker SUKO
+    // Mode 3: Eksekusi normal 50-Worker SUKO atau switch sesi File Promo Excel
     const result = await dispatchToGitHubRunner({
       action: 'stock-movement',
       force: true,
       movementMode: mode,
       workers,
       setBase,
+      promoSession,
+      rebuildOnly,
       userId: auth.user.id,
     });
 
     return NextResponse.json(
       {
         ...result.payload,
+        message:
+          reqAction === 'switch-promo-session' && result.ok
+            ? `Menyusun ulang Top 10 mengikuti sesi ${promoSession === 'prev' ? 'Minggu Kemarin' : promoSession === 'current' ? 'Promo Hari Ini' : 'Otomatis'} (±15 detik)...`
+            : result.payload?.message,
         error: result.payload?.error ? maskSourcePrivacy(result.payload.error) : undefined,
       },
       { status: result.status }
