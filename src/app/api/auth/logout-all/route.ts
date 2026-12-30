@@ -4,7 +4,7 @@ import { verifyToken } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 
-type LogoutAllScope = "self" | "user" | "all" | "developer_recovery";
+type LogoutAllScope = "self" | "user" | "all" | "account_recovery" | "developer_recovery";
 
 function clearAuthCookies(res: NextResponse): NextResponse {
   const opts = {
@@ -61,40 +61,40 @@ export async function POST(req: NextRequest) {
     const userAgent = req.headers.get("user-agent") || null;
     const now = new Date();
 
-    // 1. Recovery darurat KHUSUS akun Developer (22054178) apabila terkunci saat perangkat lama hilang / cache terhapus
-    if (scope === "developer_recovery") {
-      if (nik !== "22054178") {
-        return NextResponse.json(
-          { error: "Fitur recovery ini hanya tersedia untuk akun Developer." },
-          { status: 403 }
-        );
+    // 1. Recovery mandiri saat akun terkunci di perangkat lama (berlaku untuk Developer maupun seluruh akun karyawan)
+    if (scope === "account_recovery" || scope === "developer_recovery") {
+      if (!nik) {
+        return NextResponse.json({ error: "NIK wajib diisi untuk verifikasi." }, { status: 400 });
       }
       if (!pin) {
-        return NextResponse.json({ error: "PIN wajib diisi untuk verifikasi Developer." }, { status: 400 });
+        return NextResponse.json({ error: "PIN wajib diisi untuk verifikasi." }, { status: 400 });
       }
 
-      const devUser = await prisma.user.findUnique({ where: { nik: "22054178" } });
-      if (!devUser || devUser.pin !== pin) {
-        return NextResponse.json({ error: "PIN Developer tidak valid." }, { status: 401 });
+      const targetUser = await prisma.user.findUnique({ where: { nik } });
+      if (!targetUser || targetUser.pin !== pin) {
+        return NextResponse.json({ error: "NIK atau PIN tidak valid." }, { status: 401 });
       }
 
       await prisma.shift.updateMany({
-        where: { userId: devUser.id, endTime: null },
+        where: { userId: targetUser.id, endTime: null },
         data: { endTime: now },
       });
 
       await prisma.user.update({
-        where: { id: devUser.id },
+        where: { id: targetUser.id },
         data: { sessionId: null, status: "OFFLINE" },
       });
 
+      const isDevAccount = targetUser.nik === "22054178";
       await recordAuditLog({
-        userId: devUser.id,
-        nik: devUser.nik,
-        name: devUser.name,
-        role: devUser.role,
-        toko: devUser.toko,
-        actionLabel: "Logout All Devices (Developer Recovery)",
+        userId: targetUser.id,
+        nik: targetUser.nik,
+        name: targetUser.name,
+        role: targetUser.role,
+        toko: targetUser.toko,
+        actionLabel: isDevAccount
+          ? "Logout All Devices (Developer Recovery)"
+          : "Logout All Devices (Recovery Akun Sendiri)",
         ipAddress,
         userAgent,
       });
@@ -102,8 +102,8 @@ export async function POST(req: NextRequest) {
       return clearAuthCookies(
         NextResponse.json({
           success: true,
-          scope: "developer_recovery",
-          message: "Semua sesi akun Developer berhasil di-logout. Silakan login kembali.",
+          scope,
+          message: `Semua sesi akun ${targetUser.name || nik} berhasil di-logout. Silakan login kembali.`,
         })
       );
     }

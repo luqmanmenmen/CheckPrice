@@ -179,7 +179,8 @@ export async function POST(req: NextRequest) {
               isAlreadyLoggedIn: true,
               strictLocked: true,
               lastActive: user.lastActive || user.lastLogin || null,
-              canDeveloperLogoutAll: user.nik === "22054178",
+              canDeveloperLogoutAll: true,
+              canSelfRecoveryLogoutAll: true,
             },
             { status: 409 }
           );

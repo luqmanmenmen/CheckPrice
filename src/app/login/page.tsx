@@ -357,19 +357,19 @@ export default function Login() {
     open: boolean;
     message: string;
     lastActive: string | null;
-    canDeveloperLogoutAll: boolean;
+    canSelfRecoveryLogoutAll: boolean;
     confirmRecovery: boolean;
     recovering: boolean;
   }>({
     open: false,
     message: "",
     lastActive: null,
-    canDeveloperLogoutAll: false,
+    canSelfRecoveryLogoutAll: false,
     confirmRecovery: false,
     recovering: false,
   });
 
-  const handleDeveloperRecoveryLogoutAll = async () => {
+  const handleRecoveryLogoutAll = async () => {
     if (lockModal.recovering) return;
     setLockModal((prev) => ({ ...prev, recovering: true }));
     setError("");
@@ -379,7 +379,7 @@ export default function Login() {
       const res = await fetch("/api/auth/logout-all", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ scope: "developer_recovery", nik, pin }),
+        body: JSON.stringify({ scope: "account_recovery", nik, pin }),
       });
       const data = await res.json();
       if (res.ok && data.success) {
@@ -387,13 +387,15 @@ export default function Login() {
           open: false,
           message: "",
           lastActive: null,
-          canDeveloperLogoutAll: false,
+          canSelfRecoveryLogoutAll: false,
           confirmRecovery: false,
           recovering: false,
         });
-        setInfoNotice("✅ Semua sesi akun Developer telah di-logout. Anda kini dapat menekan tombol Masuk Shift.");
+        setInfoNotice(
+          `✅ Semua sesi akun ${userName || nik} telah di-logout dari perangkat lain. Anda kini dapat menekan tombol Masuk Shift.`
+        );
       } else {
-        setError(data.error || "Gagal memproses Logout All Device akun Developer.");
+        setError(data.error || "Gagal memproses Logout All Device.");
         setLockModal((prev) => ({ ...prev, recovering: false, confirmRecovery: false }));
       }
     } catch {
@@ -457,7 +459,9 @@ export default function Login() {
             data.error ||
             "Akun ini masih aktif (login) di perangkat lain. Silakan logout terlebih dahulu di perangkat sebelumnya agar bisa login di perangkat ini.",
           lastActive: data.lastActive || null,
-          canDeveloperLogoutAll: Boolean(data.canDeveloperLogoutAll),
+          canSelfRecoveryLogoutAll: Boolean(
+            data.canSelfRecoveryLogoutAll ?? data.canDeveloperLogoutAll ?? true
+          ),
           confirmRecovery: false,
           recovering: false,
         });
@@ -958,7 +962,7 @@ export default function Login() {
               {lockModal.message}
             </p>
             <div className="rounded-xl bg-amber-50 border border-amber-200 p-3 mb-4 text-xs text-amber-900 leading-relaxed whitespace-normal break-words">
-              Akun tidak dapat dipakai bersamaan di beberapa perangkat. Silakan tekan <strong>Logout</strong> pada perangkat yang sedang login terlebih dahulu (atau minta Supervisor / Developer untuk membuka kunci sesi).
+              Akun tidak dapat dipakai bersamaan di beberapa perangkat. Silakan tekan <strong>Logout</strong> di perangkat lama terlebih dahulu, atau gunakan tombol di bawah untuk mengeluarkan sesi perangkat sebelumnya.
               {lockModal.lastActive && (
                 <div className="mt-1.5 font-mono text-[11px] text-amber-800">
                   Aktivitas terakhir:{" "}
@@ -974,10 +978,10 @@ export default function Login() {
               )}
             </div>
 
-            {lockModal.canDeveloperLogoutAll && (
+            {lockModal.canSelfRecoveryLogoutAll && (
               <div className="mb-4 rounded-xl bg-rose-50 border border-rose-200 p-3 space-y-2.5">
                 <div className="text-xs font-bold text-rose-800 whitespace-normal break-words">
-                  Perangkat lama hilang atau cache terhapus?
+                  Perangkat lama lupa logout, hilang, atau cache terhapus?
                 </div>
                 {!lockModal.confirmRecovery ? (
                   <button
@@ -987,12 +991,12 @@ export default function Login() {
                     className="w-full py-2.5 px-3 bg-white hover:bg-rose-100 text-rose-700 border border-rose-300 font-bold text-xs rounded-xl transition-all flex items-center justify-center gap-1.5 whitespace-normal break-words text-center"
                   >
                     <LogOut className="w-4 h-4 shrink-0" />
-                    <span>Logout All Device (Khusus Developer)</span>
+                    <span>Logout All Device (Keluarkan Perangkat Lama)</span>
                   </button>
                 ) : (
                   <div className="space-y-2">
                     <div className="text-[11px] text-rose-700 font-medium whitespace-normal break-words">
-                      Konfirmasi keluarkan sesi akun Developer dari perangkat sebelumnya agar bisa login di sini?
+                      Konfirmasi keluarkan sesi akun <strong>{userName || nik}</strong> dari semua perangkat sebelumnya agar bisa login di sini?
                     </div>
                     <div className="flex gap-2">
                       <button
@@ -1006,10 +1010,10 @@ export default function Login() {
                       <button
                         type="button"
                         disabled={lockModal.recovering}
-                        onClick={handleDeveloperRecoveryLogoutAll}
+                        onClick={handleRecoveryLogoutAll}
                         className="flex-[2] py-2 px-3 bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs rounded-lg shadow-sm disabled:opacity-60 whitespace-normal break-words"
                       >
-                        {lockModal.recovering ? "Memproses..." : "Ya, Logout Semua Sesi Developer Sekarang"}
+                        {lockModal.recovering ? "Memproses..." : "Ya, Logout Semua Perangkat Sekarang"}
                       </button>
                     </div>
                   </div>
